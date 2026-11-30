@@ -1,0 +1,27 @@
+{
+  "format": "emergent-gene-v1",
+  "manifest": {
+    "id": "reading-progress-web",
+    "name": "Reading Progress Bar",
+    "version": "1.0.0",
+    "tier": 1,
+    "kind": ["web", "ui"],
+    "description": "Injects a sleek translucent reading progress bar across the top of every webpage, paired with an active-page indicator.",
+    "createdFromPrompt": "Show a thin translucent reading progress bar at the top of every webpage as I scroll.",
+    "enabled": true,
+    "sandboxMode": "iframe",
+    "slots": {
+      "mount": "bottom-bar"
+    },
+    "web": {
+      "urlPatterns": ["*"],
+      "css": "#__emergent-reading-progress { position: fixed; top: 0; left: 0; height: 3px; width: 0%; z-index: 2147483647; pointer-events: none; background: linear-gradient(90deg, #6366f1 0%, #38bdf8 60%, #a855f7 100%); box-shadow: 0 0 10px rgba(99, 102, 241, 0.55); transition: width 90ms linear; border-radius: 0 999px 999px 0; }",
+      "js": "const id = '__emergent-reading-progress'; let bar = document.getElementById(id); if (!bar) { bar = document.createElement('div'); bar.id = id; (document.body || document.documentElement).appendChild(bar); } const update = () => { const doc = document.documentElement; const max = Math.max(1, doc.scrollHeight - window.innerHeight); const pct = Math.min(100, Math.max(0, (window.scrollY / max) * 100)); bar.style.width = pct.toFixed(1) + '%'; }; window.addEventListener('scroll', update, { passive: true }); window.addEventListener('resize', update, { passive: true }); update(); return () => { window.removeEventListener('scroll', update); window.removeEventListener('resize', update); const el = document.getElementById(id); if (el) el.remove(); };"
+    },
+    "permissions": ["web:modify", "tabs:read"],
+    "riskLevel": 1,
+    "createdAt": "2026-01-01T00:00:00.000Z",
+    "updatedAt": "2026-01-01T00:00:00.000Z"
+  },
+  "code": "import React from 'react';\n\nfunction getHost(url: string): string {\n  try {\n    return new URL(url).hostname || url;\n  } catch {\n    return url || 'New Tab';\n  }\n}\n\nexport default function ReadingProgressStatus({ sdk }: { sdk: any }) {\n  const tabs: Array<{ id: string; title: string; url: string }> = sdk.tabs.list || [];\n  const active = tabs.find((t) => t.id === sdk.tabs.activeTabId) || tabs[0];\n  const isInternal = !active || !active.url || active.url.startsWith('emergent://');\n\n  return (\n    <div\n      style={{\n        display: 'flex',\n        alignItems: 'center',\n        justifyContent: 'space-between',\n        gap: 10,\n        padding: '6px 12px',\n        background: 'var(--glass-bg, rgba(255,255,255,0.45))',\n        borderTop: '1px solid var(--border, rgba(255,255,255,0.75))',\n        color: 'var(--text, #141c2e)',\n        fontSize: 11.5,\n      }}\n    >\n      <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>\n        <span\n          style={{\n            padding: '2px 8px',\n            borderRadius: 999,\n            background: isInternal ? 'var(--border-subtle, rgba(28,42,74,0.09))' : 'var(--accent-soft, rgba(99,102,241,0.16))',\n            color: isInternal ? 'var(--muted, #4b5874)' : 'var(--accent, #6366f1)',\n            fontWeight: 650,\n            fontSize: 10.5,\n            flexShrink: 0,\n          }}\n        >\n          {isInternal ? 'Standby' : 'Web Gene Active'}\n        </span>\n        <span\n          style={{\n            overflow: 'hidden',\n            textOverflow: 'ellipsis',\n            whiteSpace: 'nowrap',\n            color: 'var(--text, #141c2e)',\n            fontWeight: 500,\n          }}\n        >\n          {isInternal ? 'Open any webpage to display the top scroll progress bar' : `Reading progress bar mounted on ${getHost(active.url)}`}\n        </span>\n      </div>\n      <span style={{ color: 'var(--muted, #4b5874)', fontSize: 11, flexShrink: 0 }}>\n        Pattern: *\n      </span>\n    </div>\n  );\n}\n"
+}

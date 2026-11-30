@@ -1,0 +1,71 @@
+{
+  "name": "emergent-browser",
+  "productName": "Emergent",
+  "version": "0.3.0",
+  "author": "Emergent Browser Contributors",
+  "license": "MIT",
+  "private": true,
+  "description": "Emergent Browser — Self-Evolving, Physically-Sandboxed Super-Agentic Liquid Glass Browser",
+  "main": "dist-electron/main.cjs",
+  "scripts": {
+    "build:electron": "esbuild electron/main.ts electron/preload.ts --bundle --platform=node --format=cjs --external:electron --external:esbuild --outdir=dist-electron --out-extension:.js=.cjs",
+    "build:sandbox": "esbuild electron/sandbox-bootstrap.ts --bundle --platform=browser --format=iife --minify --outfile=public/sandbox-runtime.js",
+    "build:renderer": "vite build",
+    "build": "npm run build:electron && npm run build:sandbox && npm run build:renderer",
+    "typecheck": "tsc --noEmit",
+    "verify": "node scripts/verify-mvp.mjs",
+    "dev": "node scripts/dev.mjs",
+    "start": "npm run build && electron .",
+    "dist:mac": "npm run build && CSC_IDENTITY_AUTO_DISCOVERY=false npx --yes electron-builder --mac dmg --publish never",
+    "dist:mac:signed": "npm run build && npx --yes electron-builder --mac dmg --publish never"
+  },
+  "build": {
+    "appId": "dev.emergent.browser",
+    "productName": "Emergent",
+    "copyright": "Copyright © 2026 Emergent Browser Contributors",
+    "publish": null,
+    "directories": {
+      "output": "release"
+    },
+    "files": [
+      "dist/**/*",
+      "dist-electron/**/*",
+      "package.json"
+    ],
+    "mac": {
+      "category": "public.app-category.productivity",
+      "icon": "build/icon.icns",
+      "hardenedRuntime": false,
+      "gatekeeperAssess": false,
+      "entitlements": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.plist",
+      "extendInfo": {
+        "NSBluetoothAlwaysUsageDescription": "Emergent Browser controls paired headphones and Bluetooth audio devices on your Mac when you authorize it.",
+        "NSAppleEventsUsageDescription": "Emergent Browser controls macOS audio volume and Shortcuts when you authorize it."
+      },
+      "target": [
+        {
+          "target": "dmg",
+          "arch": ["arm64"]
+        }
+      ]
+    },
+    "dmg": {
+      "title": "Emergent Browser"
+    }
+  },
+  "dependencies": {
+    "esbuild": "^0.25.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "@vitejs/plugin-react": "^4.3.4",
+    "electron": "^35.0.0",
+    "typescript": "^5.7.3",
+    "vite": "^6.1.0"
+  }
+}

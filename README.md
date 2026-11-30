@@ -1,0 +1,192 @@
+# Emergent Browser
+
+**The Self-Evolving, Physically-Sandboxed Super-Agentic Browser — Vibe-code live browser UI, websites, autonomous web agents, and macOS hardware in real time.**
+
+> **창발모델 (Emergent Browser)** — 브라우저 UI, 실시간 웹페이지 DOM, 자율 웹 에이전트, 그리고 macOS 블루투스·오디오 하드웨어까지 자연어로 즉시 진화시키고, 물리 샌드박스와 Git 타임머신으로 안전하게 격리하는 로컬 우선(Local-First) 오픈소스 브라우저입니다.
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-6366f1.svg)](LICENSE)
+[![Platform: macOS](https://img.shields.io/badge/Platform-macOS-000000.svg)](#quick-start)
+[![Sandbox: Opaque Null-Origin Iframe](https://img.shields.io/badge/Sandbox-Opaque%20Null--Origin%20Iframe-059669.svg)](#security--sandbox-guarantees)
+[![Local-First BYOK](https://img.shields.io/badge/AI-Local--First%20BYOK-4f46e5.svg)](#byok-auto-latest-models)
+
+---
+
+Every modern "AI browser" ships a fixed sidebar chatbot bolted onto Chrome.
+**Emergent Browser** treats the browser itself as living, evolvable software:
+
+- Ask for a **project-clustered vertical tab bar** → it writes, compiles, sandboxes, and hot-mounts a live React **UI Gene** in seconds.
+- Click any distracting element on a website → it spawns a persistent **Web Gene** that rewrites that site's CSS/DOM live across visits.
+- Give it a multi-step web goal → it runs an autonomous **Web Agent** with perception snapshots and risk-tiered approval gates.
+- Wire in your **MacBook's Bluetooth headphones & volume** → built-in macOS MCP tools let independent Genes react to each other over a **Cross-Sandbox EmergentBus** (e.g., *close YouTube → automatically disconnect headphones*).
+- Break something? Every single evolution is committed to a local **Git Time Machine**, backed by a **Tier 0 Crash Watchdog** with automatic rollback.
+
+---
+
+## Why Emergent Browser Is Different
+
+| Capability | **Emergent Browser** | Arc / Dia | Perplexity Comet | Opera Neon | Google Disco | Nyxt |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Live Self-Evolving Browser UI (Natural Language → Hot-Mounted React)** | **Yes (Tier 1 & Tier 2)** | Fixed chrome | Fixed chrome | Preset layouts | Ephemeral mini-apps | Manual Lisp config |
+| **Live Website Rewriting & Visual DOM Picker** | **Yes (Web Genes)** | Boosts (CSS/Zap) | No | No | Generated views | Manual JS/Lisp |
+| **Physical Sandbox Isolation for Generated Features** | **Opaque `null`-origin `<iframe>` + strict CSP** | Native only | Cloud/Extension | Native only | Server/iframe | Full process trust |
+| **Cross-Feature Emergence (`EmergentBus` Pub/Sub + Capabilities)** | **Yes (Zero-glue composition)** | No | No | No | No | Manual hooks |
+| **Built-in OS & Hardware Control via MCP (macOS Bluetooth/Audio + stdio)** | **Yes (Built-in MCP Host)** | No | No | No | No | Shell commands |
+| **Autonomous Web Agent with Risk-Tiered Approval Gate** | **Yes (Level 0/1/2 Gate)** | Partial | Yes | Yes | Partial | Manual macros |
+| **100% Local-First BYOK + Git Time Machine Auto-Rollback** | **Yes (Keychain + Git)** | Cloud account | Cloud account | Cloud account | Cloud account | Local config |
+
+---
+
+## Core Architecture
+
+Emergent Browser enforces a strict three-tier architecture so AI-generated code can freely mutate your browser experience without ever compromising the host kernel or exfiltrating credentials.
+
+```mermaid
+flowchart TB
+    subgraph T0["Tier 0 — Immutable Kernel (Electron Main + Preload)"]
+        direction LR
+        WM["WebContentsView Manager & Tab Engine"]
+        GTM["Git Time Machine (~/.emergent-browser/repo)<br/>Snapshot per Mutation + Crash Watchdog Auto-Rollback"]
+        KC["OS Keychain (safeStorage)<br/>Encrypted BYOK API Keys"]
+        PG["Risk-Tiered Permission Gate<br/>Level 0 / 1 / 2 Approval"]
+    end
+
+    subgraph T2["Tier 2 — Core Shell Mutations (Git-Tracked)"]
+        SHELL["Super Liquid Glass Shell & Theme Overrides<br/>(CSS Exfiltration Sanitizer → Mirrored CSS Variables)"]
+    end
+
+    subgraph T1["Tier 1 — Physically-Sandboxed Genes"]
+        direction LR
+        UI["UI Genes<br/>&lt;iframe sandbox=&quot;allow-scripts&quot;&gt;<br/>Opaque null Origin + Strict CSP"]
+        WEB["Live Web Genes<br/>URL Pattern CSS/JS Injection<br/>+ Visual DOM Picker"]
+        AGENT["Autonomous Web Agents<br/>DOM Snapshot → Think → Act Loop"]
+    end
+
+    subgraph BUS["Cross-Sandbox EmergentBus"]
+        EB["Event Pub/Sub + Capability Registry<br/>Permission-Enforced postMessage RPC"]
+    end
+
+    subgraph MCP["Built-in MCP Host"]
+        direction LR
+        MAC["macos-control<br/>Bluetooth (blueutil / IOBluetooth JXA)<br/>& CoreAudio Volume/Mute"]
+        NOTES["emergent-local<br/>Local Markdown Notes"]
+        EXT["External stdio MCP Servers<br/>(Filesystem, GitHub, Slack, etc.)"]
+    end
+
+    UI <-->|"postMessage RPC"| EB
+    T0 <-->|"Context-Isolated IPC"| EB
+    T0 -->|"insertCSS / executeJavaScript"| WEB
+    T0 <--> AGENT
+    T0 <-->|"Level 2 Gate"| MCP
+    T2 -.->|"Live CSS Var Mirroring"| UI
+    T0 --- T2
+```
+
+### Architectural Layers
+
+- **Tier 0 Immutable Kernel:** Electron main process (`electron/main.ts`), context-isolated preload bridge (`electron/preload.ts`), local Git Time Machine (`electron/store.ts`), and Crash Watchdog. No Gene can modify Tier 0 files or access Node.js/Electron APIs directly.
+- **Tier 1 Physically-Sandboxed Genes:**
+  - **UI Genes** compile via `esbuild` and mount into isolated `<iframe sandbox="allow-scripts">` hosts (`src/GeneHost.tsx`) across 7 browser slots (`top-bar`, `tab-strip`, `left-rail`, `right-rail`, `bottom-bar`, `overlay`, `new-tab`).
+  - **Live Web Genes** inject scoped CSS and cleanable JS into matching `WebContentsView` URLs in real time.
+  - **Autonomous Web Agents** inspect live page elements, reason step-by-step, and execute guarded actions or reusable scheduled Agent Genes.
+- **Tier 2 Core Shell Mutations:** Natural-language shell themes and layouts (such as `Obsidian Dark Glass`, `bottom-nav`, or `zen-compact`) tracked in Git Time Machine and mirrored live into every sandboxed iframe via CSS custom properties.
+- **Cross-Sandbox EmergentBus:** Any Gene can emit events (`sdk.bus.emit`), subscribe (`sdk.bus.on`), or expose typed capabilities (`sdk.bus.registerCapability` / `sdk.bus.invoke`) across sandbox boundaries—so independent Genes compose into emergent workflows automatically.
+- **Built-in MCP Host:** Ships ready-to-use `macos-control` (Bluetooth device listing, connect/disconnect, volume & mute) and `emergent-local` (local notes) servers out of the box, plus one-click connection to any external stdio MCP server.
+
+---
+
+## Security & Sandbox Guarantees
+
+AI-generated UI and community-shared `.gene.json` bundles are treated as **untrusted code by default**:
+
+1. **Opaque `null`-Origin Iframe Isolation:** Every Tier 1 UI Gene runs inside `<iframe sandbox="allow-scripts">` **without** `allow-same-origin`. At the Chromium engine level, it cannot read the parent DOM, cookies, `localStorage`, session tokens, or `window.emergent`.
+2. **Strict Zero-Exfiltration CSP:** Every Gene iframe enforces:
+   ```http
+   Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data:;
+   ```
+   All outbound network calls (`fetch`, `XMLHttpRequest`, `WebSocket`, `sendBeacon`, external images/scripts) are hard-blocked (`connect-src 'none'`).
+3. **Explicit Permission-Enforced RPC:** Sandboxed Genes talk to the browser exclusively over a structured `postMessage` RPC bridge (`src/GeneHost.tsx`), where every method (`tabs:*`, `web:*`, `ai:*`, `system:metrics`, `mcp:call`, `agent:run`) is verified against the Gene's declared `manifest.permissions`.
+4. **Level 2 Risk-Tiered Approval Gate:** High-impact operations—calling MCP tools, mutating hardware/local files, executing sensitive web-agent clicks, or importing risky Genes—pause and prompt the user with **Deny / Allow Once / Allow Always** (with revocable scope keys).
+5. **Tier 2 CSS Exfiltration Sanitizer:** Core shell theme mutations strip remote `url(...)`, `@import`, and external resource references before applying custom CSS, preventing CSS-based data leaks.
+6. **Static Security Audit + 3-Second Git Auto-Rollback:** Every imported `.gene.json` bundle passes through `auditGeneBundle` (scanning for cookie/storage access, network exfiltration, `eval`/`Function`, high-risk permissions, and URL injection patterns). Every mutation is committed to Git Time Machine—if a renderer crash occurs shortly after a mutation, the Tier 0 Watchdog automatically rolls back to the last stable snapshot (with Safe Mode always available).
+
+---
+
+## Quick Start
+
+### Prerequisites
+
+- **macOS** (Apple Silicon or Intel; required for native vibrancy & `macos-control` hardware MCP tools)
+- **Node.js 22+** and **Git**
+- *(Optional)* `brew install blueutil` for ultra-fast Bluetooth toggling (automatically falls back to native macOS `IOBluetooth` JXA with zero dependencies)
+
+### Run Locally
+
+```bash
+git clone https://github.com/your-org/emergent-browser.git
+cd emergent-browser
+npm install
+npm start
+```
+
+For hot-reloading development:
+
+```bash
+npm run dev
+```
+
+To verify TypeScript, build all bundles (Electron + Sandbox Runtime + Renderer), and run the automated MVP verification suite:
+
+```bash
+npm run typecheck && npm run build && npm run verify
+```
+
+### Build a macOS `.dmg` Installer
+
+```bash
+npm run dist:mac
+```
+
+---
+
+## BYOK Auto-Latest Models
+
+Emergent Browser is **100% local-first**—no account, no telemetry, no mandatory cloud proxy.
+
+- **Bring Your Own Key (BYOK):** Configure **Google Gemini**, **Anthropic Claude**, **OpenAI**, or **Ollama** (local open-weight models) directly in **Studio → Settings**.
+- **Auto-Latest Model Discovery:** Select `auto` and Emergent dynamically queries your provider's live model catalog to pick the newest flagship model automatically.
+- **macOS Keychain Encryption:** API keys are encrypted at rest via Electron `safeStorage` (macOS Keychain)—never stored in plaintext when Keychain encryption is available.
+- **Zero-Key Demo Mode:** Want to explore first? Emergent works out of the box with a built-in Demo Mode before you even paste an API key.
+
+---
+
+## Showcase Examples
+
+Try these directly inside the **Ask agents** bar (`⌘⇧A` / Sparkle capsule):
+
+| Showcase | What You Ask (or Click) | What Emergent Builds Live |
+| :--- | :--- | :--- |
+| **1. Vertical Project Tabs** | *"Too many tabs. Build a left vertical tab bar that auto-clusters tabs by project."* | Compiles and mounts a sandboxed `left-rail` React Gene using `sdk.ai.classify` + `sdk.tabs`, hiding the default top strip on demand. |
+| **2. Web DOM Element Picker** | Click **Pick Web** (`⌘⇧D`) or right-click any element → *AI Evolve* and say *"Hide this recommendation sidebar permanently."* | Extracts the exact CSS selector and hostname, then generates a live **Web Gene** injected automatically whenever you visit that site. |
+| **3. MacBook Headphone & Bluetooth Control** | *"Add a widget to disconnect my headphones and adjust MacBook volume."* | Mounts a sandboxed Gene calling the built-in `emergent-macos` MCP server (`bt_list_devices`, `bt_disconnect`, `audio_set`) behind the Level 2 approval gate. |
+| **4. Emergent YouTube-Close → Auto-Disconnect Headphones** | *"Whenever I close a YouTube tab, automatically disconnect my Bluetooth headphones."* | Subscribes to `browser:tabClosed` on the **Cross-Sandbox EmergentBus** and invokes `emergent-macos` Bluetooth MCP—zero hardcoded glue! |
+| **5. Tier 2 Obsidian Dark Glass** | *"Switch the entire browser shell to an Obsidian Dark Glass theme."* | Mutates the Tier 2 shell CSS variables (sanitized & Git-committed) and mirrors the new glass tokens live into every running Tier 1 iframe. |
+
+---
+
+## Community Gene Gallery
+
+Browse ready-to-import `.gene.json` bundles in [`genes-gallery/`](genes-gallery/README.md):
+
+- [`pomodoro-focus-bar.gene.json`](genes-gallery/pomodoro-focus-bar.gene.json) — Liquid Glass Pomodoro focus timer bar (`bottom-bar`, persistent session count, emits `pomodoro:completed` on `EmergentBus`).
+- [`reading-progress-web.gene.json`](genes-gallery/reading-progress-web.gene.json) — Live Web Gene adding a translucent top scroll-progress bar to every webpage + active reading indicator (`bottom-bar`).
+- [`tab-word-counter.gene.json`](genes-gallery/tab-word-counter.gene.json) — Active-tab word count, character count, and estimated reading time card (`right-rail`).
+
+Import any bundle in **Studio → Import Gene**—Emergent runs a static security audit before mounting it.
+
+---
+
+## Contributing & License
+
+Contributions, bug reports, MCP recipes, and community Genes are very welcome! Read [`CONTRIBUTING.md`](CONTRIBUTING.md) to get started.
+
+Licensed under the **MIT License** — see [`LICENSE`](LICENSE).

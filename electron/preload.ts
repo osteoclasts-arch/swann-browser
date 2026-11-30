@@ -1,0 +1,166 @@
+import { contextBridge, ipcRenderer } from 'electron';
+import type {
+  CompiledGene,
+  DownloadNotice,
+  EmergentBridge,
+  EvolutionProgress,
+  EvolutionRequest,
+  GeneExportBundle,
+  GeneManifest,
+  LLMProvider,
+  McpServerConfig,
+  PermissionDecision,
+  PermissionRequest,
+  PickedDomElement,
+  SaveLLMConfigInput,
+  ShellOverrideConfig,
+  TabInfo,
+  ViewportBounds,
+  WebAgentStep,
+} from '../shared/types';
+
+const api: EmergentBridge = {
+  tabs: {
+    list: () => ipcRenderer.invoke('tabs:list'),
+    create: (url?: string) => ipcRenderer.invoke('tabs:create', url),
+    activate: (id: string) => ipcRenderer.invoke('tabs:activate', id),
+    close: (id: string) => ipcRenderer.invoke('tabs:close', id),
+    reopenClosed: () => ipcRenderer.invoke('tabs:reopenClosed'),
+    navigate: (id: string, url: string) => ipcRenderer.invoke('tabs:navigate', id, url),
+    goBack: (id: string) => ipcRenderer.invoke('tabs:goBack', id),
+    goForward: (id: string) => ipcRenderer.invoke('tabs:goForward', id),
+    reload: (id: string) => ipcRenderer.invoke('tabs:reload', id),
+    setZoom: (delta: 'in' | 'out' | 'reset') => ipcRenderer.invoke('tabs:setZoom', delta),
+    onUpdate: (cb: (state: { tabs: TabInfo[]; activeTabId: string }) => void) => {
+      const listener = (_: Electron.IpcRendererEvent, state: { tabs: TabInfo[]; activeTabId: string }) => cb(state);
+      ipcRenderer.on('tabs:updated', listener);
+      return () => ipcRenderer.removeListener('tabs:updated', listener);
+    },
+  },
+  history: {
+    search: (query: string) => ipcRenderer.invoke('history:search', query),
+  },
+  bookmarks: {
+    list: () => ipcRenderer.invoke('bookmarks:list'),
+    toggle: (url: string, title: string) => ipcRenderer.invoke('bookmarks:toggle', url, title),
+  },
+  viewport: {
+    setBounds: (bounds: ViewportBounds) => ipcRenderer.send('viewport:setBounds', bounds),
+    setVisible: (visible: boolean) => ipcRenderer.send('viewport:setVisible', visible),
+  },
+  genes: {
+    list: () => ipcRenderer.invoke('genes:list'),
+    plan: (req: EvolutionRequest) => ipcRenderer.invoke('genes:plan', req),
+    evolve: (req: EvolutionRequest) => ipcRenderer.invoke('genes:evolve', req),
+    saveAgentGene: (name: string, goal: string, intervalMinutes?: number) =>
+      ipcRenderer.invoke('genes:saveAgentGene', name, goal, intervalMinutes),
+    saveCode: (id: string, code: string, manifestPatch?: Partial<GeneManifest>) =>
+      ipcRenderer.invoke('genes:saveCode', id, code, manifestPatch),
+    toggle: (id: string, enabled: boolean) => ipcRenderer.invoke('genes:toggle', id, enabled),
+    remove: (id: string) => ipcRenderer.invoke('genes:remove', id),
+    exportGene: (id: string) => ipcRenderer.invoke('genes:export', id),
+    auditGene: (bundle: GeneExportBundle) => ipcRenderer.invoke('genes:audit', bundle),
+    importGene: (bundle: GeneExportBundle) => ipcRenderer.invoke('genes:import', bundle),
+    onUpdate: (cb: (genes: CompiledGene[]) => void) => {
+      const listener = (_: Electron.IpcRendererEvent, genes: CompiledGene[]) => cb(genes);
+      ipcRenderer.on('genes:updated', listener);
+      return () => ipcRenderer.removeListener('genes:updated', listener);
+    },
+    onProgress: (cb: (progress: EvolutionProgress) => void) => {
+      const listener = (_: Electron.IpcRendererEvent, progress: EvolutionProgress) => cb(progress);
+      ipcRenderer.on('genes:progress', listener);
+      return () => ipcRenderer.removeListener('genes:progress', listener);
+    },
+  },
+  shell: {
+    getOverride: () => ipcRenderer.invoke('shell:getOverride'),
+    resetOverride: () => ipcRenderer.invoke('shell:resetOverride'),
+    onUpdate: (cb: (override: ShellOverrideConfig | null) => void) => {
+      const listener = (_: Electron.IpcRendererEvent, override: ShellOverrideConfig | null) => cb(override);
+      ipcRenderer.on('shell:updated', listener);
+      return () => ipcRenderer.removeListener('shell:updated', listener);
+    },
+  },
+  web: {
+    inspectActive: () => ipcRenderer.invoke('web:inspectActive'),
+    pickElement: () => ipcRenderer.invoke('web:pickElement'),
+    cancelPickElement: () => ipcRenderer.invoke('web:cancelPickElement'),
+    findInPage: (text: string, forward = true) => ipcRenderer.invoke('web:findInPage', text, forward),
+    stopFindInPage: () => ipcRenderer.invoke('web:stopFindInPage'),
+    runAgent: (goal: string, maxSteps?: number) => ipcRenderer.invoke('web:runAgent', goal, maxSteps),
+    stopAgent: () => ipcRenderer.invoke('web:stopAgent'),
+    onAgentStep: (cb: (step: WebAgentStep) => void) => {
+      const listener = (_: Electron.IpcRendererEvent, step: WebAgentStep) => cb(step);
+      ipcRenderer.on('web:agentStep', listener);
+      return () => ipcRenderer.removeListener('web:agentStep', listener);
+    },
+    onContextEvolve: (cb: (picked: PickedDomElement) => void) => {
+      const listener = (_: Electron.IpcRendererEvent, picked: PickedDomElement) => cb(picked);
+      ipcRenderer.on('web:contextEvolve', listener);
+      return () => ipcRenderer.removeListener('web:contextEvolve', listener);
+    },
+  },
+  mcp: {
+    listServers: () => ipcRenderer.invoke('mcp:listServers'),
+    addServer: (cfg: Omit<McpServerConfig, 'id'>) => ipcRenderer.invoke('mcp:addServer', cfg),
+    removeServer: (id: string) => ipcRenderer.invoke('mcp:removeServer', id),
+    connectServer: (id: string) => ipcRenderer.invoke('mcp:connectServer', id),
+    listTools: () => ipcRenderer.invoke('mcp:listTools'),
+    callTool: (serverId: string, toolName: string, args: Record<string, unknown>) =>
+      ipcRenderer.invoke('mcp:callTool', serverId, toolName, args),
+  },
+  permissions: {
+    onRequest: (cb: (req: PermissionRequest) => void) => {
+      const listener = (_: Electron.IpcRendererEvent, req: PermissionRequest) => cb(req);
+      ipcRenderer.on('permission:request', listener);
+      return () => ipcRenderer.removeListener('permission:request', listener);
+    },
+    respond: (id: string, decision: PermissionDecision) =>
+      ipcRenderer.invoke('permission:respond', id, decision),
+    listAlwaysAllowed: () => ipcRenderer.invoke('permission:listAlwaysAllowed'),
+    revoke: (scopeKey: string) => ipcRenderer.invoke('permission:revoke', scopeKey),
+  },
+  timemachine: {
+    history: () => ipcRenderer.invoke('timemachine:history'),
+    rollback: (hash?: string) => ipcRenderer.invoke('timemachine:rollback', hash),
+  },
+  ai: {
+    getConfig: () => ipcRenderer.invoke('ai:getConfig'),
+    saveConfig: (cfg: SaveLLMConfigInput) => ipcRenderer.invoke('ai:saveConfig', cfg),
+    listModels: (provider: LLMProvider, apiKey?: string, ollamaUrl?: string) =>
+      ipcRenderer.invoke('ai:listModels', provider, apiKey, ollamaUrl),
+    classify: (items, instruction) => ipcRenderer.invoke('ai:classify', items, instruction),
+    complete: (prompt: string) => ipcRenderer.invoke('ai:complete', prompt),
+  },
+  storage: {
+    get: (geneId: string, key: string) => ipcRenderer.invoke('storage:get', geneId, key),
+    set: (geneId: string, key: string, value: unknown) =>
+      ipcRenderer.invoke('storage:set', geneId, key, value),
+  },
+  system: {
+    isSafeMode: () => ipcRenderer.invoke('system:isSafeMode'),
+    openDevTools: () => ipcRenderer.invoke('system:openDevTools'),
+    getMetrics: () => ipcRenderer.invoke('system:getMetrics'),
+    getSandboxRuntime: () => ipcRenderer.invoke('system:getSandboxRuntime'),
+    onRollbackNotice: (cb: (msg: string) => void) => {
+      const listener = (_: Electron.IpcRendererEvent, msg: string) => cb(msg);
+      ipcRenderer.on('system:rollbackNotice', listener);
+      return () => ipcRenderer.removeListener('system:rollbackNotice', listener);
+    },
+    onDownloadNotice: (cb: (notice: DownloadNotice) => void) => {
+      const listener = (_: Electron.IpcRendererEvent, notice: DownloadNotice) => cb(notice);
+      ipcRenderer.on('system:downloadNotice', listener);
+      return () => ipcRenderer.removeListener('system:downloadNotice', listener);
+    },
+    onShortcut: (cb: (action: 'focus-url' | 'find' | 'slot-picker' | 'dom-picker' | 'ask-agents') => void) => {
+      const listener = (
+        _: Electron.IpcRendererEvent,
+        action: 'focus-url' | 'find' | 'slot-picker' | 'dom-picker' | 'ask-agents'
+      ) => cb(action);
+      ipcRenderer.on('system:shortcut', listener);
+      return () => ipcRenderer.removeListener('system:shortcut', listener);
+    },
+  },
+};
+
+contextBridge.exposeInMainWorld('emergent', api);

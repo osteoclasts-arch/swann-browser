@@ -1,0 +1,2053 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { emitEmergentEvent, GeneHost } from './GeneHost';
+import { getInitialLocale, t, type Locale } from './i18n';
+import { StudioView } from './StudioView';
+import type {
+  BookmarkEntry,
+  CompiledGene,
+  EvolutionPlan,
+  EvolutionProgress,
+  HistoryEntry,
+  LLMConfig,
+  LLMProvider,
+  PermissionDecision,
+  PermissionRequest,
+  PickedDomElement,
+  ShellOverrideConfig,
+  SlotName,
+  TabInfo,
+  ViewportBounds,
+  WebAgentStep,
+} from '../shared/types';
+
+const SLOT_LABELS: Record<SlotName, { title: string; desc: string }> = {
+  'tab-strip': { title: '상단 탭바 (tab-strip)', desc: '가로 탭 목록 개조 또는 수직 탭바로 대체' },
+  'top-bar': { title: '주소창/툴바 (top-bar)', desc: '네비게이션 바 주변에 커스텀 컨트롤 추가' },
+  'left-rail': { title: '좌측 사이드바 (left-rail)', desc: '수직 탭바, 프로젝트 트리, 워크스페이스 패널' },
+  'right-rail': { title: '우측 사이드바 (right-rail)', desc: '헤드폰·블루투스 제어, AI 요약, 리서치 패널' },
+  'bottom-bar': { title: '하단 상태바 (bottom-bar)', desc: '실시간 RAM/CPU 모니터, 포모도로, 상태 바' },
+  overlay: { title: '웹 개조 / 오버레이', desc: '특정 사이트 CSS/JS 개조(Web Gene) 또는 플로팅 위젯' },
+  'new-tab': { title: '새 탭 화면 (new-tab)', desc: '커스텀 대시보드, 뉴스 피드, 할 일 목록' },
+};
+
+const EVOLVE_EXAMPLES = [
+  '탭이 너무 많아. 왼쪽에 프로젝트별로 자동 분류되는 수직 탭바 만들어줘',
+  '맥북에 연결된 헤드폰 바로 끄고 볼륨 조절하는 블루투스 컨트롤 만들어줘',
+  '유튜브 탭 닫으면 자동으로 맥북 헤드폰 연결 끊어주는 창발 자동화 만들어줘',
+  '전체 브라우저를 옵시디언 다크 리퀴드 글래스 테마로 바꿔줘',
+  '하단에 브라우저 메모리 차지량과 CPU를 실시간으로 보여줘',
+];
+
+const PICKED_DOM_EXAMPLES = [
+  '이 요소 영구히 숨겨줘',
+  '이 요소 강조 테두리 붙여줘',
+  '이 요소 글자 크기 키워줘',
+];
+
+const AGENT_EXAMPLES = [
+  '현재 열려 있는 페이지 핵심 내용을 3줄로 요약하고 로컬 노트에 저장해줘',
+  'Hacker News에서 AI 관련 상위 글 3개를 찾아 제목과 요약을 정리해줘',
+];
+
+const QUICK_PROVIDER_LABELS: Record<Exclude<LLMProvider, 'demo'>, string> = {
+  gemini: 'Gemini',
+  anthropic: 'Claude',
+  openai: 'OpenAI',
+  ollama: 'Ollama (로컬)',
+};
+
+const SparkleIcon: React.FC<{ size?: number }> = ({ size = 16 }) => (
+  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
+    <defs>
+      <linearGradient id="liquid-sparkle-grad" x1="3" y1="3" x2="21" y2="21" gradientUnits="userSpaceOnUse">
+        <stop offset="0%" stopColor="#007aff" />
+        <stop offset="52%" stopColor="#5856d6" />
+        <stop offset="100%" stopColor="#32ade6" />
+      </linearGradient>
+    </defs>
+    <path
+      d="M12 2.4C13.2 8.0 16.0 10.8 21.6 12C16.0 13.2 13.2 16.0 12 21.6C10.8 16.0 8.0 13.2 2.4 12C8.0 10.8 10.8 8.0 12 2.4Z"
+      fill="url(#liquid-sparkle-grad)"
+    />
+  </svg>
+);
+
+const IconSvg: React.FC<{ size?: number; children: React.ReactNode }> = ({ size = 15, children }) => (
+  <svg
+    width={size}
+    height={size}
+    viewBox="0 0 24 24"
+    fill="none"
+    stroke="currentColor"
+    strokeWidth="1.75"
+    strokeLinecap="round"
+    strokeLinejoin="round"
+    aria-hidden="true"
+  >
+    {children}
+  </svg>
+);
+
+interface VibeModalState {
+  open: boolean;
+  mode: 'evolve' | 'agent';
+  targetSlot?: SlotName;
+  existingGeneId?: string;
+  pickedElement?: PickedDomElement;
+  prompt: string;
+}
+
+interface ToastState {
+  message: string;
+  geneId?: string;
+  showRollback?: boolean;
+}
+
+interface ProactiveSuggestion {
+  id: string;
+  badge: string;
+  title: string;
+  description: string;
+  prompt: string;
+  targetSlot?: SlotName;
+}
+
+export const App: React.FC = () => {
+  const [locale, setLocale] = useState<Locale>(getInitialLocale);
+  const [tabs, setTabs] = useState<TabInfo[]>([]);
+  const [activeTabId, setActiveTabId] = useState('');
+  const [addressInput, setAddressInput] = useState('');
+  const [urlFocused, setUrlFocused] = useState(false);
+  const [historySuggestions, setHistorySuggestions] = useState<HistoryEntry[]>([]);
+  const [bookmarks, setBookmarks] = useState<BookmarkEntry[]>([]);
+  const [genes, setGenes] = useState<CompiledGene[]>([]);
+  const [shellOverride, setShellOverride] = useState<ShellOverrideConfig | null>(null);
+  const [llmConfig, setLlmConfig] = useState<LLMConfig>({
+    provider: 'demo',
+    model: 'built-in-demo',
+    hasApiKey: true,
+  });
+  const [safeMode, setSafeMode] = useState(false);
+  const autoHealedVersionsRef = useRef<Set<string>>(new Set());
+
+  const toggleLocale = useCallback(() => {
+    setLocale((prev) => {
+      const next: Locale = prev === 'en' ? 'ko' : 'en';
+      try {
+        localStorage.setItem('emergent:locale', next);
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  const [inspectMode, setInspectMode] = useState(false);
+  const [domPicking, setDomPicking] = useState(false);
+  const [findBarOpen, setFindBarOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState('');
+
+  // Phase 3: Proactive Observer suggestion card
+  const [proactiveCard, setProactiveCard] = useState<ProactiveSuggestion | null>(null);
+  const [dismissedSuggestions, setDismissedSuggestions] = useState<string[]>(() => {
+    try {
+      return JSON.parse(localStorage.getItem('emergent:dismissedSuggestions') || '[]');
+    } catch {
+      return [];
+    }
+  });
+  const prevTabsRef = useRef<TabInfo[]>([]);
+  const prevActiveIdRef = useRef<string>('');
+
+  const [vibeModal, setVibeModal] = useState<VibeModalState>({
+    open: false,
+    mode: 'evolve',
+    prompt: '',
+  });
+  const [planning, setPlanning] = useState(false);
+  const [draftPlan, setDraftPlan] = useState<EvolutionPlan | null>(null);
+  const [planFeedback, setPlanFeedback] = useState('');
+  const [evolving, setEvolving] = useState(false);
+  const [progress, setProgress] = useState<EvolutionProgress | null>(null);
+
+  // Phase 2 + 3: Web Agent + Scheduled Agent Gene state
+  const [agentRunning, setAgentRunning] = useState(false);
+  const [agentSteps, setAgentSteps] = useState<WebAgentStep[]>([]);
+  const [agentSummary, setAgentSummary] = useState('');
+  const [agentIntervalMin, setAgentIntervalMin] = useState(0);
+
+  // Inline 1-Step BYOK Connect (Auto Latest Model by default!)
+  const [showKeyConnect, setShowKeyConnect] = useState(false);
+  const [quickProvider, setQuickProvider] = useState<Exclude<LLMProvider, 'demo'>>('gemini');
+  const [quickModel, setQuickModel] = useState('auto');
+  const [quickModels, setQuickModels] = useState<string[]>([]);
+  const [quickRecommended, setQuickRecommended] = useState('');
+  const [quickApiKey, setQuickApiKey] = useState('');
+
+  // Phase 2: Level 2 Permission Gate Modal
+  const [permissionReq, setPermissionReq] = useState<PermissionRequest | null>(null);
+
+  const [toast, setToast] = useState<ToastState | null>(null);
+
+  const viewportRef = useRef<HTMLDivElement | null>(null);
+  const urlInputRef = useRef<HTMLInputElement | null>(null);
+  const findInputRef = useRef<HTMLInputElement | null>(null);
+  const lastBoundsRef = useRef<ViewportBounds | null>(null);
+  const rafIdRef = useRef<number | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const showToast = useCallback(
+    (message: string, opts?: { geneId?: string; showRollback?: boolean }) => {
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      setToast({ message, geneId: opts?.geneId, showRollback: opts?.showRollback });
+      toastTimerRef.current = window.setTimeout(() => setToast(null), 7000);
+    },
+    []
+  );
+
+  const refreshConfig = useCallback(async () => {
+    const cfg = await window.emergent.ai.getConfig();
+    setLlmConfig(cfg);
+  }, []);
+
+  const refreshQuickModels = useCallback(
+    async (prov: Exclude<LLMProvider, 'demo'>, key?: string) => {
+      const res = await window.emergent.ai.listModels(prov, key);
+      setQuickModels(res.models || []);
+      setQuickRecommended(res.recommended || '');
+    },
+    []
+  );
+
+  useEffect(() => {
+    if (showKeyConnect) {
+      refreshQuickModels(quickProvider, quickApiKey || undefined);
+    }
+  }, [showKeyConnect, quickProvider, refreshQuickModels]);
+
+  const activeTab = useMemo(
+    () => tabs.find((t) => t.id === activeTabId),
+    [tabs, activeTabId]
+  );
+
+  const openEvolution = useCallback(
+    (
+      existingGeneId?: string,
+      prefillPrompt = '',
+      targetSlot?: SlotName,
+      mode: 'evolve' | 'agent' = 'evolve',
+      pickedElement?: PickedDomElement
+    ) => {
+      setInspectMode(false);
+      setProgress(null);
+      setDraftPlan(null);
+      setPlanFeedback('');
+      setShowKeyConnect(llmConfig.provider !== 'demo' && !llmConfig.hasApiKey);
+      if (llmConfig.provider !== 'demo') {
+        setQuickProvider(llmConfig.provider);
+      }
+      setAgentSummary('');
+      setVibeModal({
+        open: true,
+        mode,
+        existingGeneId,
+        targetSlot,
+        pickedElement,
+        prompt: prefillPrompt,
+      });
+    },
+    [llmConfig.provider, llmConfig.hasApiKey]
+  );
+
+  const triggerDomPicker = useCallback(async () => {
+    if (!activeTab || activeTab.url.startsWith('emergent://')) {
+      showToast('실제 웹사이트 탭(예: YouTube, React Docs 등)을 연 상태에서 웹 요소를 찍을 수 있습니다.');
+      return;
+    }
+    setInspectMode(false);
+    setVibeModal((p) => ({ ...p, open: false }));
+    setDomPicking(true);
+    showToast('🎯 웹페이지에서 개조할 요소를 클릭하세요 (ESC 취소)');
+    const picked = await window.emergent.web.pickElement();
+    setDomPicking(false);
+    if (picked) {
+      openEvolution(undefined, '', 'overlay', 'evolve', picked);
+    }
+  }, [activeTab, openEvolution, showToast]);
+
+  useEffect(() => {
+    window.emergent.tabs.list().then((s) => {
+      setTabs(s.tabs);
+      setActiveTabId(s.activeTabId);
+    });
+    window.emergent.genes.list().then(setGenes);
+    window.emergent.shell.getOverride().then(setShellOverride);
+    window.emergent.bookmarks.list().then(setBookmarks);
+    refreshConfig();
+    window.emergent.system.isSafeMode().then(setSafeMode);
+
+    const offTabs = window.emergent.tabs.onUpdate((s) => {
+      setTabs(s.tabs);
+      setActiveTabId(s.activeTabId);
+    });
+    const offGenes = window.emergent.genes.onUpdate(setGenes);
+    const offShell = window.emergent.shell.onUpdate(setShellOverride);
+    const offProgress = window.emergent.genes.onProgress(setProgress);
+    const offAgentStep = window.emergent.web.onAgentStep((step) => {
+      setAgentSteps((prev) => [...prev.filter((s) => s.step !== step.step), step]);
+    });
+    const offContextEvolve = window.emergent.web.onContextEvolve((picked) => {
+      openEvolution(undefined, '', 'overlay', 'evolve', picked);
+    });
+    const offPermission = window.emergent.permissions.onRequest((req) => {
+      setPermissionReq(req);
+    });
+    const offRollback = window.emergent.system.onRollbackNotice((msg) => {
+      showToast(msg);
+    });
+    const offDownload = window.emergent.system.onDownloadNotice((d) => {
+      if (d.state === 'started') showToast(`⬇ Downloading: ${d.filename}`);
+      else if (d.state === 'completed') showToast(`✓ Downloaded: ${d.filename}`);
+      else showToast(`⚠ Download failed: ${d.filename}`);
+    });
+
+    return () => {
+      offTabs();
+      offGenes();
+      offShell();
+      offProgress();
+      offAgentStep();
+      offContextEvolve();
+      offPermission();
+      offRollback();
+      offDownload();
+    };
+  }, [refreshConfig, showToast, openEvolution]);
+
+  // Wire native macOS Application Menu shortcuts
+  useEffect(() => {
+    const offShortcut = window.emergent.system.onShortcut((action) => {
+      if (action === 'focus-url') {
+        urlInputRef.current?.focus();
+        urlInputRef.current?.select();
+      } else if (action === 'find') {
+        setFindBarOpen(true);
+        setTimeout(() => {
+          findInputRef.current?.focus();
+          findInputRef.current?.select();
+        }, 20);
+      } else if (action === 'slot-picker') {
+        setInspectMode((prev) => !prev);
+      } else if (action === 'dom-picker') {
+        triggerDomPicker();
+      } else if (action === 'ask-agents') {
+        openEvolution(undefined, '', undefined, 'evolve');
+      }
+    });
+    return offShortcut;
+  }, [triggerDomPicker, openEvolution]);
+
+  useEffect(() => {
+    if (activeTab) setAddressInput(activeTab.url);
+  }, [activeTab?.id, activeTab?.url]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        if (findBarOpen) {
+          setFindBarOpen(false);
+          setFindQuery('');
+          window.emergent.web.stopFindInPage();
+        } else if (vibeModal.open && !evolving && !planning && !agentRunning) {
+          setDraftPlan(null);
+          setPlanFeedback('');
+          setVibeModal((prev) => ({ ...prev, open: false }));
+        } else if (inspectMode) {
+          setInspectMode(false);
+        } else if (domPicking) {
+          window.emergent.web.cancelPickElement();
+          setDomPicking(false);
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [inspectMode, vibeModal.open, evolving, planning, agentRunning, findBarOpen, domPicking]);
+
+  // Phase 3: Emit live browser lifecycle events onto EmergentBus for cross-Gene emergence
+  useEffect(() => {
+    const prev = prevTabsRef.current;
+    if (prev.length > 0) {
+      const prevMap = new Map(prev.map((t) => [t.id, t]));
+      const currMap = new Map(tabs.map((t) => [t.id, t]));
+
+      for (const t of tabs) {
+        const old = prevMap.get(t.id);
+        if (!old) emitEmergentEvent('browser:tabCreated', { id: t.id, url: t.url, title: t.title });
+        else if (old.url !== t.url) emitEmergentEvent('browser:navigated', { id: t.id, url: t.url, title: t.title });
+      }
+      for (const old of prev) {
+        if (!currMap.has(old.id)) {
+          emitEmergentEvent('browser:tabClosed', { id: old.id, url: old.url, title: old.title });
+        }
+      }
+      if (activeTabId && prevActiveIdRef.current && activeTabId !== prevActiveIdRef.current) {
+        const currActive = currMap.get(activeTabId);
+        if (currActive) {
+          emitEmergentEvent('browser:tabActivated', {
+            id: currActive.id,
+            url: currActive.url,
+            title: currActive.title,
+          });
+        }
+      }
+    }
+    prevTabsRef.current = tabs;
+    prevActiveIdRef.current = activeTabId;
+  }, [tabs, activeTabId]);
+
+  const activeGenes = useMemo(
+    () => genes.filter((g) => g.manifest.enabled),
+    [genes]
+  );
+
+  // Phase 3: Proactive Observer Agent (100% local pattern observation -> inline evolution card)
+  const dismissSuggestion = useCallback((id: string) => {
+    setProactiveCard(null);
+    setDismissedSuggestions((prev) => {
+      const next = prev.includes(id) ? prev : [...prev, id];
+      try {
+        localStorage.setItem('emergent:dismissedSuggestions', JSON.stringify(next));
+      } catch {
+        // ignore
+      }
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    if (vibeModal.open || inspectMode || permissionReq) return;
+    const geneIds = new Set(genes.map((g) => g.manifest.id));
+    const dismissed = new Set(dismissedSuggestions);
+    const hasYouTube = tabs.some((t) => /youtube\.com/i.test(t.url)) || geneIds.has('youtube-zen-web-gene');
+
+    // 1. Emergent Synthesis suggestion when YouTube + macOS Bluetooth coexist
+    if (
+      hasYouTube &&
+      geneIds.has('macos-bluetooth-audio') &&
+      !geneIds.has('emergent-media-exit-guard') &&
+      !dismissed.has('proactive-emergent-bt')
+    ) {
+      setProactiveCard({
+        id: 'proactive-emergent-bt',
+        badge: '🕸 창발 합성 제안',
+        title: '유튜브 탭 닫으면 헤드폰 자동 해제할까요?',
+        description: '유튜브와 맥북 블루투스 Gene이 모두 활성화되어 있습니다. 두 기능을 엮어 자동화할 수 있어요.',
+        prompt: '유튜브 탭 닫으면 자동으로 맥북 헤드폰 연결 끊어주는 창발 자동화 만들어줘',
+        targetSlot: 'bottom-bar',
+      });
+      return;
+    }
+
+    // 2. YouTube Focus Mode suggestion
+    if (
+      activeTab &&
+      /youtube\.com/i.test(activeTab.url) &&
+      !geneIds.has('youtube-zen-web-gene') &&
+      !dismissed.has('proactive-youtube-zen')
+    ) {
+      setProactiveCard({
+        id: 'proactive-youtube-zen',
+        badge: '✨ 능동 제안 · Web Gene',
+        title: '유튜브 쇼츠·추천 피드를 숨길까요?',
+        description: '영상에만 집중할 수 있도록 유튜브 화면을 실시간 개조하는 Web Gene을 바로 붙일 수 있어요.',
+        prompt: '유튜브 쇼츠와 추천 피드 숨기는 집중 모드 Web Gene 만들어줘',
+      });
+      return;
+    }
+
+    // 3. Tab Clutter suggestion (>= 6 open tabs)
+    if (
+      tabs.length >= 6 &&
+      !geneIds.has('vertical-project-tabs') &&
+      !dismissed.has('proactive-vertical-tabs')
+    ) {
+      setProactiveCard({
+        id: 'proactive-vertical-tabs',
+        badge: '✨ 능동 제안 · UI 진화',
+        title: `열린 탭이 ${tabs.length}개예요. 수직 탭바로 정리할까요?`,
+        description: '프로젝트별로 자동 분류되는 리퀴드 글래스 수직 탭바를 재시작 없이 즉시 붙여드릴게요.',
+        prompt: '탭이 너무 많아. 왼쪽에 프로젝트별로 자동 분류되는 수직 탭바 만들어줘',
+        targetSlot: 'left-rail',
+      });
+      return;
+    }
+  }, [tabs, activeTab, genes, dismissedSuggestions, vibeModal.open, inspectMode, permissionReq]);
+
+  // Hide native WebContentsView whenever an HTML overlay blocks it
+  useEffect(() => {
+    const overlayBlocking = inspectMode || vibeModal.open || Boolean(permissionReq);
+    window.emergent.viewport.setVisible(!overlayBlocking);
+  }, [inspectMode, vibeModal.open, permissionReq]);
+
+  useEffect(() => {
+    if (!urlFocused) {
+      setHistorySuggestions([]);
+      return;
+    }
+    window.emergent.history.search(addressInput).then(setHistorySuggestions).catch(() => {});
+  }, [urlFocused, addressInput]);
+
+  useEffect(() => {
+    const el = viewportRef.current;
+    if (!el) return;
+
+    const flushBounds = () => {
+      rafIdRef.current = null;
+      const rect = el.getBoundingClientRect();
+      const next: ViewportBounds = {
+        x: Math.round(rect.left),
+        y: Math.round(rect.top),
+        width: Math.max(0, Math.round(rect.width)),
+        height: Math.max(0, Math.round(rect.height)),
+      };
+      const prev = lastBoundsRef.current;
+      if (
+        prev &&
+        prev.x === next.x &&
+        prev.y === next.y &&
+        prev.width === next.width &&
+        prev.height === next.height
+      ) {
+        return;
+      }
+      lastBoundsRef.current = next;
+      window.emergent.viewport.setBounds(next);
+    };
+
+    const scheduleBounds = () => {
+      if (rafIdRef.current !== null) return;
+      rafIdRef.current = window.requestAnimationFrame(flushBounds);
+    };
+
+    flushBounds();
+    const ro = new ResizeObserver(scheduleBounds);
+    ro.observe(el);
+    window.addEventListener('resize', scheduleBounds);
+    return () => {
+      ro.disconnect();
+      window.removeEventListener('resize', scheduleBounds);
+      if (rafIdRef.current !== null) {
+        window.cancelAnimationFrame(rafIdRef.current);
+        rafIdRef.current = null;
+      }
+    };
+  }, [activeGenes.length, findBarOpen, Boolean(proactiveCard), Boolean(toast), historySuggestions.length]);
+
+  const hiddenSlots = useMemo(() => {
+    const set = new Set<SlotName>();
+    for (const g of activeGenes) {
+      g.manifest.slots.hide?.forEach((s) => set.add(s));
+    }
+    return set;
+  }, [activeGenes]);
+
+  const genesForSlot = useCallback(
+    (slot: SlotName) =>
+      activeGenes.filter(
+        (g) =>
+          g.manifest.slots.mount === slot &&
+          !(g.manifest.kind.length === 1 && g.manifest.kind[0] === 'web')
+      ),
+    [activeGenes]
+  );
+
+  const openStudioTab = useCallback(() => {
+    const existing = tabs.find((t) => t.url === 'emergent://studio');
+    if (existing) {
+      window.emergent.tabs.activate(existing.id);
+    } else {
+      window.emergent.tabs.create('emergent://studio');
+    }
+  }, [tabs]);
+
+  const handleRollback = useCallback(
+    async (hash?: string) => {
+      const res = await window.emergent.timemachine.rollback(hash);
+      if (res.ok) {
+        showToast('⏱ Git 타임머신으로 직전 안정 상태로 복원했습니다.');
+      } else {
+        showToast(res.error || '롤백할 스냅샷이 없습니다.');
+      }
+    },
+    [showToast]
+  );
+
+  const handleDisableGene = useCallback(
+    async (id: string) => {
+      await window.emergent.genes.toggle(id, false);
+      showToast('Gene을 안전하게 비활성화했습니다.');
+    },
+    [showToast]
+  );
+
+  const handleRemoveGene = useCallback(
+    async (id: string, name: string) => {
+      await window.emergent.genes.remove(id);
+      showToast(`"${name}" 삭제 완료`, { showRollback: true });
+    },
+    [showToast]
+  );
+
+  const runPlan = async (reviseFeedback?: string) => {
+    const basePrompt = vibeModal.prompt.trim();
+    const combinedPrompt = reviseFeedback?.trim()
+      ? `${basePrompt}\n\n[시안 수정 요청]: ${reviseFeedback.trim()}`
+      : basePrompt;
+    if (!combinedPrompt || planning || evolving) return;
+
+    setPlanning(true);
+    setShowKeyConnect(false);
+    setProgress({ stage: 'planning', message: '미니 PRD와 시각 시안을 생성하는 중...' });
+
+    const res = await window.emergent.genes.plan({
+      prompt: combinedPrompt,
+      targetSlot: vibeModal.targetSlot,
+      existingGeneId: vibeModal.existingGeneId,
+      pickedElement: vibeModal.pickedElement,
+      approvedPlan: reviseFeedback?.trim() && draftPlan ? draftPlan : undefined,
+      activeTabUrl: activeTab?.url,
+      contextTabs: tabs.map((t) => ({ id: t.id, title: t.title, url: t.url })),
+    });
+
+    setPlanning(false);
+    if (res.ok && res.plan) {
+      setDraftPlan(res.plan);
+      setPlanFeedback('');
+      setProgress(null);
+    } else {
+      if (res.needsApiKey) setShowKeyConnect(true);
+      setProgress({ stage: 'error', message: res.error || '시안 생성 실패' });
+    }
+  };
+
+  const runEvolution = async (override?: {
+    prompt: string;
+    targetSlot?: SlotName;
+    existingGeneId?: string;
+    pickedElement?: PickedDomElement;
+    approvedPlan?: EvolutionPlan;
+  }) => {
+    const prompt = (override?.prompt ?? vibeModal.prompt).trim();
+    if (!prompt || evolving || planning) return;
+
+    setEvolving(true);
+    setShowKeyConnect(false);
+    setProgress({ stage: 'planning', message: '진화 파이프라인 시작...' });
+
+    const res = await window.emergent.genes.evolve({
+      prompt,
+      targetSlot: override?.targetSlot ?? override?.approvedPlan?.targetSlot ?? vibeModal.targetSlot,
+      existingGeneId: override?.existingGeneId ?? vibeModal.existingGeneId,
+      pickedElement: override?.pickedElement ?? vibeModal.pickedElement,
+      approvedPlan: override?.approvedPlan ?? draftPlan ?? undefined,
+      activeTabUrl: activeTab?.url,
+      contextTabs: tabs.map((t) => ({ id: t.id, title: t.title, url: t.url })),
+    });
+
+    setEvolving(false);
+    if (res.ok) {
+      setDraftPlan(null);
+      setPlanFeedback('');
+      setVibeModal((p) => ({ ...p, open: false, prompt: '', pickedElement: undefined }));
+      if (res.action === 'shell') {
+        showToast(
+          `🎨 Tier 2 코어 셸 변이 완료: ${res.shellOverride?.themeName || '기본 셸 복원'}`,
+          { showRollback: true }
+        );
+      } else if (res.action === 'delete') {
+        showToast(`✦ 삭제 완료: ${(res.deletedNames || []).join(', ') || '대상 Gene'}`, {
+          showRollback: true,
+        });
+      } else if (res.gene) {
+        showToast(
+          `✦ "${res.gene.manifest.name}" 실시간 적용 완료${res.usedDemo ? ' (내장 모드)' : ''}`,
+          { geneId: res.gene.manifest.id, showRollback: true }
+        );
+      }
+    } else {
+      if (res.needsApiKey) setShowKeyConnect(true);
+      setProgress({ stage: 'error', message: res.error || '진화 중 오류가 발생했습니다.' });
+    }
+  };
+
+  const handleSaveAgentGene = async () => {
+    const goal = vibeModal.prompt.trim();
+    if (!goal || evolving || agentRunning) return;
+    const res = await window.emergent.genes.saveAgentGene(
+      goal.slice(0, 22),
+      goal,
+      agentIntervalMin
+    );
+    if (res.ok && res.gene) {
+      setVibeModal((p) => ({ ...p, open: false, prompt: '' }));
+      showToast(`🤖 재사용 Agent Gene "${res.gene.manifest.name}" 저장 완료!`, {
+        geneId: res.gene.manifest.id,
+        showRollback: true,
+      });
+    } else {
+      showToast(`Agent Gene 저장 실패: ${res.error}`);
+    }
+  };
+
+  const runWebAgent = async () => {
+    const goal = vibeModal.prompt.trim();
+    if (!goal || agentRunning) return;
+    setAgentRunning(true);
+    setAgentSteps([]);
+    setAgentSummary('');
+    setShowKeyConnect(false);
+
+    const res = await window.emergent.web.runAgent(goal, 8);
+    setAgentRunning(false);
+    if (res.ok) {
+      setAgentSummary(res.summary);
+      showToast('🤖 웹 에이전트 작업이 완료되었습니다.');
+    } else {
+      if (res.needsApiKey) setShowKeyConnect(true);
+      setAgentSummary(res.error || res.summary || '에이전트 실행이 중단되었습니다.');
+    }
+  };
+
+  const handleQuickConnectKey = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (quickProvider !== 'ollama' && !quickApiKey.trim()) return;
+    await window.emergent.ai.saveConfig({
+      provider: quickProvider,
+      model: quickModel || 'auto',
+      apiKey: quickApiKey.trim() || undefined,
+    });
+    setQuickApiKey('');
+    setShowKeyConnect(false);
+    await refreshConfig();
+    showToast(
+      `✦ ${QUICK_PROVIDER_LABELS[quickProvider]} (${quickModel === 'auto' ? '최신 모델 자동' : quickModel}) 연결 완료!`
+    );
+    if (vibeModal.mode === 'evolve' && vibeModal.prompt.trim()) {
+      runEvolution();
+    } else if (vibeModal.mode === 'agent' && vibeModal.prompt.trim()) {
+      runWebAgent();
+    }
+  };
+
+  const handlePermissionDecision = async (decision: PermissionDecision) => {
+    if (!permissionReq) return;
+    const id = permissionReq.id;
+    setPermissionReq(null);
+    await window.emergent.permissions.respond(id, decision);
+  };
+
+  const handleSlotPick = (slot: SlotName, e?: React.MouseEvent) => {
+    if (!inspectMode) return;
+    e?.preventDefault();
+    e?.stopPropagation();
+    openEvolution(undefined, '', slot);
+  };
+
+  const handleAddressSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!activeTab) return;
+    window.emergent.tabs.navigate(activeTab.id, addressInput);
+  };
+
+  // Automatic Runtime Self-Heal Loop: repairs sandboxed Gene runtime errors automatically when BYOK LLM is active
+  const handleAutoHealGene = useCallback(
+    async (geneId: string, errorMessage: string) => {
+      if (llmConfig.provider === 'demo' || !llmConfig.hasApiKey) return;
+      const target = genes.find((g) => g.manifest.id === geneId);
+      if (!target) return;
+      const key = `${geneId}@${target.manifest.updatedAt}`;
+      if (autoHealedVersionsRef.current.has(key)) return;
+      autoHealedVersionsRef.current.add(key);
+
+      showToast(`🩹 Auto Self-Heal: repairing "${target.manifest.name}"...`);
+      const res = await window.emergent.genes.evolve({
+        existingGeneId: geneId,
+        prompt: `Fix this runtime error cleanly without changing features: ${errorMessage}`,
+        activeTabUrl: activeTab?.url,
+      });
+      if (res.ok) {
+        showToast(`✓ Auto Self-Heal succeeded for "${target.manifest.name}"!`, { showRollback: true });
+      }
+    },
+    [llmConfig, genes, activeTab?.url, showToast]
+  );
+
+  const hostCtx = useMemo(
+    () => ({
+      tabs,
+      activeTabId,
+      themeVersion: shellOverride?.updatedAt || 'default',
+      showToast: (msg: string) => showToast(msg),
+      openEvolution: (existingGeneId?: string, prefillPrompt?: string) =>
+        openEvolution(existingGeneId, prefillPrompt || ''),
+      onAutoHealGene: handleAutoHealGene,
+      onDisableGene: handleDisableGene,
+      onRollback: () => handleRollback(),
+    }),
+    [tabs, activeTabId, shellOverride?.updatedAt, showToast, openEvolution, handleAutoHealGene, handleDisableGene, handleRollback]
+  );
+
+  const showDefaultTabStrip = !hiddenSlots.has('tab-strip');
+  const isInternalStudio = activeTab?.url === 'emergent://studio';
+  const isInternalNewTab = activeTab?.url === 'emergent://newtab';
+  const isLiveWebPage = Boolean(activeTab && !activeTab.url.startsWith('emergent://'));
+
+  const leftGenes = genesForSlot('left-rail');
+  const rightGenes = genesForSlot('right-rail');
+  const bottomGenes = genesForSlot('bottom-bar');
+  const topGenes = genesForSlot('top-bar');
+  const tabStripGenes = genesForSlot('tab-strip');
+  const overlayGenes = genesForSlot('overlay');
+  const newTabGenes = genesForSlot('new-tab');
+  const activeWebGenesCount = activeGenes.filter((g) => Boolean(g.manifest.web)).length;
+
+  return (
+    <div
+      className={`app-shell ${inspectMode ? 'inspect-mode' : ''}`}
+      data-shell-layout={shellOverride?.layoutMode || 'default'}
+    >
+      {/* Phase 3: Tier 2 Core Shell Live CSS Override (Git Time Machine tracked!) */}
+      {shellOverride?.customCss && (
+        <style id="emergent-tier2-shell">{shellOverride.customCss}</style>
+      )}
+      {/* Floating Liquid Glass Horizontal Tab Strip */}
+      {showDefaultTabStrip && (
+        <div
+          className="tab-strip inspect-target"
+          data-slot="tab-strip"
+          onClick={(e) => handleSlotPick('tab-strip', e)}
+        >
+          <div className="tab-strip-items">
+            {tabs.map((tab) => (
+              <div
+                key={tab.id}
+                className={`tab-pill ${tab.id === activeTabId ? 'active' : ''}`}
+                onClick={(e) => {
+                  if (inspectMode) {
+                    handleSlotPick('tab-strip', e);
+                    return;
+                  }
+                  window.emergent.tabs.activate(tab.id);
+                }}
+              >
+                <span className="tab-pill-dot" />
+                <span className="tab-pill-title" title={tab.url}>
+                  {tab.loading ? '◌ ' : ''}
+                  {tab.title || tab.url}
+                </span>
+                <button
+                  className="tab-pill-close"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    window.emergent.tabs.close(tab.id);
+                  }}
+                >
+                  <IconSvg size={12}>
+                    <path d="M18 6L6 18M6 6l12 12" />
+                  </IconSvg>
+                </button>
+              </div>
+            ))}
+            <button
+              className="icon-btn"
+              style={{ width: 28, height: 28 }}
+              title="새 탭 (Cmd+T)"
+              onClick={() => window.emergent.tabs.create('emergent://newtab')}
+            >
+              <IconSvg size={14}>
+                <path d="M12 5v14M5 12h14" />
+              </IconSvg>
+            </button>
+          </div>
+          {tabStripGenes.map((g) => (
+            <GeneHost key={g.manifest.id} gene={g} ctx={hostCtx} />
+          ))}
+        </div>
+      )}
+
+      {/* Apple Tahoe Unified Liquid Glass Top Bar */}
+      <header
+        className={`top-bar inspect-target ${!showDefaultTabStrip ? 'with-mac-inset' : ''}`}
+        data-slot="top-bar"
+        onClick={(e) => handleSlotPick('top-bar', e)}
+      >
+        <div className="toolbar-capsule">
+          <button
+            className="capsule-icon-btn"
+            disabled={!activeTab?.canGoBack}
+            onClick={() => activeTab && window.emergent.tabs.goBack(activeTab.id)}
+            title="뒤로 (Cmd+[)"
+          >
+            <IconSvg size={15}>
+              <path d="M15 18l-6-6 6-6" />
+            </IconSvg>
+          </button>
+          <button
+            className="capsule-icon-btn"
+            disabled={!activeTab?.canGoForward}
+            onClick={() => activeTab && window.emergent.tabs.goForward(activeTab.id)}
+            title="앞으로 (Cmd+])"
+          >
+            <IconSvg size={15}>
+              <path d="M9 18l6-6-6-6" />
+            </IconSvg>
+          </button>
+          <button
+            className="capsule-icon-btn"
+            onClick={() => activeTab && window.emergent.tabs.reload(activeTab.id)}
+            title="새로고침 (Cmd+R)"
+          >
+            <IconSvg size={13.5}>
+              <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+              <path d="M21 3v6h-6" />
+            </IconSvg>
+          </button>
+        </div>
+
+        <form className="url-form" onSubmit={handleAddressSubmit}>
+          <div className="url-capsule">
+            <span className="url-leading-icon">
+              {activeTab?.url.startsWith('emergent://') ? (
+                <SparkleIcon size={13} />
+              ) : (
+                <IconSvg size={13}>
+                  <rect x="4" y="11" width="16" height="10" rx="2.5" />
+                  <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+                </IconSvg>
+              )}
+            </span>
+            <input
+              ref={urlInputRef}
+              className="url-capsule-input"
+              value={addressInput}
+              onFocus={() => setUrlFocused(true)}
+              onBlur={() => setTimeout(() => setUrlFocused(false), 160)}
+              onChange={(e) => setAddressInput(e.target.value)}
+              placeholder={t(locale, 'urlPlaceholder')}
+            />
+            {activeWebGenesCount > 0 && (
+              <span className="badge accent" title="Active Web Genes">
+                Web {activeWebGenesCount}
+              </span>
+            )}
+            {safeMode && <span className="badge danger">Safe</span>}
+            {isLiveWebPage && activeTab && (
+              <button
+                type="button"
+                className="capsule-icon-btn"
+                style={{ width: 24, height: 24 }}
+                title="Bookmark"
+                onClick={async (e) => {
+                  e.stopPropagation();
+                  const res = await window.emergent.bookmarks.toggle(activeTab.url, activeTab.title);
+                  setBookmarks(res.bookmarks);
+                  showToast(res.bookmarked ? `★ Bookmarked: ${activeTab.title}` : '☆ Bookmark removed');
+                }}
+              >
+                {bookmarks.some((b) => b.url === activeTab.url) ? (
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="var(--accent)" stroke="var(--accent)" strokeWidth="1.5">
+                    <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+                  </svg>
+                ) : (
+                  <IconSvg size={13}>
+                    <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
+                  </IconSvg>
+                )}
+              </button>
+            )}
+          </div>
+        </form>
+
+        {topGenes.map((g) => (
+          <GeneHost key={g.manifest.id} gene={g} ctx={hostCtx} />
+        ))}
+
+        {/* Apple Intelligence-inspired Liquid Glass "Ask agents" Capsule */}
+        <button
+          className={`ask-agents-pill ${vibeModal.open ? 'active-mode' : ''}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            openEvolution(undefined, '', undefined, 'evolve');
+          }}
+          title="Ask agents (Cmd+Shift+A)"
+        >
+          <span className="glass-orb">
+            <SparkleIcon size={14} />
+          </span>
+          <span>{t(locale, 'askAgents')}</span>
+          <IconSvg size={12}>
+            <path d="M6 9l6 6 6-6" />
+          </IconSvg>
+        </button>
+
+        {/* Unified Utility Capsule */}
+        <div className="toolbar-capsule">
+          <button
+            className={`capsule-action-btn ${domPicking ? 'active' : ''}`}
+            disabled={!isLiveWebPage}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (domPicking) {
+                window.emergent.web.cancelPickElement();
+                setDomPicking(false);
+              } else {
+                triggerDomPicker();
+              }
+            }}
+            title="Pick live webpage element (Cmd+Shift+D)"
+          >
+            <IconSvg size={13.5}>
+              <circle cx="12" cy="12" r="7" />
+              <circle cx="12" cy="12" r="2" />
+              <path d="M12 2v3M12 19v3M2 12h3M19 12h3" />
+            </IconSvg>
+            <span>{domPicking ? t(locale, 'domPicking') : t(locale, 'domPicker')}</span>
+          </button>
+
+          <button
+            className={`capsule-action-btn ${inspectMode ? 'active' : ''}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              setInspectMode((prev) => !prev);
+            }}
+            title="Browser Shell Slots (Cmd+Shift+E)"
+          >
+            <IconSvg size={13.5}>
+              <rect x="3" y="4" width="18" height="16" rx="3" />
+              <path d="M9 4v16" />
+            </IconSvg>
+            <span>{t(locale, 'slotPicker')}</span>
+          </button>
+
+          <span className="capsule-divider" />
+
+          <button
+            className={`capsule-action-btn ${isInternalStudio ? 'active' : ''}`}
+            onClick={(e) => {
+              e.stopPropagation();
+              openStudioTab();
+            }}
+            title="Evolution Studio · Emergence Graph · MCP · Time Machine"
+          >
+            <IconSvg size={13.5}>
+              <line x1="4" y1="8" x2="20" y2="8" />
+              <line x1="4" y1="16" x2="20" y2="16" />
+              <circle cx="9" cy="8" r="2" fill="currentColor" />
+              <circle cx="15" cy="16" r="2" fill="currentColor" />
+            </IconSvg>
+            <span style={{ fontVariantNumeric: 'tabular-nums' }}>{activeGenes.length}</span>
+          </button>
+
+          <button
+            className="capsule-action-btn"
+            style={{ padding: '0 9px', fontSize: 11.5, color: 'var(--muted)' }}
+            onClick={(e) => {
+              e.stopPropagation();
+              toggleLocale();
+            }}
+            title="Switch Language (English / 한국어)"
+          >
+            {locale === 'en' ? 'EN' : '한'}
+          </button>
+        </div>
+      </header>
+
+      {/* Docked Omnibox History Autocomplete (never occluded by WebContentsView!) */}
+      {urlFocused && historySuggestions.length > 0 && (
+        <div className="omnibox-dropdown">
+          {historySuggestions.map((h) => (
+            <button
+              key={h.url}
+              className="omnibox-item"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                setUrlFocused(false);
+                if (activeTab) window.emergent.tabs.navigate(activeTab.id, h.url);
+              }}
+            >
+              <span style={{ fontWeight: 550, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                {h.title}
+              </span>
+              <span style={{ color: 'var(--muted)', fontSize: 11.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: 320 }}>
+                {h.url}
+              </span>
+            </button>
+          ))}
+        </div>
+      )}
+
+      {/* Docked Toast Notification Ribbon (never occluded by WebContentsView!) */}
+      {toast && (
+        <div className="toast-ribbon">
+          <span style={{ flex: 1 }}>{toast.message}</span>
+          {toast.geneId && (
+            <button
+              className="pill-btn"
+              style={{ height: 26, fontSize: 11.5, padding: '0 10px' }}
+              onClick={() => openEvolution(toast.geneId)}
+            >
+              {t(locale, 'refine')}
+            </button>
+          )}
+          {toast.showRollback && (
+            <button
+              className="pill-btn danger"
+              style={{ height: 26, fontSize: 11.5, padding: '0 10px' }}
+              onClick={() => handleRollback()}
+            >
+              {t(locale, 'undo')}
+            </button>
+          )}
+          <button
+            className="icon-btn"
+            style={{ width: 22, height: 22 }}
+            onClick={() => setToast(null)}
+          >
+            ×
+          </button>
+        </div>
+      )}
+
+      {/* Sleek Liquid Glass Find-in-Page Bar (Cmd+F) */}
+      {findBarOpen && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+            padding: '0 12px 8px',
+            justifyContent: 'flex-end',
+          }}
+        >
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: 6,
+              padding: '4px 10px',
+              borderRadius: 999,
+              background: 'var(--glass-bg)',
+              border: '1px solid rgba(255,255,255,0.9)',
+              boxShadow: 'var(--glass-shadow-sm)',
+            }}
+          >
+            <input
+              ref={findInputRef}
+              value={findQuery}
+              onChange={(e) => {
+                setFindQuery(e.target.value);
+                window.emergent.web.findInPage(e.target.value, true);
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') {
+                  window.emergent.web.findInPage(findQuery, !e.shiftKey);
+                }
+              }}
+              placeholder="페이지 내 찾기..."
+              style={{
+                border: 'none',
+                background: 'transparent',
+                outline: 'none',
+                fontSize: 12.5,
+                color: 'var(--text)',
+                width: 200,
+              }}
+            />
+            <button
+              className="gene-mini-btn"
+              onClick={() => window.emergent.web.findInPage(findQuery, false)}
+            >
+              ↑
+            </button>
+            <button
+              className="gene-mini-btn"
+              onClick={() => window.emergent.web.findInPage(findQuery, true)}
+            >
+              ↓
+            </button>
+            <button
+              className="gene-mini-btn del"
+              onClick={() => {
+                setFindBarOpen(false);
+                setFindQuery('');
+                window.emergent.web.stopFindInPage();
+              }}
+            >
+              ×
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Phase 3: Proactive Observer Inline Glass Ribbon (never occluded by WebContentsView!) */}
+      {proactiveCard && !vibeModal.open && !inspectMode && !permissionReq && (
+        <div className="proactive-ribbon">
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+            <span className="badge accent">{proactiveCard.badge}</span>
+            <strong style={{ fontSize: 13, whiteSpace: 'nowrap' }}>{proactiveCard.title}</strong>
+            <span
+              style={{
+                fontSize: 12,
+                color: 'var(--muted)',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {proactiveCard.description}
+            </span>
+          </div>
+          <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+            <button
+              className="pill-btn primary"
+              style={{ height: 28, fontSize: 11.5 }}
+              onClick={() => {
+                const card = proactiveCard;
+                dismissSuggestion(card.id);
+                runEvolution({ prompt: card.prompt, targetSlot: card.targetSlot });
+              }}
+            >
+              ✦ 바로 적용
+            </button>
+            <button
+              className="pill-btn"
+              style={{ height: 28, fontSize: 11.5 }}
+              onClick={() => dismissSuggestion(proactiveCard.id)}
+            >
+              닫기
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Main Workspace: Vertical Crystal Rails + Floating Webpage Pane */}
+      <div className="main-body">
+        {leftGenes.length > 0 && (
+          <div
+            className="rail-slot inspect-target"
+            data-slot="left-rail"
+            onClick={(e) => handleSlotPick('left-rail', e)}
+          >
+            {leftGenes.map((g) => (
+              <div key={g.manifest.id} className="rail-gene-card">
+                <div className="rail-gene-actions">
+                  <button
+                    className="gene-mini-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openEvolution(g.manifest.id);
+                    }}
+                    title="이 섹션 개선"
+                  >
+                    ✦
+                  </button>
+                  <button
+                    className="gene-mini-btn del"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleRemoveGene(g.manifest.id, g.manifest.name);
+                    }}
+                    title="이 섹션 삭제"
+                  >
+                    ×
+                  </button>
+                </div>
+                <GeneHost gene={g} ctx={hostCtx} />
+              </div>
+            ))}
+          </div>
+        )}
+
+        <main ref={viewportRef} className="viewport-container">
+          {isInternalStudio && (
+            <StudioView
+              genes={genes}
+              shellOverride={shellOverride}
+              llmConfig={llmConfig}
+              onRefreshConfig={refreshConfig}
+              onOpenEvolution={(geneId, prefill) => openEvolution(geneId, prefill || '')}
+              onRollback={handleRollback}
+              showToast={(msg) => showToast(msg)}
+            />
+          )}
+
+          {isInternalNewTab &&
+            (newTabGenes.length > 0 ? (
+              newTabGenes.map((g) => <GeneHost key={g.manifest.id} gene={g} ctx={hostCtx} />)
+            ) : (
+              <div className="internal-page">
+                <div
+                  style={{
+                    maxWidth: 800,
+                    margin: '20px auto 0',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 18,
+                  }}
+                >
+                  <div style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
+                    <span className="badge accent">{t(locale, 'brandBadge')}</span>
+                    <h1 style={{ margin: 0, fontSize: 30, fontWeight: 700, letterSpacing: '-0.025em' }}>
+                      {t(locale, 'heroTitle')}
+                    </h1>
+                    <p style={{ margin: 0, color: 'var(--muted)', fontSize: 13.5 }}>
+                      Model:{' '}
+                      <strong>
+                        {llmConfig.provider}
+                        {llmConfig.model === 'auto' ? ` (${t(locale, 'autoLatest')})` : ` · ${llmConfig.model}`}
+                      </strong>{' '}
+                      · Tabs {tabs.length} · Active Genes {activeGenes.length}
+                    </p>
+
+                    <div style={{ marginTop: 6 }}>
+                      <button
+                        className="ask-agents-pill hero-lg"
+                        disabled={evolving}
+                        onClick={() => openEvolution(undefined, '', undefined, 'evolve')}
+                      >
+                        <span className="glass-orb">
+                          <SparkleIcon size={21} />
+                        </span>
+                        <span>{t(locale, 'askAgents')}</span>
+                        <IconSvg size={15}>
+                          <path d="M6 9l6 6 6-6" />
+                        </IconSvg>
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Instant Try Actions */}
+                  <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+                    <div style={{ fontWeight: 700, fontSize: 14.5, display: 'flex', alignItems: 'center', gap: 7 }}>
+                      <SparkleIcon size={16} />
+                      <span>{t(locale, 'quickEvolveTitle')}</span>
+                    </div>
+                    <div className="chip-row">
+                      <button
+                        className="pill-btn primary"
+                        disabled={evolving}
+                        onClick={() => runEvolution({ prompt: EVOLVE_EXAMPLES[0], targetSlot: 'left-rail' })}
+                      >
+                        {t(locale, 'demoTabs')}
+                      </button>
+                      <button
+                        className="pill-btn"
+                        disabled={evolving}
+                        onClick={() => runEvolution({ prompt: EVOLVE_EXAMPLES[1], targetSlot: 'right-rail' })}
+                      >
+                        {t(locale, 'demoBt')}
+                      </button>
+                      <button
+                        className="pill-btn"
+                        disabled={evolving}
+                        onClick={() => runEvolution({ prompt: EVOLVE_EXAMPLES[2], targetSlot: 'bottom-bar' })}
+                      >
+                        {t(locale, 'demoEmergent')}
+                      </button>
+                      <button
+                        className="pill-btn"
+                        disabled={evolving}
+                        onClick={() => runEvolution({ prompt: EVOLVE_EXAMPLES[3] })}
+                      >
+                        {t(locale, 'demoDarkGlass')}
+                      </button>
+                      <button
+                        className="pill-btn"
+                        disabled={evolving}
+                        onClick={() => runEvolution({ prompt: EVOLVE_EXAMPLES[4], targetSlot: 'bottom-bar' })}
+                      >
+                        {t(locale, 'demoRam')}
+                      </button>
+                      <button
+                        className="pill-btn"
+                        onClick={() => openEvolution(undefined, '', undefined, 'agent')}
+                      >
+                        {t(locale, 'demoAgent')}
+                      </button>
+                    </div>
+                  </div>
+
+                  {bookmarks.length > 0 && (
+                    <div className="card">
+                      <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 10, color: 'var(--muted)' }}>
+                        ★ Bookmarks ({bookmarks.length})
+                      </div>
+                      <div className="chip-row">
+                        {bookmarks.map((bm) => (
+                          <button
+                            key={bm.id}
+                            className="chip"
+                            onClick={() => activeTab && window.emergent.tabs.navigate(activeTab.id, bm.url)}
+                          >
+                            ★ {bm.title.slice(0, 28)}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {/* Quick Links */}
+                  <div className="card">
+                    <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 10, color: 'var(--muted)' }}>
+                      {t(locale, 'quickLinksTitle')}
+                    </div>
+                    <div className="chip-row">
+                      {[
+                        ['React Docs', 'https://react.dev'],
+                        ['Electron Docs', 'https://www.electronjs.org/docs/latest'],
+                        ['Google DeepMind', 'https://deepmind.google'],
+                        ['Hacker News', 'https://news.ycombinator.com'],
+                        ['GitHub', 'https://github.com'],
+                        ['YouTube', 'https://youtube.com'],
+                      ].map(([label, url]) => (
+                        <button
+                          key={url}
+                          className="chip"
+                          onClick={() => activeTab && window.emergent.tabs.navigate(activeTab.id, url)}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ))}
+
+          {/* Browser Shell Slot Picker Overlay */}
+          {inspectMode && (
+            <div className="slot-pick-grid" onClick={() => setInspectMode(false)}>
+              <div style={{ textAlign: 'center', marginBottom: 4 }}>
+                <div style={{ fontSize: 18, fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 8 }}>
+                  <SparkleIcon size={20} />
+                  <span>어떤 브라우저 슬롯을 진화시킬까요?</span>
+                </div>
+                <div style={{ fontSize: 13, color: 'var(--muted)', marginTop: 4 }}>
+                  상단 바/탭바를 직접 클릭하거나, 아래 슬롯을 선택하세요 (ESC 취소)
+                </div>
+              </div>
+              <div className="slot-pick-cards" onClick={(e) => e.stopPropagation()}>
+                {(Object.keys(SLOT_LABELS) as SlotName[]).map((slot) => (
+                  <button
+                    key={slot}
+                    className="slot-pick-card"
+                    onClick={() => openEvolution(undefined, '', slot)}
+                  >
+                    <div style={{ fontWeight: 650, fontSize: 13, marginBottom: 4 }}>
+                      {SLOT_LABELS[slot].title}
+                    </div>
+                    <div style={{ fontSize: 11.5, color: 'var(--muted)', lineHeight: 1.45 }}>
+                      {SLOT_LABELS[slot].desc}
+                    </div>
+                  </button>
+                ))}
+              </div>
+            </div>
+          )}
+        </main>
+
+        {rightGenes.length > 0 && (
+          <div
+            className="rail-slot inspect-target"
+            data-slot="right-rail"
+            onClick={(e) => handleSlotPick('right-rail', e)}
+          >
+            {rightGenes.map((g) => (
+              <div key={g.manifest.id} className="rail-gene-card">
+                <div className="rail-gene-actions">
+                  <button
+                    className="gene-mini-btn"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      openEvolution(g.manifest.id);
+                    }}
+                    title="이 섹션 개선"
+                  >
+                    ✦
+                  </button>
+                  <button
+                    className="gene-mini-btn del"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      handleRemoveGene(g.manifest.id, g.manifest.name);
+                    }}
+                    title="이 섹션 삭제"
+                  >
+                    ×
+                  </button>
+                </div>
+                <GeneHost gene={g} ctx={hostCtx} />
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {/* Bottom Bar + Overlay UI Genes (docked below WebContentsView so NEVER occluded!) */}
+      {(bottomGenes.length > 0 || overlayGenes.length > 0) && (
+        <div
+          className="bottom-slot inspect-target"
+          data-slot="bottom-bar"
+          onClick={(e) => handleSlotPick('bottom-bar', e)}
+        >
+          {[...bottomGenes, ...overlayGenes].map((g) => (
+            <div key={g.manifest.id} className="bottom-gene-bar">
+              <div className="rail-gene-actions" style={{ top: 6 }}>
+                <button
+                  className="gene-mini-btn"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    openEvolution(g.manifest.id);
+                  }}
+                >
+                  ✦
+                </button>
+                <button
+                  className="gene-mini-btn del"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    handleRemoveGene(g.manifest.id, g.manifest.name);
+                  }}
+                >
+                  ×
+                </button>
+              </div>
+              <GeneHost gene={g} ctx={hostCtx} />
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Unified Super-Agentic "Ask agents" Modal */}
+      {vibeModal.open && (
+        <div
+          className="vibe-modal-backdrop"
+          onClick={() => {
+            if (!evolving && !planning && !agentRunning) {
+              setDraftPlan(null);
+              setPlanFeedback('');
+              setVibeModal((p) => ({ ...p, open: false }));
+            }
+          }}
+        >
+          <div className="vibe-modal" onClick={(e) => e.stopPropagation()}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                <span className="glass-orb">
+                  <SparkleIcon size={15} />
+                </span>
+                <strong style={{ fontSize: 16 }}>Ask agents</strong>
+                {vibeModal.targetSlot && !vibeModal.pickedElement && (
+                  <span className="badge accent">슬롯: {vibeModal.targetSlot}</span>
+                )}
+                {vibeModal.existingGeneId && (
+                  <span className="badge accent">Gene: {vibeModal.existingGeneId}</span>
+                )}
+                {vibeModal.pickedElement && (
+                  <span className="badge accent">
+                    🎯 {vibeModal.pickedElement.hostname} · {vibeModal.pickedElement.selector.slice(0, 32)}
+                  </span>
+                )}
+              </div>
+              <button
+                className={`badge ${llmConfig.provider !== 'demo' && !llmConfig.hasApiKey ? 'danger' : ''}`}
+                style={{ cursor: 'pointer' }}
+                onClick={() => setShowKeyConnect((v) => !v)}
+                title="AI 모델 빠른 연결"
+              >
+                {llmConfig.provider === 'demo'
+                  ? t(locale, 'demoBadge')
+                  : !llmConfig.hasApiKey
+                    ? `⚠ ${llmConfig.provider} API 키 재입력 필요`
+                    : `● ${llmConfig.provider} · ${llmConfig.model === 'auto' ? t(locale, 'autoLatest') : llmConfig.model}`}
+              </button>
+            </div>
+
+            {/* Picked DOM Element Preview Banner */}
+            {vibeModal.pickedElement && (
+              <div
+                style={{
+                  padding: '8px 12px',
+                  borderRadius: 12,
+                  background: 'rgba(99, 102, 241, 0.10)',
+                  border: '1px solid rgba(99, 102, 241, 0.28)',
+                  fontSize: 12,
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: 8,
+                }}
+              >
+                <div style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                  <strong>선택된 웹 요소:</strong> <code>{vibeModal.pickedElement.selector}</code>
+                  {vibeModal.pickedElement.text ? ` — "${vibeModal.pickedElement.text.slice(0, 40)}"` : ''}
+                </div>
+                <button
+                  className="gene-mini-btn"
+                  onClick={() => setVibeModal((p) => ({ ...p, pickedElement: undefined }))}
+                >
+                  해제
+                </button>
+              </div>
+            )}
+
+            {/* Mode Switcher */}
+            <div className="segmented-bar">
+              <button
+                className={`seg-btn ${vibeModal.mode === 'evolve' ? 'active' : ''}`}
+                disabled={evolving || planning || agentRunning}
+                onClick={() => {
+                  setDraftPlan(null);
+                  setPlanFeedback('');
+                  setVibeModal((p) => ({ ...p, mode: 'evolve' }));
+                }}
+              >
+                <SparkleIcon size={13} />
+                <span>브라우저·웹페이지 진화 (Gene)</span>
+              </button>
+              <button
+                className={`seg-btn ${vibeModal.mode === 'agent' ? 'active' : ''}`}
+                disabled={evolving || planning || agentRunning}
+                onClick={() => {
+                  setDraftPlan(null);
+                  setPlanFeedback('');
+                  setVibeModal((p) => ({ ...p, mode: 'agent' }));
+                }}
+              >
+                <span>자율 웹 조작 에이전트 (+ MCP)</span>
+              </button>
+            </div>
+
+            <textarea
+              className="vibe-textarea"
+              autoFocus
+              disabled={evolving || planning || agentRunning}
+              value={vibeModal.prompt}
+              onChange={(e) => setVibeModal((p) => ({ ...p, prompt: e.target.value }))}
+              onKeyDown={(e) => {
+                if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
+                  e.preventDefault();
+                  if (vibeModal.mode === 'evolve') runEvolution();
+                  else runWebAgent();
+                }
+              }}
+              placeholder={
+                vibeModal.pickedElement
+                  ? '선택한 웹 요소를 어떻게 개조할까요? (예: 이 요소 영구히 숨겨줘 / 여기에 요약 버튼 붙여줘)'
+                  : vibeModal.mode === 'evolve'
+                    ? '원하는 브라우저 UI, 웹페이지 개조, 맥북 블루투스/오디오 제어, 섹션 삭제를 말로 지시하세요 (Cmd+Enter)'
+                    : '현재 로그인된 웹페이지에서 AI가 대신 수행할 작업을 지시하세요 (Cmd+Enter)'
+              }
+            />
+
+            <div className="chip-row">
+              {(vibeModal.pickedElement
+                ? PICKED_DOM_EXAMPLES
+                : vibeModal.mode === 'evolve'
+                  ? EVOLVE_EXAMPLES
+                  : AGENT_EXAMPLES
+              ).map((ex) => (
+                <button
+                  key={ex}
+                  className="chip"
+                  disabled={evolving || agentRunning}
+                  onClick={() => setVibeModal((p) => ({ ...p, prompt: ex }))}
+                >
+                  {ex}
+                </button>
+              ))}
+            </div>
+
+            {/* Inline 1-Step BYOK Connect Panel — Auto Latest Model Discovery! */}
+            {showKeyConnect && (
+              <form
+                onSubmit={handleQuickConnectKey}
+                style={{
+                  padding: 14,
+                  borderRadius: 16,
+                  background: 'rgba(255, 255, 255, 0.72)',
+                  border: '1px solid rgba(99, 102, 241, 0.35)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10,
+                }}
+              >
+                <div style={{ fontSize: 13, fontWeight: 650 }}>
+                  🔑 1단계 AI 연결 — 최신 모델 자동 탐색 · OS 키체인 암호화 저장
+                </div>
+                <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                  {(Object.keys(QUICK_PROVIDER_LABELS) as Array<Exclude<LLMProvider, 'demo'>>).map((p) => (
+                    <button
+                      type="button"
+                      key={p}
+                      className={`pill-btn ${quickProvider === p ? 'active-mode' : ''}`}
+                      style={{ height: 28, fontSize: 12 }}
+                      onClick={() => {
+                        setQuickProvider(p);
+                        setQuickModel('auto');
+                        refreshQuickModels(p, quickApiKey || undefined);
+                      }}
+                    >
+                      {QUICK_PROVIDER_LABELS[p]}
+                    </button>
+                  ))}
+                </div>
+                <div style={{ display: 'flex', gap: 8 }}>
+                  <select
+                    value={quickModel}
+                    onChange={(e) => setQuickModel(e.target.value)}
+                    style={{
+                      flex: 1,
+                      height: 34,
+                      padding: '0 10px',
+                      borderRadius: 999,
+                      border: '1px solid rgba(255, 255, 255, 0.92)',
+                      background: 'rgba(255, 255, 255, 0.85)',
+                      color: 'var(--text)',
+                      fontSize: 12.5,
+                    }}
+                  >
+                    <option value="auto">
+                      ✨ 최신 모델 자동{quickRecommended ? ` (${quickRecommended})` : ''}
+                    </option>
+                    {quickModels.map((m) => (
+                      <option key={m} value={m}>
+                        {m}
+                      </option>
+                    ))}
+                  </select>
+                  {quickProvider !== 'ollama' && (
+                    <input
+                      className="url-input"
+                      style={{ flex: 1.4, height: 34 }}
+                      type="password"
+                      value={quickApiKey}
+                      onChange={(e) => setQuickApiKey(e.target.value)}
+                      onBlur={() => quickApiKey.trim() && refreshQuickModels(quickProvider, quickApiKey.trim())}
+                      placeholder={`${QUICK_PROVIDER_LABELS[quickProvider]} API Key 붙여넣기`}
+                    />
+                  )}
+                  <button type="submit" className="pill-btn primary" style={{ height: 34 }}>
+                    연결 & 실행
+                  </button>
+                </div>
+              </form>
+            )}
+
+            {/* 2-Step Visual Mockup & Mini-PRD Review Card */}
+            {vibeModal.mode === 'evolve' && draftPlan && (
+              <div
+                style={{
+                  padding: 14,
+                  borderRadius: 18,
+                  background: 'rgba(255, 255, 255, 0.72)',
+                  border: '1px solid rgba(99, 102, 241, 0.34)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 10,
+                }}
+              >
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <strong style={{ fontSize: 14 }}>📋 미니 PRD · {draftPlan.title}</strong>
+                    <span className="badge accent">slot: {draftPlan.targetSlot}</span>
+                    {draftPlan.permissions.map((perm) => (
+                      <span key={perm} className="badge">{perm}</span>
+                    ))}
+                  </div>
+                  <button
+                    className="gene-mini-btn"
+                    onClick={() => setDraftPlan(null)}
+                  >
+                    닫기
+                  </button>
+                </div>
+
+                <div style={{ fontSize: 12.5, color: 'var(--text)', lineHeight: 1.5 }}>
+                  {draftPlan.summary}
+                </div>
+
+                {draftPlan.behaviorSteps.length > 0 && (
+                  <ol style={{ margin: 0, paddingLeft: 18, fontSize: 12, color: 'var(--muted)', display: 'flex', flexDirection: 'column', gap: 3 }}>
+                    {draftPlan.behaviorSteps.map((step, i) => (
+                      <li key={i}>{step}</li>
+                    ))}
+                  </ol>
+                )}
+
+                {draftPlan.mockupHtml && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                    <div style={{ fontSize: 11.5, fontWeight: 650, color: 'var(--muted)' }}>
+                      🎨 시각 시안 프리뷰 (스크립트 차단 미리보기)
+                    </div>
+                    <iframe
+                      title="Visual Mockup Preview"
+                      sandbox=""
+                      srcDoc={`<!doctype html><html><head><meta charset="utf-8"/><style>*{box-sizing:border-box}body{margin:0;padding:12px;background:linear-gradient(155deg,#dde5f4,#c8d4ea);font-family:-apple-system,BlinkMacSystemFont,sans-serif;}</style></head><body>${draftPlan.mockupHtml}</body></html>`}
+                      style={{
+                        width: '100%',
+                        height: 150,
+                        border: '1px solid rgba(255,255,255,0.9)',
+                        borderRadius: 14,
+                        background: 'transparent',
+                      }}
+                    />
+                  </div>
+                )}
+
+                <div style={{ display: 'flex', gap: 6 }}>
+                  <input
+                    className="url-input"
+                    style={{ height: 32, flex: 1, fontSize: 12 }}
+                    value={planFeedback}
+                    disabled={planning || evolving}
+                    onChange={(e) => setPlanFeedback(e.target.value)}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' && planFeedback.trim()) {
+                        e.preventDefault();
+                        runPlan(planFeedback);
+                      }
+                    }}
+                    placeholder="시안 수정 요청 (예: 하단 바 말고 우측 사이드바에 넣어줘)..."
+                  />
+                  <button
+                    className="pill-btn"
+                    style={{ height: 32, fontSize: 12 }}
+                    disabled={planning || evolving || !planFeedback.trim()}
+                    onClick={() => runPlan(planFeedback)}
+                  >
+                    {planning ? '수정 중...' : '↻ 시안 수정'}
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Evolve Progress + Live Streaming Code Preview */}
+            {vibeModal.mode === 'evolve' && progress && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div
+                  style={{
+                    padding: '10px 14px',
+                    borderRadius: 12,
+                    background:
+                      progress.stage === 'error'
+                        ? 'rgba(225, 29, 72, 0.10)'
+                        : 'rgba(99, 102, 241, 0.10)',
+                    border:
+                      progress.stage === 'error'
+                        ? '1px solid rgba(225, 29, 72, 0.30)'
+                        : '1px solid rgba(99, 102, 241, 0.28)',
+                    fontSize: 12.5,
+                  }}
+                >
+                  <strong>[{progress.stage.toUpperCase()}]</strong> {progress.message}
+                </div>
+                {progress.streamPreview && (
+                  <pre className="stream-preview">{progress.streamPreview}</pre>
+                )}
+              </div>
+            )}
+
+            {/* Web Agent Live Trace */}
+            {vibeModal.mode === 'agent' && (agentSteps.length > 0 || agentSummary) && (
+              <div
+                style={{
+                  padding: 12,
+                  borderRadius: 14,
+                  background: 'rgba(255, 255, 255, 0.62)',
+                  border: '1px solid rgba(255, 255, 255, 0.9)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 6,
+                  maxHeight: 220,
+                  overflowY: 'auto',
+                  fontSize: 12.5,
+                }}
+              >
+                {agentSteps.map((s) => (
+                  <div key={s.step} style={{ display: 'flex', gap: 8 }}>
+                    <span className="badge accent">#{s.step}</span>
+                    <div>
+                      <strong>{s.thought}</strong>
+                      {s.detail && <div style={{ color: 'var(--muted)', fontSize: 11.5 }}>{s.detail}</div>}
+                    </div>
+                  </div>
+                ))}
+                {agentSummary && (
+                  <div
+                    style={{
+                      marginTop: 4,
+                      paddingTop: 8,
+                      borderTop: '1px solid var(--border-subtle)',
+                      whiteSpace: 'pre-wrap',
+                      lineHeight: 1.5,
+                    }}
+                  >
+                    {agentSummary}
+                  </div>
+                )}
+              </div>
+            )}
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+              <span style={{ fontSize: 11.5, color: 'var(--muted)' }}>
+                {vibeModal.mode === 'evolve'
+                  ? 'UI · 웹 개조 · macOS 제어 · 삭제 지원 · Git 타임머신 자동 보호'
+                  : '민감 클릭·전송·MCP 쓰기는 Level 2 승인 팝업으로 보호됩니다.'}
+              </span>
+              <div style={{ display: 'flex', gap: 8 }}>
+                {agentRunning ? (
+                  <button
+                    className="pill-btn danger"
+                    onClick={() => window.emergent.web.stopAgent()}
+                  >
+                    중지
+                  </button>
+                ) : (
+                  <button
+                    className="pill-btn"
+                    disabled={evolving || planning}
+                    onClick={() => {
+                      setDraftPlan(null);
+                      setPlanFeedback('');
+                      setVibeModal((p) => ({ ...p, open: false }));
+                    }}
+                  >
+                    닫기
+                  </button>
+                )}
+                {vibeModal.mode === 'evolve' ? (
+                  draftPlan ? (
+                    <button
+                      className="pill-btn primary"
+                      disabled={evolving || planning}
+                      onClick={() => runEvolution({ prompt: vibeModal.prompt, approvedPlan: draftPlan })}
+                    >
+                      {evolving ? t(locale, 'evolving') : '✦ 이 시안대로 구현하기'}
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        className="pill-btn"
+                        disabled={evolving || planning || !vibeModal.prompt.trim()}
+                        onClick={() => runEvolution()}
+                      >
+                        {evolving ? t(locale, 'evolving') : '⚡ 바로 구현'}
+                      </button>
+                      <button
+                        className="pill-btn primary"
+                        disabled={evolving || planning || !vibeModal.prompt.trim()}
+                        onClick={() => runPlan()}
+                      >
+                        {planning ? '시안 · PRD 생성 중...' : '🎨 시안 · PRD 먼저 보기'}
+                      </button>
+                    </>
+                  )
+                ) : (
+                  <>
+                    <select
+                      value={agentIntervalMin}
+                      onChange={(e) => setAgentIntervalMin(Number(e.target.value))}
+                      style={{
+                        height: 34,
+                        padding: '0 10px',
+                        borderRadius: 999,
+                        border: '1px solid rgba(255,255,255,0.9)',
+                        background: 'rgba(255,255,255,0.72)',
+                        color: 'var(--text)',
+                        fontSize: 12,
+                      }}
+                      title="저장 시 자동 실행 주기"
+                    >
+                      <option value={0}>수동 실행</option>
+                      <option value={15}>15분마다</option>
+                      <option value={30}>30분마다</option>
+                      <option value={60}>1시간마다</option>
+                    </select>
+                    <button
+                      className="pill-btn"
+                      disabled={agentRunning || !vibeModal.prompt.trim()}
+                      onClick={handleSaveAgentGene}
+                      title="이 웹 에이전트를 재사용/스케줄 가능한 Gene으로 브라우저에 영구 저장"
+                    >
+                      💾 Agent Gene 저장
+                    </button>
+                    <button
+                      className="pill-btn primary"
+                      disabled={agentRunning || !vibeModal.prompt.trim()}
+                      onClick={runWebAgent}
+                    >
+                      {agentRunning ? '에이전트 실행 중...' : '🤖 지금 실행'}
+                    </button>
+                  </>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Phase 2: Risk-Tiered Permission Gate Modal (Level 1 / 2) */}
+      {permissionReq && (
+        <div className="vibe-modal-backdrop" style={{ zIndex: 1200 }}>
+          <div className="vibe-modal" style={{ maxWidth: 540 }}>
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+              <strong style={{ fontSize: 16 }}>🛡 {permissionReq.title}</strong>
+              <span className="badge danger">Risk Level {permissionReq.riskLevel}</span>
+            </div>
+            <p style={{ margin: 0, fontSize: 13.5, color: 'var(--text)' }}>
+              {permissionReq.description}
+            </p>
+            <pre
+              style={{
+                margin: 0,
+                padding: 12,
+                borderRadius: 12,
+                background: 'rgba(15, 23, 42, 0.88)',
+                color: '#e2e8f0',
+                fontSize: 12,
+                maxHeight: 200,
+                overflow: 'auto',
+                whiteSpace: 'pre-wrap',
+              }}
+            >
+              {permissionReq.details}
+            </pre>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
+              <button
+                className="pill-btn danger"
+                onClick={() => handlePermissionDecision('deny')}
+              >
+                거부
+              </button>
+              <button
+                className="pill-btn"
+                onClick={() => handlePermissionDecision('allow-once')}
+              >
+                1회 허용
+              </button>
+              <button
+                className="pill-btn primary"
+                onClick={() => handlePermissionDecision('allow-always')}
+              >
+                이 작업 항상 허용
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+    </div>
+  );
+};

@@ -1,0 +1,517 @@
+import type { WebContents } from 'electron';
+import { callLLM } from './llm';
+import { getLLMConfig } from './store';
+import { callMcpTool, listAllMcpTools } from './mcp-host';
+import type {
+  PageSnapshot,
+  PermissionDecision,
+  PermissionRequest,
+  PickedDomElement,
+  TabInfo,
+  WebAgentResult,
+  WebAgentStep,
+} from '../shared/types';
+
+// Wildcard URL matcher for Web Genes (e.g. "*://*.youtube.com/*", "*://github.com/*", "*")
+export function urlMatchesPatterns(url: string, patterns?: string[]): boolean {
+  if (!patterns || patterns.length === 0) return false;
+  if (!url || url.startsWith('emergent://')) return false;
+  for (const raw of patterns) {
+    const p = raw.trim();
+    if (!p) continue;
+    if (p === '*' || p === '<all_urls>' || p === '*://*/*') return true;
+    const escaped = p
+      .replace(/[.+?^${}()|[\]\\]/g, '\\$&')
+      .replace(/\*/g, '.*');
+    if (new RegExp(`^${escaped}$`, 'i').test(url)) return true;
+  }
+  return false;
+}
+
+// Compact DOM + Accessibility Scanner injected into active WebContents (masks password fields!)
+const PAGE_INSPECTOR_JS = `(() => {
+  const MAX_ELS = 55;
+  const nodes = document.querySelectorAll('a[href], button, input:not([type="password"]):not([type="hidden"]), textarea, select, [role="button"], [role="link"], [role="textbox"]');
+  const elements = [];
+  let idx = 1;
+  for (const el of nodes) {
+    if (elements.length >= MAX_ELS) break;
+    const rect = el.getBoundingClientRect();
+    if (rect.width < 4 || rect.height < 4) continue;
+    const style = window.getComputedStyle(el);
+    if (style.visibility === 'hidden' || style.display === 'none' || style.opacity === '0') continue;
+    const ref = 'e' + idx++;
+    el.setAttribute('data-emergent-ref', ref);
+    const text = (el.innerText || el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('placeholder') || el.value || '').replace(/\\s+/g, ' ').trim().slice(0, 80);
+    elements.push({
+      ref,
+      tag: el.tagName.toLowerCase(),
+      role: el.getAttribute('role') || el.tagName.toLowerCase(),
+      text,
+      href: el.tagName === 'A' ? (el.href || '').slice(0, 140) : undefined,
+      type: el.getAttribute('type') || undefined,
+      placeholder: el.getAttribute('placeholder') || undefined,
+    });
+  }
+  const textExcerpt = (document.body?.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 2600);
+  return {
+    url: location.href,
+    title: document.title,
+    textExcerpt,
+    elements,
+  };
+})()`;
+
+// --- Sprint A: Real Live Webpage DOM Element Picker (Inspect-to-Vibe) ---
+
+const UNIQUE_SELECTOR_HELPER = `
+function getUniqueSelector(el) {
+  if (!el || el.nodeType !== 1) return '';
+  if (el.id) return '#' + CSS.escape(el.id);
+  const parts = [];
+  let cur = el;
+  while (cur && cur.nodeType === 1 && parts.length < 4) {
+    let seg = cur.tagName.toLowerCase();
+    if (cur.id) {
+      parts.unshift('#' + CSS.escape(cur.id));
+      break;
+    }
+    const cls = Array.from(cur.classList || [])
+      .filter((c) => c && c.length < 36 && !/^(hover|active|focus|is-|js-)/.test(c))
+      .slice(0, 2);
+    if (cls.length) seg += '.' + cls.map((c) => CSS.escape(c)).join('.');
+    const parent = cur.parentElement;
+    if (parent) {
+      const siblings = Array.from(parent.children).filter((s) => s.tagName === cur.tagName);
+      if (siblings.length > 1) {
+        seg += ':nth-of-type(' + (siblings.indexOf(cur) + 1) + ')';
+      }
+    }
+    parts.unshift(seg);
+    cur = parent;
+  }
+  return parts.join(' > ');
+}
+`;
+
+export async function pickDomElementOnWebContents(
+  wc: WebContents
+): Promise<PickedDomElement | null> {
+  const script = `new Promise((resolve) => {
+    ${UNIQUE_SELECTOR_HELPER}
+    if (window.__emergentPickerCleanup) window.__emergentPickerCleanup();
+
+    const box = document.createElement('div');
+    box.style.cssText = 'position:fixed;z-index:2147483646;pointer-events:none;border:2px solid #6366f1;background:rgba(99,102,241,0.14);border-radius:8px;box-shadow:0 0 0 3px rgba(255,255,255,0.65),0 8px 24px rgba(99,102,241,0.28);transition:all 60ms ease;';
+
+    const tip = document.createElement('div');
+    tip.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;padding:5px 11px;border-radius:999px;background:rgba(20,26,44,0.88);backdrop-filter:blur(12px);color:#fff;font:600 12px -apple-system,sans-serif;box-shadow:0 6px 18px rgba(0,0,0,0.28);max-width:420px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
+    tip.textContent = '✦ 개조할 요소를 클릭하세요 (ESC 취소)';
+
+    document.documentElement.appendChild(box);
+    document.documentElement.appendChild(tip);
+
+    let lastTarget = null;
+
+    const onMove = (e) => {
+      const el = document.elementFromPoint(e.clientX, e.clientY);
+      if (!el || el === box || el === tip) return;
+      lastTarget = el;
+      const r = el.getBoundingClientRect();
+      box.style.left = r.left + 'px';
+      box.style.top = r.top + 'px';
+      box.style.width = r.width + 'px';
+      box.style.height = r.height + 'px';
+      const sel = getUniqueSelector(el);
+      tip.textContent = '✦ ' + sel + ' · 클릭해 AI로 개조';
+      tip.style.left = Math.min(window.innerWidth - 260, Math.max(8, r.left)) + 'px';
+      tip.style.top = (r.top > 36 ? r.top - 32 : Math.min(window.innerHeight - 36, r.bottom + 8)) + 'px';
+    };
+
+    const cleanup = () => {
+      document.removeEventListener('mousemove', onMove, true);
+      document.removeEventListener('click', onClick, true);
+      document.removeEventListener('keydown', onKey, true);
+      box.remove();
+      tip.remove();
+      window.__emergentPickerCleanup = null;
+    };
+
+    const onClick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      e.stopImmediatePropagation();
+      const target = lastTarget || e.target;
+      const selector = getUniqueSelector(target);
+      const text = (target?.innerText || target?.getAttribute?.('aria-label') || '').replace(/\\s+/g, ' ').trim().slice(0, 120);
+      cleanup();
+      resolve({
+        selector,
+        tag: (target?.tagName || 'div').toLowerCase(),
+        text,
+        url: location.href,
+        hostname: location.hostname,
+      });
+    };
+
+    const onKey = (e) => {
+      if (e.key === 'Escape') {
+        cleanup();
+        resolve(null);
+      }
+    };
+
+    window.__emergentPickerCleanup = () => {
+      cleanup();
+      resolve(null);
+    };
+
+    document.addEventListener('mousemove', onMove, true);
+    document.addEventListener('click', onClick, true);
+    document.addEventListener('keydown', onKey, true);
+  })`;
+
+  try {
+    return (await wc.executeJavaScript(script, true)) as PickedDomElement | null;
+  } catch {
+    return null;
+  }
+}
+
+export async function cancelDomPickerOnWebContents(wc: WebContents): Promise<void> {
+  await wc
+    .executeJavaScript('if (window.__emergentPickerCleanup) window.__emergentPickerCleanup();', true)
+    .catch(() => {});
+}
+
+export async function describeElementAtPoint(
+  wc: WebContents,
+  x: number,
+  y: number
+): Promise<PickedDomElement | null> {
+  const script = `(() => {
+    ${UNIQUE_SELECTOR_HELPER}
+    const target = document.elementFromPoint(${Math.round(x)}, ${Math.round(y)});
+    if (!target) return null;
+    return {
+      selector: getUniqueSelector(target),
+      tag: (target.tagName || 'div').toLowerCase(),
+      text: (target.innerText || target.getAttribute?.('aria-label') || '').replace(/\\s+/g, ' ').trim().slice(0, 120),
+      url: location.href,
+      hostname: location.hostname,
+    };
+  })()`;
+  try {
+    return (await wc.executeJavaScript(script, true)) as PickedDomElement | null;
+  } catch {
+    return null;
+  }
+}
+
+export async function inspectWebContents(
+  tabId: string,
+  wc: WebContents
+): Promise<PageSnapshot | null> {
+  try {
+    const raw = (await wc.executeJavaScript(PAGE_INSPECTOR_JS, true)) as Omit<
+      PageSnapshot,
+      'tabId'
+    >;
+    return { tabId, ...raw };
+  } catch {
+    return null;
+  }
+}
+
+export interface WebAgentController {
+  getActiveTab: () => { info: TabInfo; wc: WebContents | null } | null;
+  listTabs: () => TabInfo[];
+  navigateActive: (url: string) => Promise<void>;
+  createTab: (url: string) => Promise<TabInfo>;
+  activateTab: (id: string) => Promise<void>;
+  requestPermission: (req: Omit<PermissionRequest, 'id'>) => Promise<PermissionDecision>;
+}
+
+interface PlannedAgentAction {
+  thought: string;
+  action: 'click' | 'type' | 'scroll' | 'navigate' | 'newTab' | 'switchTab' | 'mcpTool' | 'done';
+  ref?: string;
+  text?: string;
+  submit?: boolean;
+  direction?: 'down' | 'up';
+  url?: string;
+  tabId?: string;
+  serverId?: string;
+  toolName?: string;
+  args?: Record<string, unknown>;
+  summary?: string;
+}
+
+const SENSITIVE_ACTION_RE =
+  /(결제|구매|주문|송금|이체|삭제|탈퇴|전송|제출|발송|보내기|승인|buy|purchase|checkout|pay|order|delete|remove|submit|send|transfer|confirm)/i;
+
+const WEB_AGENT_SYSTEM_PROMPT = `You are the Web Action Agent inside "창발모델 (Emergent Browser)", operating directly inside the user's real Chromium browser tabs with optional MCP tools.
+Given the user's goal, current active page snapshot (with element refs like e1, e2...), open tabs, and available MCP tools, choose the single best NEXT action.
+
+Return ONLY valid JSON:
+{
+  "thought": "짧은 한글 판단 이유",
+  "action": "click" | "type" | "scroll" | "navigate" | "newTab" | "switchTab" | "mcpTool" | "done",
+  "ref": "e1",
+  "text": "입력할 텍스트",
+  "submit": false,
+  "direction": "down" | "up",
+  "url": "https://...",
+  "tabId": "tab-...",
+  "serverId": "emergent-local",
+  "toolName": "save_note",
+  "args": {},
+  "summary": "목표 완료 시 사용자에게 보여줄 최종 한글 요약"
+}
+
+Rules:
+- If the goal can already be answered from the current page text, return action="done" with a crisp Korean summary immediately.
+- Never enter passwords or fake credentials.
+- Prefer concise, direct steps (avoid loops).`;
+
+let abortRequested = false;
+
+export function stopWebAgent(): void {
+  abortRequested = true;
+}
+
+export async function runWebAgentLoop(
+  goal: string,
+  maxSteps: number,
+  controller: WebAgentController,
+  onStep: (step: WebAgentStep) => void
+): Promise<WebAgentResult> {
+  abortRequested = false;
+  const cfg = getLLMConfig();
+  const steps: WebAgentStep[] = [];
+
+  if (cfg.provider === 'demo' || !cfg.hasApiKey) {
+    const active = controller.getActiveTab();
+    if (active?.wc) {
+      const snap = await inspectWebContents(active.info.id, active.wc);
+      if (snap) {
+        const s: WebAgentStep = {
+          step: 1,
+          thought: '현재 페이지 구조를 스캔했습니다 (데모 모드).',
+          action: 'inspect',
+          detail: `${snap.title} — 상호작용 요소 ${snap.elements.length}개 감지`,
+          status: 'done',
+        };
+        steps.push(s);
+        onStep(s);
+      }
+    }
+    return {
+      ok: false,
+      needsApiKey: true,
+      summary: '',
+      steps,
+      error:
+        '자율 웹 에이전트(클릭·검색·멀티탭 자동화)를 실행하려면 AI API 키(Gemini · Claude · OpenAI) 또는 Ollama를 연결해 주세요.',
+    };
+  }
+
+  const historyLog: string[] = [];
+  const limit = Math.min(Math.max(maxSteps || 8, 1), 15);
+
+  for (let stepNum = 1; stepNum <= limit; stepNum++) {
+    if (abortRequested) {
+      return { ok: false, summary: '사용자가 에이전트 실행을 중지했습니다.', steps };
+    }
+
+    const active = controller.getActiveTab();
+    const snapshot = active?.wc
+      ? await inspectWebContents(active.info.id, active.wc)
+      : null;
+    const allTabs = controller.listTabs();
+    const mcpTools = listAllMcpTools();
+
+    const userPrompt = [
+      `목표: ${goal}`,
+      `현재 단계: ${stepNum}/${limit}`,
+      `열려 있는 탭 목록: ${JSON.stringify(allTabs.map((t) => ({ id: t.id, title: t.title, url: t.url })))}`,
+      snapshot
+        ? `현재 활성 페이지:\nURL: ${snapshot.url}\nTitle: ${snapshot.title}\n본문 발췌:\n${snapshot.textExcerpt}\n상호작용 요소:\n${JSON.stringify(snapshot.elements)}`
+        : '현재 활성 페이지가 내부 페이지(emergent://)입니다. 필요시 navigate 또는 switchTab을 사용하세요.',
+      mcpTools.length > 0
+        ? `사용 가능한 MCP 도구: ${JSON.stringify(mcpTools.map((t) => ({ serverId: t.serverId, name: t.name, description: t.description, inputSchema: t.inputSchema })))}`
+        : '',
+      historyLog.length > 0 ? `이전 실행 기록:\n${historyLog.join('\n')}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n');
+
+    let plan: PlannedAgentAction;
+    try {
+      const raw = await callLLM(WEB_AGENT_SYSTEM_PROMPT, userPrompt);
+      const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
+      const body = (fenced ? fenced[1] : raw).trim();
+      plan = JSON.parse(body.slice(body.indexOf('{'), body.lastIndexOf('}') + 1)) as PlannedAgentAction;
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const errStep: WebAgentStep = {
+        step: stepNum,
+        thought: '행동 계획 파싱 실패',
+        action: 'error',
+        detail: msg,
+        status: 'error',
+      };
+      steps.push(errStep);
+      onStep(errStep);
+      return { ok: false, summary: '', steps, error: msg };
+    }
+
+    if (plan.action === 'done') {
+      const doneStep: WebAgentStep = {
+        step: stepNum,
+        thought: plan.thought,
+        action: 'done',
+        detail: plan.summary,
+        status: 'done',
+      };
+      steps.push(doneStep);
+      onStep(doneStep);
+      return { ok: true, summary: plan.summary || plan.thought, steps };
+    }
+
+    // Check if Level 2 permission approval is required
+    const targetEl = snapshot?.elements.find((e) => e.ref === plan.ref);
+    const needsApproval =
+      plan.action === 'mcpTool' ||
+      (plan.action === 'type' && Boolean(plan.submit)) ||
+      (plan.action === 'click' && SENSITIVE_ACTION_RE.test(targetEl?.text || ''));
+
+    if (needsApproval) {
+      const waitStep: WebAgentStep = {
+        step: stepNum,
+        thought: plan.thought,
+        action: plan.action,
+        detail: `Level 2 권한 승인 대기 중...`,
+        status: 'awaiting-permission',
+      };
+      onStep(waitStep);
+
+      const decision = await controller.requestPermission({
+        riskLevel: 2,
+        category: plan.action === 'mcpTool' ? 'mcp' : 'web-action',
+        title:
+          plan.action === 'mcpTool'
+            ? `MCP 도구 실행 승인: ${plan.toolName}`
+            : `웹 민감 액션 승인: ${plan.action}`,
+        description: plan.thought,
+        details: JSON.stringify(
+          plan.action === 'mcpTool'
+            ? { serverId: plan.serverId, toolName: plan.toolName, args: plan.args }
+            : { action: plan.action, element: targetEl, text: plan.text, submit: plan.submit },
+          null,
+          2
+        ),
+        scopeKey:
+          plan.action === 'mcpTool'
+            ? `mcp:${plan.serverId}:${plan.toolName}`
+            : `web:${snapshot?.url ? new URL(snapshot.url).hostname : 'any'}:${plan.action}`,
+      });
+
+      if (decision === 'deny') {
+        const deniedStep: WebAgentStep = {
+          step: stepNum,
+          thought: plan.thought,
+          action: plan.action,
+          detail: '사용자가 실행을 거부했습니다.',
+          status: 'error',
+        };
+        steps.push(deniedStep);
+        onStep(deniedStep);
+        return { ok: false, summary: '사용자가 권한 승인을 거부해 작업을 중단했습니다.', steps };
+      }
+    }
+
+    // Execute the planned action
+    let detail = '';
+    try {
+      if (plan.action === 'navigate' && plan.url) {
+        await controller.navigateActive(plan.url);
+        detail = `이동: ${plan.url}`;
+      } else if (plan.action === 'newTab' && plan.url) {
+        await controller.createTab(plan.url);
+        detail = `새 탭 열기: ${plan.url}`;
+      } else if (plan.action === 'switchTab' && plan.tabId) {
+        await controller.activateTab(plan.tabId);
+        detail = `탭 전환: ${plan.tabId}`;
+      } else if (plan.action === 'mcpTool' && plan.serverId && plan.toolName) {
+        const res = await callMcpTool(plan.serverId, plan.toolName, plan.args || {});
+        detail = res.ok
+          ? `MCP ${plan.toolName} 성공: ${JSON.stringify(res.content).slice(0, 180)}`
+          : `MCP 오류: ${res.error}`;
+      } else if (active?.wc) {
+        if (plan.action === 'click' && plan.ref) {
+          await active.wc.executeJavaScript(
+            `(() => { const el = document.querySelector('[data-emergent-ref="${plan.ref}"]'); if (!el) throw new Error('요소를 찾지 못했습니다.'); el.scrollIntoView({ block: 'center' }); el.click(); })()`,
+            true
+          );
+          detail = `클릭: [${plan.ref}] ${targetEl?.text || ''}`;
+        } else if (plan.action === 'type' && plan.ref) {
+          const textJson = JSON.stringify(plan.text || '');
+          const shouldSubmit = Boolean(plan.submit);
+          await active.wc.executeJavaScript(
+            `(() => {
+              const el = document.querySelector('[data-emergent-ref="${plan.ref}"]');
+              if (!el) throw new Error('입력 요소를 찾지 못했습니다.');
+              el.focus();
+              el.value = ${textJson};
+              el.dispatchEvent(new Event('input', { bubbles: true }));
+              el.dispatchEvent(new Event('change', { bubbles: true }));
+              if (${shouldSubmit}) {
+                el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+                if (el.form) el.form.requestSubmit ? el.form.requestSubmit() : el.form.submit();
+              }
+            })()`,
+            true
+          );
+          detail = `입력: [${plan.ref}] "${plan.text}"${shouldSubmit ? ' + Enter' : ''}`;
+        } else if (plan.action === 'scroll') {
+          const delta = plan.direction === 'up' ? -600 : 600;
+          await active.wc.executeJavaScript(`window.scrollBy({ top: ${delta}, behavior: 'smooth' })`, true);
+          detail = `스크롤 ${plan.direction === 'up' ? '위로' : '아래로'}`;
+        }
+      }
+
+      // Let page settle briefly after navigation/click
+      await new Promise((r) => setTimeout(r, 900));
+
+      const doneStep: WebAgentStep = {
+        step: stepNum,
+        thought: plan.thought,
+        action: plan.action,
+        detail,
+        status: 'done',
+      };
+      steps.push(doneStep);
+      onStep(doneStep);
+      historyLog.push(`Step ${stepNum}: ${plan.action} -> ${detail}`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      const failStep: WebAgentStep = {
+        step: stepNum,
+        thought: plan.thought,
+        action: plan.action,
+        detail: `실행 실패: ${msg}`,
+        status: 'error',
+      };
+      steps.push(failStep);
+      onStep(failStep);
+      historyLog.push(`Step ${stepNum} FAILED: ${msg}`);
+    }
+  }
+
+  return {
+    ok: true,
+    summary: `최대 단계(${limit}단계)를 실행했습니다.\n${historyLog.slice(-3).join('\n')}`,
+    steps,
+  };
+}

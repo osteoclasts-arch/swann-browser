@@ -1,0 +1,379 @@
+export type SlotName =
+  | 'top-bar'
+  | 'tab-strip'
+  | 'left-rail'
+  | 'right-rail'
+  | 'bottom-bar'
+  | 'overlay'
+  | 'new-tab';
+
+export interface TabInfo {
+  id: string;
+  url: string;
+  title: string;
+  favicon?: string;
+  loading: boolean;
+  canGoBack: boolean;
+  canGoForward: boolean;
+  memoryMB?: number;
+}
+
+export interface ViewportBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export interface GeneCapability {
+  capability: string;
+  description: string;
+}
+
+export interface WebGeneConfig {
+  /** Wildcard URL patterns e.g. ["*://*.youtube.com/*", "*"] */
+  urlPatterns: string[];
+  css?: string;
+  js?: string;
+}
+
+export interface AgentGeneConfig {
+  goal: string;
+  maxSteps?: number;
+  intervalMinutes?: number;
+}
+
+export interface ShellOverrideConfig {
+  themeName: string;
+  layoutMode: 'default' | 'bottom-nav' | 'zen-compact';
+  customCss: string;
+  prompt?: string;
+  updatedAt: string;
+}
+
+export interface GeneManifest {
+  id: string;
+  name: string;
+  version: string;
+  tier: 1 | 2;
+  kind: Array<'ui' | 'web' | 'agent'>;
+  description: string;
+  createdFromPrompt: string;
+  enabled: boolean;
+  sandboxMode?: 'iframe' | 'trusted';
+  slots: {
+    mount: SlotName;
+    hide?: SlotName[];
+  };
+  web?: WebGeneConfig;
+  agent?: AgentGeneConfig;
+  permissions: string[];
+  riskLevel: 0 | 1 | 2;
+  provides?: GeneCapability[];
+  subscribes?: string[];
+  emits?: string[];
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface CompiledGene {
+  manifest: GeneManifest;
+  code: string;
+  bundle: string;
+  error?: string;
+}
+
+export interface TimeMachineEntry {
+  hash: string;
+  shortHash: string;
+  message: string;
+  date: string;
+}
+
+export type LLMProvider = 'gemini' | 'anthropic' | 'openai' | 'ollama' | 'demo';
+
+export interface LLMConfig {
+  provider: LLMProvider;
+  model: string;
+  hasApiKey: boolean;
+  keyDecryptFailed?: boolean;
+  ollamaUrl?: string;
+}
+
+export interface SaveLLMConfigInput {
+  provider: LLMProvider;
+  model: string;
+  apiKey?: string;
+  ollamaUrl?: string;
+}
+
+export interface EvolutionProgress {
+  stage: 'planning' | 'coding' | 'verifying' | 'committing' | 'done' | 'error';
+  message: string;
+  attempt?: number;
+  streamPreview?: string;
+}
+
+export interface HistoryEntry {
+  url: string;
+  title: string;
+  visitedAt: number;
+  visitCount: number;
+}
+
+export interface BookmarkEntry {
+  id: string;
+  url: string;
+  title: string;
+  createdAt: number;
+}
+
+export interface DownloadNotice {
+  filename: string;
+  state: 'started' | 'completed' | 'failed';
+  savePath?: string;
+}
+
+export interface PickedDomElement {
+  selector: string;
+  tag: string;
+  text: string;
+  url: string;
+  hostname: string;
+}
+
+export interface EvolutionPlan {
+  title: string;
+  summary: string;
+  targetSlot: SlotName;
+  behaviorSteps: string[];
+  permissions: string[];
+  mockupHtml: string;
+}
+
+export interface EvolutionRequest {
+  prompt: string;
+  targetSlot?: SlotName;
+  existingGeneId?: string;
+  activeTabUrl?: string;
+  pickedElement?: PickedDomElement;
+  approvedPlan?: EvolutionPlan;
+  contextTabs?: Array<{ id: string; title: string; url: string }>;
+}
+
+export interface EvolutionPlanResult {
+  ok: boolean;
+  plan?: EvolutionPlan;
+  error?: string;
+  needsApiKey?: boolean;
+}
+
+export interface EvolutionResult {
+  ok: boolean;
+  action?: 'upsert' | 'delete' | 'shell';
+  deletedNames?: string[];
+  gene?: CompiledGene;
+  shellOverride?: ShellOverrideConfig;
+  error?: string;
+  usedDemo?: boolean;
+  needsApiKey?: boolean;
+}
+
+export interface GeneExportBundle {
+  format: 'emergent-gene-v1';
+  manifest: GeneManifest;
+  code: string;
+}
+
+export interface GeneSecurityAudit {
+  riskLevel: 0 | 1 | 2;
+  summary: string;
+  findings: Array<{ severity: 'low' | 'medium' | 'high'; message: string }>;
+}
+
+export interface SystemMetrics {
+  appMemoryMB: number;
+  processCount: number;
+  cpuPercent: number;
+  systemTotalGB: number;
+  systemUsedGB: number;
+  systemUsedPercent: number;
+  breakdown: Array<{ type: string; memoryMB: number; count: number }>;
+}
+
+// --- Phase 2: Web Action Agent ---
+
+export interface PageElementRef {
+  ref: string;
+  tag: string;
+  role: string;
+  text: string;
+  href?: string;
+  type?: string;
+  placeholder?: string;
+}
+
+export interface PageSnapshot {
+  tabId: string;
+  url: string;
+  title: string;
+  textExcerpt: string;
+  elements: PageElementRef[];
+}
+
+export interface WebAgentStep {
+  step: number;
+  thought: string;
+  action: string;
+  detail?: string;
+  status: 'running' | 'awaiting-permission' | 'done' | 'error';
+}
+
+export interface WebAgentResult {
+  ok: boolean;
+  summary: string;
+  steps: WebAgentStep[];
+  needsApiKey?: boolean;
+  error?: string;
+}
+
+// --- Phase 2: MCP Host ---
+
+export interface McpServerConfig {
+  id: string;
+  name: string;
+  command: string;
+  args: string[];
+  env?: Record<string, string>;
+  enabled: boolean;
+}
+
+export interface McpToolInfo {
+  serverId: string;
+  serverName: string;
+  name: string;
+  description?: string;
+  inputSchema?: Record<string, unknown>;
+}
+
+export interface McpServerStatus {
+  config: McpServerConfig;
+  connected: boolean;
+  tools: McpToolInfo[];
+  error?: string;
+}
+
+// --- Phase 2: Risk-Tiered Permission Gate ---
+
+export interface PermissionRequest {
+  id: string;
+  riskLevel: 1 | 2;
+  category: 'mcp' | 'web-action' | 'gene-import' | 'local-file';
+  title: string;
+  description: string;
+  details: string;
+  scopeKey: string;
+}
+
+export type PermissionDecision = 'deny' | 'allow-once' | 'allow-always';
+
+export interface EmergentBridge {
+  tabs: {
+    list: () => Promise<{ tabs: TabInfo[]; activeTabId: string }>;
+    create: (url?: string) => Promise<TabInfo>;
+    activate: (id: string) => Promise<void>;
+    close: (id: string) => Promise<void>;
+    reopenClosed: () => Promise<TabInfo | null>;
+    navigate: (id: string, url: string) => Promise<void>;
+    goBack: (id: string) => Promise<void>;
+    goForward: (id: string) => Promise<void>;
+    reload: (id: string) => Promise<void>;
+    setZoom: (delta: 'in' | 'out' | 'reset') => Promise<number>;
+    onUpdate: (cb: (state: { tabs: TabInfo[]; activeTabId: string }) => void) => () => void;
+  };
+  history: {
+    search: (query: string) => Promise<HistoryEntry[]>;
+  };
+  bookmarks: {
+    list: () => Promise<BookmarkEntry[]>;
+    toggle: (url: string, title: string) => Promise<{ bookmarked: boolean; bookmarks: BookmarkEntry[] }>;
+  };
+  viewport: {
+    setBounds: (bounds: ViewportBounds) => void;
+    setVisible: (visible: boolean) => void;
+  };
+  genes: {
+    list: () => Promise<CompiledGene[]>;
+    plan: (req: EvolutionRequest) => Promise<EvolutionPlanResult>;
+    evolve: (req: EvolutionRequest) => Promise<EvolutionResult>;
+    saveAgentGene: (name: string, goal: string, intervalMinutes?: number) => Promise<EvolutionResult>;
+    saveCode: (id: string, code: string, manifestPatch?: Partial<GeneManifest>) => Promise<EvolutionResult>;
+    toggle: (id: string, enabled: boolean) => Promise<CompiledGene[]>;
+    remove: (id: string) => Promise<CompiledGene[]>;
+    exportGene: (id: string) => Promise<GeneExportBundle | null>;
+    auditGene: (bundle: GeneExportBundle) => Promise<GeneSecurityAudit>;
+    importGene: (bundle: GeneExportBundle) => Promise<EvolutionResult>;
+    onUpdate: (cb: (genes: CompiledGene[]) => void) => () => void;
+    onProgress: (cb: (progress: EvolutionProgress) => void) => () => void;
+  };
+  shell: {
+    getOverride: () => Promise<ShellOverrideConfig | null>;
+    resetOverride: () => Promise<void>;
+    onUpdate: (cb: (override: ShellOverrideConfig | null) => void) => () => void;
+  };
+  web: {
+    inspectActive: () => Promise<PageSnapshot | null>;
+    pickElement: () => Promise<PickedDomElement | null>;
+    cancelPickElement: () => Promise<void>;
+    findInPage: (text: string, forward?: boolean) => Promise<void>;
+    stopFindInPage: () => Promise<void>;
+    runAgent: (goal: string, maxSteps?: number) => Promise<WebAgentResult>;
+    stopAgent: () => Promise<void>;
+    onAgentStep: (cb: (step: WebAgentStep) => void) => () => void;
+    onContextEvolve: (cb: (picked: PickedDomElement) => void) => () => void;
+  };
+  mcp: {
+    listServers: () => Promise<McpServerStatus[]>;
+    addServer: (cfg: Omit<McpServerConfig, 'id'>) => Promise<McpServerStatus[]>;
+    removeServer: (id: string) => Promise<McpServerStatus[]>;
+    connectServer: (id: string) => Promise<McpServerStatus>;
+    listTools: () => Promise<McpToolInfo[]>;
+    callTool: (serverId: string, toolName: string, args: Record<string, unknown>) => Promise<{ ok: boolean; content?: unknown; error?: string }>;
+  };
+  permissions: {
+    onRequest: (cb: (req: PermissionRequest) => void) => () => void;
+    respond: (id: string, decision: PermissionDecision) => Promise<void>;
+    listAlwaysAllowed: () => Promise<string[]>;
+    revoke: (scopeKey: string) => Promise<string[]>;
+  };
+  timemachine: {
+    history: () => Promise<TimeMachineEntry[]>;
+    rollback: (hash?: string) => Promise<{ ok: boolean; genes: CompiledGene[]; error?: string }>;
+  };
+  ai: {
+    getConfig: () => Promise<LLMConfig>;
+    saveConfig: (cfg: SaveLLMConfigInput) => Promise<LLMConfig>;
+    listModels: (provider: LLMProvider, apiKey?: string, ollamaUrl?: string) => Promise<{ models: string[]; recommended: string; error?: string }>;
+    classify: (items: Array<{ id: string; title: string; url: string }>, instruction?: string) => Promise<Record<string, string>>;
+    complete: (prompt: string) => Promise<string>;
+  };
+  storage: {
+    get: (geneId: string, key: string) => Promise<unknown>;
+    set: (geneId: string, key: string, value: unknown) => Promise<void>;
+  };
+  system: {
+    isSafeMode: () => Promise<boolean>;
+    openDevTools: () => Promise<void>;
+    getMetrics: () => Promise<SystemMetrics>;
+    getSandboxRuntime: () => Promise<string>;
+    onRollbackNotice: (cb: (msg: string) => void) => () => void;
+    onDownloadNotice: (cb: (notice: DownloadNotice) => void) => () => void;
+    onShortcut: (cb: (action: 'focus-url' | 'find' | 'slot-picker' | 'dom-picker' | 'ask-agents') => void) => () => void;
+  };
+}
+
+declare global {
+  interface Window {
+    emergent: EmergentBridge;
+  }
+}
