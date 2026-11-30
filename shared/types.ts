@@ -55,6 +55,9 @@ export interface GeneManifest {
   id: string;
   name: string;
   version: string;
+  sdkVersion?: number;
+  origin?: 'user' | 'gallery' | 'builtin';
+  upgradeConflict?: string;
   tier: 1 | 2;
   kind: Array<'ui' | 'web' | 'agent'>;
   description: string;
@@ -132,6 +135,29 @@ export interface DownloadNotice {
   filename: string;
   state: 'started' | 'completed' | 'failed';
   savePath?: string;
+}
+
+export interface UpgradeReport {
+  previousVersion: string;
+  currentVersion: string;
+  upgraded: boolean;
+  preservedCount: number;
+  migratedIds: string[];
+  conflictGenes: Array<{ id: string; name: string; reason: string }>;
+  autoHealedIds: string[];
+  snapshotCreated: boolean;
+}
+
+export interface UpdateInfo {
+  available: boolean;
+  currentVersion: string;
+  latestVersion: string;
+  repo: string;
+  releaseName?: string;
+  releaseNotes?: string;
+  releaseUrl?: string;
+  downloadUrl?: string;
+  error?: string;
 }
 
 export interface PickedDomElement {
@@ -313,6 +339,8 @@ export interface EmergentBridge {
     exportGene: (id: string) => Promise<GeneExportBundle | null>;
     auditGene: (bundle: GeneExportBundle) => Promise<GeneSecurityAudit>;
     importGene: (bundle: GeneExportBundle) => Promise<EvolutionResult>;
+    checkCompatibility: () => Promise<UpgradeReport>;
+    migrateGene: (id: string) => Promise<EvolutionResult>;
     onUpdate: (cb: (genes: CompiledGene[]) => void) => () => void;
     onProgress: (cb: (progress: EvolutionProgress) => void) => () => void;
   };
@@ -366,8 +394,14 @@ export interface EmergentBridge {
     openDevTools: () => Promise<void>;
     getMetrics: () => Promise<SystemMetrics>;
     getSandboxRuntime: () => Promise<string>;
+    getUpdateRepo: () => Promise<string>;
+    setUpdateRepo: (repo: string) => Promise<string>;
+    checkForUpdates: () => Promise<UpdateInfo>;
+    applyUpdateAndSelfImprove: (info: UpdateInfo) => Promise<{ ok: boolean; message: string; report?: UpgradeReport }>;
     onRollbackNotice: (cb: (msg: string) => void) => () => void;
     onDownloadNotice: (cb: (notice: DownloadNotice) => void) => () => void;
+    onUpgradeNotice: (cb: (report: UpgradeReport) => void) => () => void;
+    onUpdateAvailable: (cb: (info: UpdateInfo) => void) => () => void;
     onShortcut: (cb: (action: 'focus-url' | 'find' | 'slot-picker' | 'dom-picker' | 'ask-agents') => void) => () => void;
   };
 }

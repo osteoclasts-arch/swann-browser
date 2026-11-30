@@ -15,6 +15,8 @@ import type {
   SaveLLMConfigInput,
   ShellOverrideConfig,
   TabInfo,
+  UpdateInfo,
+  UpgradeReport,
   ViewportBounds,
   WebAgentStep,
 } from '../shared/types';
@@ -61,6 +63,8 @@ const api: EmergentBridge = {
     exportGene: (id: string) => ipcRenderer.invoke('genes:export', id),
     auditGene: (bundle: GeneExportBundle) => ipcRenderer.invoke('genes:audit', bundle),
     importGene: (bundle: GeneExportBundle) => ipcRenderer.invoke('genes:import', bundle),
+    checkCompatibility: () => ipcRenderer.invoke('genes:checkCompatibility'),
+    migrateGene: (id: string) => ipcRenderer.invoke('genes:migrateGene', id),
     onUpdate: (cb: (genes: CompiledGene[]) => void) => {
       const listener = (_: Electron.IpcRendererEvent, genes: CompiledGene[]) => cb(genes);
       ipcRenderer.on('genes:updated', listener);
@@ -142,6 +146,11 @@ const api: EmergentBridge = {
     openDevTools: () => ipcRenderer.invoke('system:openDevTools'),
     getMetrics: () => ipcRenderer.invoke('system:getMetrics'),
     getSandboxRuntime: () => ipcRenderer.invoke('system:getSandboxRuntime'),
+    getUpdateRepo: () => ipcRenderer.invoke('system:getUpdateRepo'),
+    setUpdateRepo: (repo: string) => ipcRenderer.invoke('system:setUpdateRepo', repo),
+    checkForUpdates: () => ipcRenderer.invoke('system:checkForUpdates'),
+    applyUpdateAndSelfImprove: (info: UpdateInfo) =>
+      ipcRenderer.invoke('system:applyUpdateAndSelfImprove', info),
     onRollbackNotice: (cb: (msg: string) => void) => {
       const listener = (_: Electron.IpcRendererEvent, msg: string) => cb(msg);
       ipcRenderer.on('system:rollbackNotice', listener);
@@ -151,6 +160,16 @@ const api: EmergentBridge = {
       const listener = (_: Electron.IpcRendererEvent, notice: DownloadNotice) => cb(notice);
       ipcRenderer.on('system:downloadNotice', listener);
       return () => ipcRenderer.removeListener('system:downloadNotice', listener);
+    },
+    onUpgradeNotice: (cb: (report: UpgradeReport) => void) => {
+      const listener = (_: Electron.IpcRendererEvent, report: UpgradeReport) => cb(report);
+      ipcRenderer.on('system:upgradeNotice', listener);
+      return () => ipcRenderer.removeListener('system:upgradeNotice', listener);
+    },
+    onUpdateAvailable: (cb: (info: UpdateInfo) => void) => {
+      const listener = (_: Electron.IpcRendererEvent, info: UpdateInfo) => cb(info);
+      ipcRenderer.on('system:updateAvailable', listener);
+      return () => ipcRenderer.removeListener('system:updateAvailable', listener);
     },
     onShortcut: (cb: (action: 'focus-url' | 'find' | 'slot-picker' | 'dom-picker' | 'ask-agents') => void) => {
       const listener = (

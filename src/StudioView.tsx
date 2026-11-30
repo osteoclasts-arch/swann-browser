@@ -196,6 +196,59 @@ export const StudioView: React.FC<StudioViewProps> = ({
     setMcpTestOutput(JSON.stringify(res, null, 2));
   };
 
+  const [checkingCompat, setCheckingCompat] = useState(false);
+  const [migratingId, setMigratingId] = useState<string | null>(null);
+  const [updateRepo, setUpdateRepo] = useState('');
+  const [checkingUpdate, setCheckingUpdate] = useState(false);
+
+  useEffect(() => {
+    window.emergent.system.getUpdateRepo().then(setUpdateRepo).catch(() => {});
+  }, []);
+
+  const handleSaveUpdateRepo = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const saved = await window.emergent.system.setUpdateRepo(updateRepo);
+    setUpdateRepo(saved);
+    showToast(saved ? `업데이트 저장소 설정 완료: ${saved}` : '업데이트 저장소 설정이 해제되었습니다.');
+  };
+
+  const handleCheckUpdateNow = async () => {
+    setCheckingUpdate(true);
+    const info = await window.emergent.system.checkForUpdates();
+    setCheckingUpdate(false);
+    if (info.error) {
+      showToast(info.error);
+    } else if (info.available) {
+      showToast(`새 버전 v${info.latestVersion} 감지됨 — 상단 알림에서 업데이트와 자기 개선을 진행할 수 있습니다.`);
+    } else {
+      showToast(`현재 최신 버전(v${info.currentVersion})을 사용 중입니다.`);
+    }
+  };
+
+  const handleCheckCompatibility = async () => {
+    setCheckingCompat(true);
+    const report = await window.emergent.genes.checkCompatibility();
+    setCheckingCompat(false);
+    if (report.conflictGenes.length > 0) {
+      showToast(
+        `호환성 점검 완료: ${report.preservedCount}개 정상 · ${report.conflictGenes.length}개 충돌 감지 (자동 업그레이드 가능)`
+      );
+    } else {
+      showToast(`호환성 점검 완료: 모든 사용자 Gene(${report.preservedCount}개) 정상 호환`);
+    }
+  };
+
+  const handleMigrateGene = async (id: string, name: string) => {
+    setMigratingId(id);
+    const res = await window.emergent.genes.migrateGene(id);
+    setMigratingId(null);
+    if (res.ok) {
+      showToast(`"${name}" 최신 버전 호환 업그레이드 완료`);
+    } else {
+      showToast(`"${name}" 업그레이드 실패: ${res.error || '오류'}`);
+    }
+  };
+
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
     await window.emergent.ai.saveConfig({
@@ -298,19 +351,30 @@ export const StudioView: React.FC<StudioViewProps> = ({
           </div>
 
           {section === 'genes' && (
-            <label className="pill-btn" style={{ height: 30, fontSize: 12, cursor: 'pointer' }}>
-              <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                <path d="M12 3v12M7 10l5 5 5-5" />
-                <path d="M5 21h14" />
-              </svg>
-              <span>.gene.json 가져오기</span>
-              <input
-                type="file"
-                accept=".json"
-                style={{ display: 'none' }}
-                onChange={handleImportFile}
-              />
-            </label>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+              <button
+                className="pill-btn"
+                style={{ height: 30, fontSize: 12 }}
+                disabled={checkingCompat}
+                onClick={handleCheckCompatibility}
+                title="오픈소스 업데이트 후 사용자 Gene 호환성 및 충돌 여부를 점검합니다"
+              >
+                {checkingCompat ? '점검 중...' : '업데이트 호환성 점검'}
+              </button>
+              <label className="pill-btn" style={{ height: 30, fontSize: 12, cursor: 'pointer' }}>
+                <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M12 3v12M7 10l5 5 5-5" />
+                  <path d="M5 21h14" />
+                </svg>
+                <span>.gene.json 가져오기</span>
+                <input
+                  type="file"
+                  accept=".json"
+                  style={{ display: 'none' }}
+                  onChange={handleImportFile}
+                />
+              </label>
+            </div>
           )}
         </div>
 
@@ -354,6 +418,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
                           <span className="badge accent">{gene.manifest.slots.mount}</span>
                         )}
                         <span className="badge">v{gene.manifest.version}</span>
+                        <span className="badge">SDK v{gene.manifest.sdkVersion ?? 1}</span>
                         <span className="badge">Risk L{gene.manifest.riskLevel}</span>
                         <span className="badge shield" title="Chromium iframe sandbox='allow-scripts' + Strict CSP">
                           <svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
@@ -368,6 +433,38 @@ export const StudioView: React.FC<StudioViewProps> = ({
                       <div style={{ marginTop: 4, fontSize: 11.5, color: 'var(--muted-light)' }}>
                         “{gene.manifest.createdFromPrompt}”
                       </div>
+                      {(gene.manifest.upgradeConflict || gene.error) && (
+                        <div
+                          style={{
+                            marginTop: 8,
+                            padding: '8px 10px',
+                            borderRadius: 10,
+                            background: 'rgba(225, 29, 72, 0.08)',
+                            border: '1px solid rgba(225, 29, 72, 0.25)',
+                            fontSize: 12,
+                            color: '#be123c',
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: 10,
+                            flexWrap: 'wrap',
+                          }}
+                        >
+                          <span style={{ flex: 1 }}>
+                            <strong>업데이트 호환성 충돌 감지:</strong> {gene.manifest.upgradeConflict || gene.error}
+                          </span>
+                          <button
+                            className="pill-btn primary"
+                            style={{ height: 28, fontSize: 11.5, padding: '0 10px' }}
+                            disabled={migratingId === gene.manifest.id}
+                            onClick={() => handleMigrateGene(gene.manifest.id, gene.manifest.name)}
+                          >
+                            {migratingId === gene.manifest.id
+                              ? '자동 업그레이드 중...'
+                              : '✦ 새 버전에 맞게 자동 업그레이드'}
+                          </button>
+                        </div>
+                      )}
                     </div>
 
                     <button
@@ -858,6 +955,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
 
         {/* 4. BYOK AI Settings */}
         {section === 'settings' && (
+          <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           <form className="card" onSubmit={handleSaveSettings} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
             <div style={{ fontWeight: 650, fontSize: 15 }}>BYOK 멀티모델 설정 (100% 로컬 저장)</div>
             <p style={{ margin: 0, fontSize: 12.5, color: 'var(--muted)' }}>
@@ -951,6 +1049,34 @@ export const StudioView: React.FC<StudioViewProps> = ({
               </button>
             </div>
           </form>
+
+          <form className="card" onSubmit={handleSaveUpdateRepo} style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div style={{ fontWeight: 650, fontSize: 15 }}>오픈소스 자동 업데이트 · 자기 개선 채널</div>
+            <p style={{ margin: 0, fontSize: 12.5, color: 'var(--muted)' }}>
+              GitHub 저장소(<code>owner/repo</code>)를 연결하면 새 릴리스가 배포될 때 브라우저 한쪽에 알림이 뜨고, 사용자 Gene 백업·자기 개선과 함께 업데이트를 진행할 수 있습니다.
+            </p>
+            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <input
+                className="url-input"
+                style={{ flex: 1, minWidth: 220 }}
+                value={updateRepo}
+                onChange={(e) => setUpdateRepo(e.target.value)}
+                placeholder="예: yourname/immanuel-browser"
+              />
+              <button type="submit" className="pill-btn">
+                저장소 저장
+              </button>
+              <button
+                type="button"
+                className="pill-btn primary"
+                disabled={checkingUpdate}
+                onClick={handleCheckUpdateNow}
+              >
+                {checkingUpdate ? '확인 중...' : '지금 업데이트 확인'}
+              </button>
+            </div>
+          </form>
+          </div>
         )}
       </div>
     </div>

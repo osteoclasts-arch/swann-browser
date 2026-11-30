@@ -297,10 +297,93 @@ assert.ok(planRes.plan?.title && planRes.plan?.summary && planRes.plan?.mockupHt
 assert.ok(Array.isArray(planRes.plan.behaviorSteps) && planRes.plan.behaviorSteps.length > 0);
 assert.ok(!/<script/i.test(planRes.plan.mockupHtml), 'Mockup HTML must never contain <script>');
 
-// 10. Git Time Machine Rollback (rolls back BOTH Genes and Tier 2 Shell!)
+// 10. Open-Source Upgrade Guard & Conflict Prevention (v0.3.0 -> v0.4.0 simulation)
+assert.equal(
+  store.resolveNonCollidingImportId('vertical-project-tabs'),
+  'vertical-project-tabs-imported',
+  'Must never overwrite existing user Gene on external import'
+);
+
+// Simulate a legacy user Gene with a deprecated slot and a conflicting Gene with removed SDK method
+const legacyDir = path.join(store.GENES_DIR, 'legacy-slot-gene');
+fs.mkdirSync(legacyDir, { recursive: true });
+fs.writeFileSync(
+  path.join(legacyDir, 'gene.json'),
+  JSON.stringify({
+    id: 'legacy-slot-gene',
+    name: 'Legacy Slot Gene',
+    version: '1.0.0',
+    tier: 1,
+    kind: ['ui'],
+    description: 'Legacy user gene',
+    createdFromPrompt: 'legacy',
+    enabled: true,
+    slots: { mount: 'sidebar' },
+    permissions: ['tabs:read'],
+    riskLevel: 0,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  })
+);
+fs.writeFileSync(
+  path.join(legacyDir, 'index.tsx'),
+  'import React from "react"; export default function Legacy() { return <div>ok</div>; }'
+);
+
+const conflictDir = path.join(store.GENES_DIR, 'broken-upgrade-gene');
+fs.mkdirSync(conflictDir, { recursive: true });
+fs.writeFileSync(
+  path.join(conflictDir, 'gene.json'),
+  JSON.stringify({
+    id: 'broken-upgrade-gene',
+    name: 'Broken Upgrade Gene',
+    version: '1.0.0',
+    tier: 1,
+    kind: ['ui'],
+    description: 'Calls removed API',
+    createdFromPrompt: 'broken',
+    enabled: true,
+    slots: { mount: 'right-rail' },
+    permissions: ['tabs:read'],
+    riskLevel: 0,
+    createdAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  })
+);
+const brokenSrc = 'import React from "react"; export default function Broken({ sdk }: any) { sdk.tabs.removedV0Api(); return null; }';
+fs.writeFileSync(path.join(conflictDir, 'index.tsx'), brokenSrc);
+
+const upgradeReport = await store.runUpgradeGuard('0.4.0');
+assert.equal(upgradeReport.upgraded, true);
+assert.equal(upgradeReport.snapshotCreated, true);
+assert.ok(upgradeReport.preservedCount >= 2);
+assert.equal(upgradeReport.conflictGenes.length, 1);
+assert.equal(upgradeReport.conflictGenes[0].id, 'broken-upgrade-gene');
+
+const migratedLegacy = JSON.parse(fs.readFileSync(path.join(legacyDir, 'gene.json'), 'utf8'));
+assert.equal(migratedLegacy.slots.mount, 'left-rail', 'Deprecated slot must auto-migrate');
+assert.equal(migratedLegacy.sdkVersion, store.CURRENT_SDK_VERSION);
+
+const isolatedConflict = JSON.parse(fs.readFileSync(path.join(conflictDir, 'gene.json'), 'utf8'));
+assert.equal(isolatedConflict.enabled, false, 'Conflicting Gene must be safely isolated');
+assert.ok(isolatedConflict.upgradeConflict, 'Conflicting Gene must record upgradeConflict');
+assert.equal(
+  fs.readFileSync(path.join(conflictDir, 'index.tsx'), 'utf8'),
+  brokenSrc,
+  'User source code must remain intact on conflict'
+);
+
+// 11. Open-Source Update Semver & Repo Config
+assert.equal(store.compareSemver('0.4.0', '0.3.0'), 1);
+assert.equal(store.compareSemver('v0.3.0', '0.3.0'), 0);
+assert.equal(store.compareSemver('0.2.9', '0.3.0'), -1);
+assert.equal(store.setUpdateRepo('https://github.com/test-org/immanuel-browser.git'), 'test-org/immanuel-browser');
+assert.equal(store.getUpdateRepo(), 'test-org/immanuel-browser');
+
+// 12. Git Time Machine Rollback (rolls back BOTH Genes and Tier 2 Shell!)
 const rb = store.rollbackToSnapshot();
 assert.equal(rb.ok, true);
-console.log('✓ 9-10. Missing-key guard & Git Time Machine rollback verified');
+console.log('✓ 9-12. Missing-key guard, Upgrade Conflict Guard, Update Watcher & Git Time Machine rollback verified');
 
 fs.rmSync(tmpHome, { recursive: true, force: true });
 console.log('ALL EMERGENT v0.3.0 LAUNCH CHECKS PASSED!');

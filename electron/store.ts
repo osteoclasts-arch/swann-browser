@@ -12,9 +12,13 @@ import type {
   LLMProvider,
   SaveLLMConfigInput,
   ShellOverrideConfig,
+  SlotName,
   TimeMachineEntry,
+  UpdateInfo,
+  UpgradeReport,
 } from '../shared/types';
 
+export const CURRENT_SDK_VERSION = 1;
 export const EMERGENT_HOME =
   process.env.EMERGENT_HOME || path.join(os.homedir(), '.emergent-browser');
 export const REPO_DIR = path.join(EMERGENT_HOME, 'repo');
@@ -23,6 +27,7 @@ export const SHELL_OVERRIDE_DIR = path.join(REPO_DIR, 'shell-overrides');
 const SHELL_OVERRIDE_PATH = path.join(SHELL_OVERRIDE_DIR, 'shell.json');
 const CONFIG_PATH = path.join(EMERGENT_HOME, 'config.json');
 const STORAGE_PATH = path.join(EMERGENT_HOME, 'gene-storage.json');
+const UPGRADE_STATE_PATH = path.join(EMERGENT_HOME, 'upgrade-state.json');
 
 interface PersistedConfig {
   provider: LLMProvider;
@@ -30,6 +35,7 @@ interface PersistedConfig {
   encryptedApiKey?: string;
   plainApiKey?: string;
   ollamaUrl?: string;
+  updateRepo?: string;
 }
 
 const DEFAULT_MODELS: Record<LLMProvider, string> = {
@@ -282,6 +288,9 @@ export async function saveGene(
   const normalizedManifest: GeneManifest = {
     ...manifest,
     id: safeId,
+    sdkVersion: CURRENT_SDK_VERSION,
+    origin: manifest.origin || 'user',
+    upgradeConflict: undefined,
     updatedAt: new Date().toISOString(),
   };
 
@@ -397,6 +406,7 @@ export function saveLLMConfig(input: SaveLLMConfigInput): LLMConfig {
     provider: input.provider,
     model: input.model.trim() || DEFAULT_MODELS[input.provider],
     ollamaUrl: input.ollamaUrl?.trim() || prev.ollamaUrl || 'http://localhost:11434',
+    updateRepo: prev.updateRepo,
     encryptedApiKey: prev.encryptedApiKey,
     plainApiKey: prev.plainApiKey,
   };
@@ -477,5 +487,333 @@ export function resetShellOverride(): void {
   if (fs.existsSync(SHELL_OVERRIDE_PATH)) {
     fs.rmSync(SHELL_OVERRIDE_PATH, { force: true });
     commitSnapshot('reset(tier2-shell): restore default Super Liquid Glass shell');
+  }
+}
+
+// --- Open-Source Upgrade Guard & Conflict Prevention ---
+
+const VALID_SLOTS = new Set<SlotName>([
+  'top-bar',
+  'tab-strip',
+  'left-rail',
+  'right-rail',
+  'bottom-bar',
+  'overlay',
+  'new-tab',
+]);
+
+const DEPRECATED_SLOT_MAP: Record<string, SlotName> = {
+  sidebar: 'left-rail',
+  'left-sidebar': 'left-rail',
+  'right-sidebar': 'right-rail',
+  footer: 'bottom-bar',
+  status: 'bottom-bar',
+  header: 'top-bar',
+};
+
+interface UpgradeState {
+  appVersion: string;
+  sdkVersion: number;
+  upgradedAt: string;
+}
+
+/**
+ * Prevents external/gallery imports or open-source updates from overwriting a user's existing Gene.
+ */
+export function resolveNonCollidingImportId(requestedId: string): string {
+  ensureStorageInitialized();
+  const base = requestedId.replace(/[^a-z0-9-_]/gi, '-').toLowerCase() || 'imported-gene';
+  if (!fs.existsSync(path.join(GENES_DIR, base))) return base;
+
+  let candidate = `${base}-imported`;
+  let counter = 2;
+  while (fs.existsSync(path.join(GENES_DIR, candidate))) {
+    candidate = `${base}-imported-${counter++}`;
+  }
+  return candidate;
+}
+
+/**
+ * Runs on app startup (and on demand from Studio) to protect user-coded Genes and Tier 2 shell
+ * customizations across open-source app updates:
+ * 1. Creates a pre-upgrade Git Time Machine snapshot before touching anything.
+ * 2. Non-destructively normalizes older manifests and deprecated slot names.
+ * 3. Compiles every user Gene against the new SDK contract; isolates ONLY conflicting Genes
+ *    with `upgradeConflict` while preserving all user source code intact.
+ */
+export async function runUpgradeGuard(
+  currentAppVersion: string,
+  forceCheck = false
+): Promise<UpgradeReport> {
+  ensureStorageInitialized();
+
+  let prevState: UpgradeState | null = null;
+  if (fs.existsSync(UPGRADE_STATE_PATH)) {
+    try {
+      prevState = JSON.parse(fs.readFileSync(UPGRADE_STATE_PATH, 'utf8')) as UpgradeState;
+    } catch {
+      prevState = null;
+    }
+  }
+
+  const entries = fs.readdirSync(GENES_DIR, { withFileTypes: true }).filter((e) => e.isDirectory());
+  const previousVersion = prevState?.appVersion || (entries.length > 0 ? '0.0.0' : currentAppVersion);
+  const versionChanged =
+    previousVersion !== currentAppVersion || (prevState?.sdkVersion ?? 0) !== CURRENT_SDK_VERSION;
+
+  const report: UpgradeReport = {
+    previousVersion,
+    currentVersion: currentAppVersion,
+    upgraded: versionChanged,
+    preservedCount: 0,
+    migratedIds: [],
+    conflictGenes: [],
+    autoHealedIds: [],
+    snapshotCreated: false,
+  };
+
+  if (!versionChanged && !forceCheck) {
+    if (!prevState) {
+      fs.writeFileSync(
+        UPGRADE_STATE_PATH,
+        JSON.stringify(
+          { appVersion: currentAppVersion, sdkVersion: CURRENT_SDK_VERSION, upgradedAt: new Date().toISOString() },
+          null,
+          2
+        ),
+        'utf8'
+      );
+    }
+    report.preservedCount = entries.length;
+    return report;
+  }
+
+  // 1. Pre-upgrade Git backup before any compatibility adjustment
+  if (entries.length > 0 || fs.existsSync(SHELL_OVERRIDE_PATH)) {
+    commitSnapshot(`chore(upgrade): pre-upgrade backup (${previousVersion} -> ${currentAppVersion})`);
+    report.snapshotCreated = true;
+  }
+
+  // 2. Check & migrate each user Gene without touching user code when compatible
+  let anyManifestChanged = false;
+  for (const entry of entries) {
+    const dir = path.join(GENES_DIR, entry.name);
+    const manifestPath = path.join(dir, 'gene.json');
+    const codePath = path.join(dir, 'index.tsx');
+    if (!fs.existsSync(manifestPath) || !fs.existsSync(codePath)) continue;
+
+    try {
+      const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as GeneManifest;
+      const code = fs.readFileSync(codePath, 'utf8');
+      let changed = false;
+
+      // Normalize missing metadata fields non-destructively
+      if (!manifest.origin) {
+        manifest.origin = 'user';
+        changed = true;
+      }
+      if (!Array.isArray(manifest.kind) || manifest.kind.length === 0) {
+        manifest.kind = ['ui'];
+        changed = true;
+      }
+      if (!Array.isArray(manifest.permissions)) {
+        manifest.permissions = [];
+        changed = true;
+      }
+      if (!manifest.slots || !VALID_SLOTS.has(manifest.slots.mount)) {
+        const mapped =
+          manifest.slots?.mount && DEPRECATED_SLOT_MAP[String(manifest.slots.mount)]
+            ? DEPRECATED_SLOT_MAP[String(manifest.slots.mount)]
+            : 'left-rail';
+        manifest.slots = { ...(manifest.slots || {}), mount: mapped };
+        changed = true;
+      }
+
+      // Verify compatibility with current SDK contract & esbuild
+      const compiled = await compileGeneSource(code, manifest.id);
+      if (compiled.error) {
+        manifest.upgradeConflict = compiled.error;
+        if (manifest.enabled) {
+          manifest.enabled = false;
+        }
+        changed = true;
+        report.conflictGenes.push({
+          id: manifest.id,
+          name: manifest.name || manifest.id,
+          reason: compiled.error,
+        });
+      } else {
+        if (manifest.upgradeConflict) {
+          delete manifest.upgradeConflict;
+          changed = true;
+        }
+        if (manifest.sdkVersion !== CURRENT_SDK_VERSION) {
+          manifest.sdkVersion = CURRENT_SDK_VERSION;
+          changed = true;
+          report.migratedIds.push(manifest.id);
+        }
+        report.preservedCount++;
+      }
+
+      if (changed) {
+        manifest.updatedAt = new Date().toISOString();
+        fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
+        anyManifestChanged = true;
+      }
+    } catch (err) {
+      report.conflictGenes.push({
+        id: entry.name,
+        name: entry.name,
+        reason: err instanceof Error ? err.message : String(err),
+      });
+    }
+  }
+
+  // 3. Preserve & re-sanitize Tier 2 Shell overrides
+  const shell = loadShellOverride();
+  if (shell) {
+    const cleanCss = sanitizeTier2Css(shell.customCss);
+    const validLayouts = new Set(['default', 'bottom-nav', 'zen-compact']);
+    const nextLayout = validLayouts.has(shell.layoutMode) ? shell.layoutMode : 'default';
+    if (cleanCss !== shell.customCss || nextLayout !== shell.layoutMode) {
+      saveShellOverride(
+        { ...shell, customCss: cleanCss, layoutMode: nextLayout },
+        `chore(upgrade): preserve tier2 shell for v${currentAppVersion}`
+      );
+    }
+  }
+
+  if (anyManifestChanged) {
+    commitSnapshot(
+      `chore(upgrade): compatibility check v${currentAppVersion} (${report.preservedCount} preserved, ${report.conflictGenes.length} conflicts)`
+    );
+  }
+
+  fs.writeFileSync(
+    UPGRADE_STATE_PATH,
+    JSON.stringify(
+      {
+        appVersion: currentAppVersion,
+        sdkVersion: CURRENT_SDK_VERSION,
+        upgradedAt: new Date().toISOString(),
+      },
+      null,
+      2
+    ),
+    'utf8'
+  );
+
+  return report;
+}
+
+// --- Open-Source Release Update Checker (GitHub Releases) ---
+
+function normalizeRepoSlug(raw: string): string {
+  const trimmed = raw.trim().replace(/^https?:\/\/github\.com\//i, '').replace(/\.git$/i, '').replace(/^\/+|\/+$/g, '');
+  return /^[a-z0-9_.-]+\/[a-z0-9_.-]+$/i.test(trimmed) ? trimmed : '';
+}
+
+export function getUpdateRepo(): string {
+  const conf = readPersistedConfig();
+  if (conf.updateRepo) return conf.updateRepo;
+  if (process.env.IMMANUEL_UPDATE_REPO) {
+    const slug = normalizeRepoSlug(process.env.IMMANUEL_UPDATE_REPO);
+    if (slug) return slug;
+  }
+  try {
+    const pkgPath = path.join(__dirname, '../package.json');
+    if (fs.existsSync(pkgPath)) {
+      const pkg = JSON.parse(fs.readFileSync(pkgPath, 'utf8'));
+      const repoField = typeof pkg.repository === 'string' ? pkg.repository : pkg.repository?.url || '';
+      const slug = normalizeRepoSlug(repoField);
+      if (slug) return slug;
+    }
+  } catch {
+    // ignore
+  }
+  return '';
+}
+
+export function setUpdateRepo(raw: string): string {
+  ensureStorageInitialized();
+  const slug = normalizeRepoSlug(raw);
+  const prev = readPersistedConfig();
+  const next: PersistedConfig = { ...prev, updateRepo: slug };
+  fs.writeFileSync(CONFIG_PATH, JSON.stringify(next, null, 2), 'utf8');
+  return slug;
+}
+
+export function compareSemver(a: string, b: string): number {
+  const pa = a.replace(/^v/i, '').split(/[-+]/)[0].split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = b.replace(/^v/i, '').split(/[-+]/)[0].split('.').map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    const diff = (pa[i] || 0) - (pb[i] || 0);
+    if (diff !== 0) return diff > 0 ? 1 : -1;
+  }
+  return 0;
+}
+
+export async function checkForOpenSourceUpdate(
+  currentVersion: string,
+  repoOverride?: string
+): Promise<UpdateInfo> {
+  const repo = repoOverride ? normalizeRepoSlug(repoOverride) : getUpdateRepo();
+  if (!repo) {
+    return {
+      available: false,
+      currentVersion,
+      latestVersion: currentVersion,
+      repo: '',
+      error: 'GitHub 업데이트 저장소(owner/repo)가 아직 설정되지 않았습니다.',
+    };
+  }
+
+  try {
+    const res = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'Immanuel-Browser',
+      },
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) {
+      return {
+        available: false,
+        currentVersion,
+        latestVersion: currentVersion,
+        repo,
+        error: `GitHub 릴리스 확인 실패 (HTTP ${res.status})`,
+      };
+    }
+
+    const data = (await res.json()) as {
+      tag_name?: string;
+      name?: string;
+      body?: string;
+      html_url?: string;
+      assets?: Array<{ name?: string; browser_download_url?: string }>;
+    };
+    const latestVersion = (data.tag_name || '').replace(/^v/i, '') || currentVersion;
+    const dmgAsset = (data.assets || []).find((a) => /\.dmg$/i.test(a.name || ''));
+    const available = compareSemver(latestVersion, currentVersion) > 0;
+
+    return {
+      available,
+      currentVersion,
+      latestVersion,
+      repo,
+      releaseName: data.name || `v${latestVersion}`,
+      releaseNotes: (data.body || '').trim().slice(0, 260),
+      releaseUrl: data.html_url || `https://github.com/${repo}/releases/latest`,
+      downloadUrl: dmgAsset?.browser_download_url || data.html_url,
+    };
+  } catch (err) {
+    return {
+      available: false,
+      currentVersion,
+      latestVersion: currentVersion,
+      repo,
+      error: err instanceof Error ? err.message : String(err),
+    };
   }
 }

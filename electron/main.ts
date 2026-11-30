@@ -1,22 +1,28 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { app, BrowserWindow, clipboard, ipcMain, Menu, session, WebContentsView } from 'electron';
+import { app, BrowserWindow, clipboard, ipcMain, Menu, session, shell, WebContentsView } from 'electron';
 import {
+  checkForOpenSourceUpdate,
+  commitSnapshot,
   EMERGENT_HOME,
   ensureStorageInitialized,
   exportGeneBundle,
   getGeneStorageValue,
   getLLMConfig,
   getTimeMachineHistory,
+  getUpdateRepo,
   loadAllGenes,
   loadShellOverride,
   removeGene,
   resetShellOverride,
+  resolveNonCollidingImportId,
   rollbackToSnapshot,
+  runUpgradeGuard,
   saveGene,
   saveLLMConfig,
   setGeneStorageValue,
+  setUpdateRepo,
   toggleGene,
 } from './store';
 import {
@@ -25,6 +31,7 @@ import {
   createScheduledAgentGene,
   evolveGene,
   fetchAvailableModels,
+  migrateGeneForUpgrade,
   planEvolution,
 } from './llm';
 import {
@@ -53,6 +60,7 @@ import type {
   EvolutionRequest,
   GeneExportBundle,
   GeneManifest,
+  UpdateInfo,
   HistoryEntry,
   LLMProvider,
   McpServerConfig,
@@ -1045,13 +1053,29 @@ function registerIpcHandlers() {
       }
     }
     lastGeneMutationAt = Date.now();
+    const safeImportId = resolveNonCollidingImportId(bundle.manifest.id);
     const saved = await saveGene(
-      { ...bundle.manifest, enabled: true },
+      { ...bundle.manifest, id: safeImportId, origin: 'gallery', enabled: true },
       bundle.code,
       `import(gene): ${bundle.manifest.name}`
     );
     if (saved.ok) await broadcastGenes();
     return saved;
+  });
+
+  ipcMain.handle('genes:checkCompatibility', async () => {
+    const report = await runUpgradeGuard(app.getVersion(), true);
+    await broadcastGenes();
+    return report;
+  });
+
+  ipcMain.handle('genes:migrateGene', async (_e, id: string) => {
+    lastGeneMutationAt = Date.now();
+    const res = await migrateGeneForUpgrade(id, (progress) => {
+      mainWindow?.webContents.send('genes:progress', progress);
+    });
+    if (res.ok) await broadcastGenes();
+    return res;
   });
 
   // --- Phase 2 + Sprint A: Web Action Agent, DOM Picker & Find-in-Page ---
@@ -1201,6 +1225,48 @@ function registerIpcHandlers() {
     const target = fs.existsSync(prodPath) ? prodPath : devPath;
     return fs.readFileSync(target, 'utf8');
   });
+  ipcMain.handle('system:getUpdateRepo', () => getUpdateRepo());
+  ipcMain.handle('system:setUpdateRepo', (_e, repo: string) => setUpdateRepo(repo));
+  ipcMain.handle('system:checkForUpdates', async () => {
+    const info = await checkForOpenSourceUpdate(app.getVersion());
+    if (info.available) {
+      mainWindow?.webContents.send('system:updateAvailable', info);
+    }
+    return info;
+  });
+  ipcMain.handle('system:applyUpdateAndSelfImprove', async (_e, info: UpdateInfo) => {
+    commitSnapshot(`chore(update): pre-update backup before v${info.latestVersion}`);
+    const report = await runUpgradeGuard(app.getVersion(), true);
+
+    const cfg = getLLMConfig();
+    if (report.conflictGenes.length > 0 && cfg.provider !== 'demo' && cfg.hasApiKey) {
+      const remaining: typeof report.conflictGenes = [];
+      for (const c of report.conflictGenes) {
+        const healed = await migrateGeneForUpgrade(c.id);
+        if (healed.ok) {
+          report.autoHealedIds.push(c.id);
+          report.preservedCount++;
+        } else {
+          remaining.push(c);
+        }
+      }
+      report.conflictGenes = remaining;
+    }
+
+    await broadcastGenes();
+    const targetUrl = info.downloadUrl || info.releaseUrl;
+    if (targetUrl) {
+      await shell.openExternal(targetUrl);
+    }
+
+    return {
+      ok: true,
+      report,
+      message: targetUrl
+        ? `사전 백업 및 사용자 Gene ${report.preservedCount}개 점검 완료 · v${info.latestVersion} 다운로드를 열었습니다. 새 버전 실행 시 자기 개선이 자동 이어집니다.`
+        : `사전 백업 및 사용자 Gene ${report.preservedCount}개 자기 개선 점검 완료`,
+    };
+  });
   ipcMain.handle('system:getMetrics', () => {
     const metrics = app.getAppMetrics();
     let appMemoryKB = 0;
@@ -1309,6 +1375,53 @@ function startTabMemorySampler() {
   }, 3000);
 }
 
+async function runStartupUpgradeGuard() {
+  if (isSafeMode) return;
+  try {
+    const report = await runUpgradeGuard(app.getVersion(), false);
+    const cfg = getLLMConfig();
+    const canAutoHeal = cfg.provider !== 'demo' && cfg.hasApiKey;
+
+    if (report.conflictGenes.length > 0 && canAutoHeal) {
+      const remaining: typeof report.conflictGenes = [];
+      for (const conflict of report.conflictGenes) {
+        const res = await migrateGeneForUpgrade(conflict.id);
+        if (res.ok) {
+          report.autoHealedIds.push(conflict.id);
+          report.preservedCount++;
+        } else {
+          remaining.push(conflict);
+        }
+      }
+      report.conflictGenes = remaining;
+    }
+
+    if (report.upgraded || report.conflictGenes.length > 0 || report.autoHealedIds.length > 0) {
+      await broadcastGenes();
+      mainWindow?.webContents.send('system:upgradeNotice', report);
+    }
+  } catch (err) {
+    console.error('[UpgradeGuard] startup check failed:', err);
+  }
+}
+
+let lastNotifiedUpdateVersion = '';
+
+function startOpenSourceUpdateWatcher() {
+  const poll = async () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    const repo = getUpdateRepo();
+    if (!repo) return;
+    const info = await checkForOpenSourceUpdate(app.getVersion(), repo);
+    if (info.available && info.latestVersion !== lastNotifiedUpdateVersion) {
+      lastNotifiedUpdateVersion = info.latestVersion;
+      mainWindow.webContents.send('system:updateAvailable', info);
+    }
+  };
+  setTimeout(() => void poll(), 12_000);
+  setInterval(() => void poll(), 30 * 60_000);
+}
+
 app.whenReady().then(() => {
   if (process.platform === 'darwin') {
     const iconPath = path.join(__dirname, '../build/icon.png');
@@ -1318,6 +1431,10 @@ app.whenReady().then(() => {
   registerIpcHandlers();
   createWindow();
   startTabMemorySampler();
+  mainWindow?.webContents.once('did-finish-load', () => {
+    void runStartupUpgradeGuard();
+    startOpenSourceUpdateWatcher();
+  });
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) createWindow();

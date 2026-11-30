@@ -16,6 +16,7 @@ import type {
   ShellOverrideConfig,
   SlotName,
   TabInfo,
+  UpdateInfo,
   ViewportBounds,
   WebAgentStep,
 } from '../shared/types';
@@ -149,6 +150,8 @@ export const App: React.FC = () => {
 
   // Phase 3: Proactive Observer suggestion card
   const [proactiveCard, setProactiveCard] = useState<ProactiveSuggestion | null>(null);
+  const [availableUpdate, setAvailableUpdate] = useState<UpdateInfo | null>(null);
+  const [applyingUpdate, setApplyingUpdate] = useState(false);
   const [dismissedSuggestions, setDismissedSuggestions] = useState<string[]>(() => {
     try {
       return JSON.parse(localStorage.getItem('emergent:dismissedSuggestions') || '[]');
@@ -310,6 +313,26 @@ export const App: React.FC = () => {
       else if (d.state === 'completed') showToast(`✓ Downloaded: ${d.filename}`);
       else showToast(`⚠ Download failed: ${d.filename}`);
     });
+    const offUpgrade = window.emergent.system.onUpgradeNotice((report) => {
+      if (report.conflictGenes.length > 0) {
+        showToast(
+          `업데이트 v${report.currentVersion}: 사용자 Gene ${report.preservedCount}개 유지 · 호환성 점검 필요 ${report.conflictGenes.length}개 (스튜디오에서 자동 업그레이드 가능)`,
+          { showRollback: true }
+        );
+      } else if (report.autoHealedIds.length > 0) {
+        showToast(
+          `업데이트 v${report.currentVersion}: 충돌 Gene ${report.autoHealedIds.length}개 자동 업그레이드 완료 (총 ${report.preservedCount}개 유지)`,
+          { showRollback: true }
+        );
+      } else if (report.upgraded && report.preservedCount > 0) {
+        showToast(
+          `업데이트 v${report.currentVersion}: 사용자 Gene ${report.preservedCount}개 충돌 없이 안전하게 유지됨`
+        );
+      }
+    });
+    const offUpdateAvail = window.emergent.system.onUpdateAvailable((info) => {
+      if (info.available) setAvailableUpdate(info);
+    });
 
     return () => {
       offTabs();
@@ -321,6 +344,8 @@ export const App: React.FC = () => {
       offPermission();
       offRollback();
       offDownload();
+      offUpgrade();
+      offUpdateAvail();
     };
   }, [refreshConfig, showToast, openEvolution]);
 
@@ -542,7 +567,7 @@ export const App: React.FC = () => {
         rafIdRef.current = null;
       }
     };
-  }, [activeGenes.length, findBarOpen, Boolean(proactiveCard), Boolean(toast), historySuggestions.length]);
+  }, [activeGenes.length, findBarOpen, Boolean(proactiveCard), Boolean(availableUpdate), Boolean(toast), historySuggestions.length]);
 
   const hiddenSlots = useMemo(() => {
     const set = new Set<SlotName>();
@@ -1185,6 +1210,61 @@ export const App: React.FC = () => {
               }}
             >
               ×
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Open-Source Release Update & Self-Improvement Prompt Ribbon (never occluded by WebContentsView!) */}
+      {availableUpdate && !vibeModal.open && !inspectMode && !permissionReq && (
+        <div
+          className="proactive-ribbon"
+          style={{
+            borderColor: 'rgba(0, 122, 255, 0.35)',
+            background: 'rgba(255, 255, 255, 0.78)',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+            <span className="badge accent">새 버전 v{availableUpdate.latestVersion}</span>
+            <strong style={{ fontSize: 13, whiteSpace: 'nowrap' }}>
+              업데이트와 자기 개선을 진행할까요?
+            </strong>
+            {availableUpdate.releaseNotes && (
+              <span
+                style={{
+                  fontSize: 12,
+                  color: 'var(--muted)',
+                  overflow: 'hidden',
+                  textOverflow: 'ellipsis',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {availableUpdate.releaseNotes.split('\n')[0]}
+              </span>
+            )}
+          </div>
+          <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+            <button
+              className="pill-btn primary"
+              style={{ height: 28, fontSize: 11.5 }}
+              disabled={applyingUpdate}
+              onClick={async () => {
+                setApplyingUpdate(true);
+                const res = await window.emergent.system.applyUpdateAndSelfImprove(availableUpdate);
+                setApplyingUpdate(false);
+                setAvailableUpdate(null);
+                showToast(res.message, { showRollback: true });
+              }}
+            >
+              {applyingUpdate ? '백업 · 자기 개선 중...' : '✦ 업데이트 · 자기 개선 진행'}
+            </button>
+            <button
+              className="pill-btn"
+              style={{ height: 28, fontSize: 11.5 }}
+              disabled={applyingUpdate}
+              onClick={() => setAvailableUpdate(null)}
+            >
+              나중에
             </button>
           </div>
         </div>

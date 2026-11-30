@@ -806,3 +806,32 @@ export async function evolveGene(
   onProgress({ stage: 'error', message: `Evolution failed: ${lastError}` });
   return { ok: false, error: lastError };
 }
+
+export async function migrateGeneForUpgrade(
+  geneId: string,
+  onProgress: (p: EvolutionProgress) => void = () => {}
+): Promise<EvolutionResult> {
+  const all = await loadAllGenes();
+  const target = all.find((g) => g.manifest.id === geneId);
+  if (!target) {
+    return { ok: false, error: `Gene "${geneId}"을 찾을 수 없습니다.` };
+  }
+  const conflictReason = target.manifest.upgradeConflict || target.error;
+  if (!conflictReason) {
+    return { ok: true, action: 'upsert', gene: target };
+  }
+
+  return evolveGene(
+    {
+      existingGeneId: geneId,
+      targetSlot: target.manifest.slots.mount,
+      prompt: [
+        '오픈소스 브라우저 버전 업데이트로 인해 발생한 호환성 충돌을 해결해줘.',
+        '반드시 기존 사용자가 만든 UI, 기능, 스타일, 의도를 100% 유지하면서 아래 오류/비호환 SDK 호출만 최신 SDK 계약에 맞게 최소한으로 수정해줘.',
+        `원래 사용자 의도: ${target.manifest.createdFromPrompt || target.manifest.description}`,
+        `충돌 원인: ${conflictReason}`,
+      ].join('\n'),
+    },
+    onProgress
+  );
+}
