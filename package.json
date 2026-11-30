@@ -1,11 +1,11 @@
 {
-  "name": "emergent-browser",
-  "productName": "Emergent",
+  "name": "immanuel-browser",
+  "productName": "Immanuel Browser",
   "version": "0.3.0",
-  "author": "Emergent Browser Contributors",
+  "author": "Immanuel Browser Contributors",
   "license": "MIT",
   "private": true,
-  "description": "Emergent Browser — Self-Evolving, Physically-Sandboxed Super-Agentic Liquid Glass Browser",
+  "description": "Immanuel Browser — Self-Evolving, Physically-Sandboxed Super-Agentic Liquid Glass Browser",
   "main": "dist-electron/main.cjs",
   "scripts": {
     "build:electron": "esbuild electron/main.ts electron/preload.ts --bundle --platform=node --format=cjs --external:electron --external:esbuild --outdir=dist-electron --out-extension:.js=.cjs",
@@ -20,9 +20,9 @@
     "dist:mac:signed": "npm run build && npx --yes electron-builder --mac dmg --publish never"
   },
   "build": {
-    "appId": "dev.emergent.browser",
-    "productName": "Emergent",
-    "copyright": "Copyright © 2026 Emergent Browser Contributors",
+    "appId": "dev.immanuel.browser",
+    "productName": "Immanuel Browser",
+    "copyright": "Copyright © 2026 Immanuel Browser Contributors",
     "publish": null,
     "directories": {
       "output": "release"
@@ -40,8 +40,8 @@
       "entitlements": "build/entitlements.mac.plist",
       "entitlementsInherit": "build/entitlements.mac.plist",
       "extendInfo": {
-        "NSBluetoothAlwaysUsageDescription": "Emergent Browser controls paired headphones and Bluetooth audio devices on your Mac when you authorize it.",
-        "NSAppleEventsUsageDescription": "Emergent Browser controls macOS audio volume and Shortcuts when you authorize it."
+        "NSBluetoothAlwaysUsageDescription": "Immanuel Browser controls paired headphones and Bluetooth audio devices on your Mac when you authorize it.",
+        "NSAppleEventsUsageDescription": "Immanuel Browser controls macOS audio volume and Shortcuts when you authorize it."
       },
       "target": [
         {
@@ -51,7 +51,7 @@
       ]
     },
     "dmg": {
-      "title": "Emergent Browser"
+      "title": "Immanuel Browser"
     }
   },
   "dependencies": {

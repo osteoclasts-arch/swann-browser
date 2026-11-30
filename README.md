@@ -1,8 +1,8 @@
-# Emergent Browser
+# Immanuel Browser (임마누엘 브라우저)
 
 **The Self-Evolving, Physically-Sandboxed Super-Agentic Browser — Vibe-code live browser UI, websites, autonomous web agents, and macOS hardware in real time.**
 
-> **창발모델 (Emergent Browser)** — 브라우저 UI, 실시간 웹페이지 DOM, 자율 웹 에이전트, 그리고 macOS 블루투스·오디오 하드웨어까지 자연어로 즉시 진화시키고, 물리 샌드박스와 Git 타임머신으로 안전하게 격리하는 로컬 우선(Local-First) 오픈소스 브라우저입니다.
+> **임마누엘 브라우저 (Immanuel Browser)** — 브라우저 UI, 실시간 웹페이지 DOM, 자율 웹 에이전트, 그리고 macOS 블루투스·오디오 하드웨어까지 자연어로 즉시 진화시키고, 물리 샌드박스와 Git 타임머신으로 안전하게 격리하는 로컬 우선(Local-First) 오픈소스 브라우저입니다.
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-6366f1.svg)](LICENSE)
 [![Platform: macOS](https://img.shields.io/badge/Platform-macOS-000000.svg)](#quick-start)
@@ -12,7 +12,7 @@
 ---
 
 Every modern "AI browser" ships a fixed sidebar chatbot bolted onto Chrome.
-**Emergent Browser** treats the browser itself as living, evolvable software:
+**Immanuel Browser** treats the browser itself as living, evolvable software:
 
 - Ask for a **project-clustered vertical tab bar** → it writes, compiles, sandboxes, and hot-mounts a live React **UI Gene** in seconds.
 - Click any distracting element on a website → it spawns a persistent **Web Gene** that rewrites that site's CSS/DOM live across visits.
@@ -22,9 +22,9 @@ Every modern "AI browser" ships a fixed sidebar chatbot bolted onto Chrome.
 
 ---
 
-## Why Emergent Browser Is Different
+## Why Immanuel Browser Is Different
 
-| Capability | **Emergent Browser** | Arc / Dia | Perplexity Comet | Opera Neon | Google Disco | Nyxt |
+| Capability | **Immanuel Browser** | Arc / Dia | Perplexity Comet | Opera Neon | Google Disco | Nyxt |
 | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
 | **Live Self-Evolving Browser UI (Natural Language → Hot-Mounted React)** | **Yes (Tier 1 & Tier 2)** | Fixed chrome | Fixed chrome | Preset layouts | Ephemeral mini-apps | Manual Lisp config |
 | **Live Website Rewriting & Visual DOM Picker** | **Yes (Web Genes)** | Boosts (CSS/Zap) | No | No | Generated views | Manual JS/Lisp |
@@ -38,7 +38,7 @@ Every modern "AI browser" ships a fixed sidebar chatbot bolted onto Chrome.
 
 ## Core Architecture
 
-Emergent Browser enforces a strict three-tier architecture so AI-generated code can freely mutate your browser experience without ever compromising the host kernel or exfiltrating credentials.
+Immanuel Browser enforces a strict three-tier architecture so AI-generated code can freely mutate your browser experience without ever compromising the host kernel or exfiltrating credentials.
 
 ```mermaid
 flowchart TB
@@ -150,7 +150,7 @@ npm run dist:mac
 
 ## BYOK Auto-Latest Models
 
-Emergent Browser is **100% local-first**—no account, no telemetry, no mandatory cloud proxy.
+Immanuel Browser is **100% local-first**—no account, no telemetry, no mandatory cloud proxy.
 
 - **Bring Your Own Key (BYOK):** Configure **Google Gemini**, **Anthropic Claude**, **OpenAI**, or **Ollama** (local open-weight models) directly in **Studio → Settings**.
 - **Auto-Latest Model Discovery:** Select `auto` and Emergent dynamically queries your provider's live model catalog to pick the newest flagship model automatically.

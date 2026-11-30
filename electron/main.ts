@@ -64,7 +64,7 @@ import type {
 } from '../shared/types';
 
 // Official brand name in macOS Menu Bar
-app.setName('Emergent');
+app.setName('Immanuel Browser');
 
 // Chromium GPU & compositor acceleration flags (must run before app.whenReady)
 app.commandLine.appendSwitch('enable-gpu-rasterization');
@@ -712,7 +712,7 @@ function installApplicationMenu() {
     ...(process.platform === 'darwin'
       ? [
           {
-            label: 'Emergent',
+            label: 'Immanuel Browser',
             submenu: [
               { role: 'about' as const },
               { type: 'separator' as const },
