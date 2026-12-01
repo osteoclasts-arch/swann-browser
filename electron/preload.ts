@@ -42,6 +42,10 @@ const api: EmergentBridge = {
   history: {
     search: (query: string) => ipcRenderer.invoke('history:search', query),
   },
+  observer: {
+    getSuggestions: (dismissedIds: string[] = []) =>
+      ipcRenderer.invoke('observer:getSuggestions', dismissedIds),
+  },
   bookmarks: {
     list: () => ipcRenderer.invoke('bookmarks:list'),
     toggle: (url: string, title: string) => ipcRenderer.invoke('bookmarks:toggle', url, title),

@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
+import vm from 'node:vm';
 import { execFileSync } from 'node:child_process';
 import type * as EsbuildType from 'esbuild';
 import { safeStorage } from 'electron';
@@ -191,6 +192,41 @@ export function validateGeneSdkContract(code: string): string | null {
   return errors.length ? Array.from(new Set(errors)).join('\n') : null;
 }
 
+export function smokeVerifyGeneBundle(bundle: string): string | null {
+  if (!bundle.trim()) return 'Empty bundle output';
+  try {
+    const reactStub = {
+      createElement: () => null,
+      Fragment: Symbol('Fragment'),
+      useState: (v: unknown) => [typeof v === 'function' ? (v as () => unknown)() : v, () => {}],
+      useEffect: () => {},
+      useMemo: (fn: () => unknown) => fn(),
+      useCallback: (fn: unknown) => fn,
+      useRef: (v: unknown) => ({ current: v }),
+      memo: (c: unknown) => c,
+      forwardRef: (c: unknown) => c,
+    };
+    const mod: { exports: Record<string, unknown> | ((...args: unknown[]) => unknown) } = { exports: {} };
+    const customRequire = (id: string) => {
+      if (id === 'react') return reactStub;
+      throw new Error(`Disallowed import "${id}" — Tier 1 Genes may only import from "react".`);
+    };
+    const wrapped = `(function(require, module, exports, React) {\n${bundle}\n})`;
+    const fn = vm.runInNewContext(wrapped, { console: { log() {}, warn() {}, error() {} } }, { timeout: 250 });
+    fn(customRequire, mod, mod.exports, reactStub);
+    const exported =
+      typeof mod.exports === 'function'
+        ? mod.exports
+        : (mod.exports as { default?: unknown }).default;
+    if (typeof exported !== 'function') {
+      return 'Gene must export a default React component function (export default function ...).';
+    }
+    return null;
+  } catch (err) {
+    return `Sandbox Smoke Test Failed: ${err instanceof Error ? err.message : String(err)}`;
+  }
+}
+
 export async function compileGeneSource(
   code: string,
   geneId: string
@@ -223,7 +259,8 @@ export async function compileGeneSource(
     });
 
     const output = result.outputFiles?.[0]?.text || '';
-    const compiled = output ? { bundle: output } : { bundle: '', error: 'Empty bundle output' };
+    const smokeErr = smokeVerifyGeneBundle(output);
+    const compiled = smokeErr ? { bundle: '', error: smokeErr } : { bundle: output };
     if (compileCache.size > 100) compileCache.clear();
     compileCache.set(cacheKey, compiled);
     return compiled;

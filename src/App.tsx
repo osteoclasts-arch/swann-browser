@@ -13,6 +13,7 @@ import type {
   PermissionDecision,
   PermissionRequest,
   PickedDomElement,
+  ProactiveSuggestion,
   ShellOverrideConfig,
   SlotName,
   TabInfo,
@@ -37,6 +38,7 @@ const EVOLVE_EXAMPLES = [
   '유튜브 탭 닫으면 자동으로 맥북 헤드폰 연결 끊어주는 창발 자동화 만들어줘',
   '전체 브라우저를 옵시디언 다크 리퀴드 글래스 테마로 바꿔줘',
   '하단에 브라우저 메모리 차지량과 CPU를 실시간으로 보여줘',
+  '이 사이트의 기능 분해하고 이 브라우저 전용 패널로 만들어줘',
 ];
 
 const PICKED_DOM_EXAMPLES = [
@@ -96,21 +98,13 @@ interface VibeModalState {
   existingGeneId?: string;
   pickedElement?: PickedDomElement;
   prompt: string;
+  useRea?: boolean;
 }
 
 interface ToastState {
   message: string;
   geneId?: string;
   showRollback?: boolean;
-}
-
-interface ProactiveSuggestion {
-  id: string;
-  badge: string;
-  title: string;
-  description: string;
-  prompt: string;
-  targetSlot?: SlotName;
 }
 
 export const App: React.FC = () => {
@@ -452,62 +446,18 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     if (vibeModal.open || inspectMode || permissionReq) return;
-    const geneIds = new Set(genes.map((g) => g.manifest.id));
-    const dismissed = new Set(dismissedSuggestions);
-    const hasYouTube = tabs.some((t) => /youtube\.com/i.test(t.url)) || geneIds.has('youtube-zen-web-gene');
-
-    // 1. Emergent Synthesis suggestion when YouTube + macOS Bluetooth coexist
-    if (
-      hasYouTube &&
-      geneIds.has('macos-bluetooth-audio') &&
-      !geneIds.has('emergent-media-exit-guard') &&
-      !dismissed.has('proactive-emergent-bt')
-    ) {
-      setProactiveCard({
-        id: 'proactive-emergent-bt',
-        badge: '🕸 창발 합성 제안',
-        title: '유튜브 탭 닫으면 헤드폰 자동 해제할까요?',
-        description: '유튜브와 맥북 블루투스 Gene이 모두 활성화되어 있습니다. 두 기능을 엮어 자동화할 수 있어요.',
-        prompt: '유튜브 탭 닫으면 자동으로 맥북 헤드폰 연결 끊어주는 창발 자동화 만들어줘',
-        targetSlot: 'bottom-bar',
-      });
-      return;
-    }
-
-    // 2. YouTube Focus Mode suggestion
-    if (
-      activeTab &&
-      /youtube\.com/i.test(activeTab.url) &&
-      !geneIds.has('youtube-zen-web-gene') &&
-      !dismissed.has('proactive-youtube-zen')
-    ) {
-      setProactiveCard({
-        id: 'proactive-youtube-zen',
-        badge: '✨ 능동 제안 · Web Gene',
-        title: '유튜브 쇼츠·추천 피드를 숨길까요?',
-        description: '영상에만 집중할 수 있도록 유튜브 화면을 실시간 개조하는 Web Gene을 바로 붙일 수 있어요.',
-        prompt: '유튜브 쇼츠와 추천 피드 숨기는 집중 모드 Web Gene 만들어줘',
-      });
-      return;
-    }
-
-    // 3. Tab Clutter suggestion (>= 6 open tabs)
-    if (
-      tabs.length >= 6 &&
-      !geneIds.has('vertical-project-tabs') &&
-      !dismissed.has('proactive-vertical-tabs')
-    ) {
-      setProactiveCard({
-        id: 'proactive-vertical-tabs',
-        badge: '✨ 능동 제안 · UI 진화',
-        title: `열린 탭이 ${tabs.length}개예요. 수직 탭바로 정리할까요?`,
-        description: '프로젝트별로 자동 분류되는 리퀴드 글래스 수직 탭바를 재시작 없이 즉시 붙여드릴게요.',
-        prompt: '탭이 너무 많아. 왼쪽에 프로젝트별로 자동 분류되는 수직 탭바 만들어줘',
-        targetSlot: 'left-rail',
-      });
-      return;
-    }
-  }, [tabs, activeTab, genes, dismissedSuggestions, vibeModal.open, inspectMode, permissionReq]);
+    let alive = true;
+    window.emergent.observer
+      .getSuggestions(dismissedSuggestions)
+      .then((list) => {
+        if (!alive) return;
+        setProactiveCard(list[0] || null);
+      })
+      .catch(() => {});
+    return () => {
+      alive = false;
+    };
+  }, [tabs, activeTabId, genes, dismissedSuggestions, vibeModal.open, inspectMode, permissionReq]);
 
   // Hide native WebContentsView whenever an HTML overlay blocks it
   useEffect(() => {
@@ -643,6 +593,8 @@ export const App: React.FC = () => {
       approvedPlan: reviseFeedback?.trim() && draftPlan ? draftPlan : undefined,
       activeTabUrl: activeTab?.url,
       contextTabs: tabs.map((t) => ({ id: t.id, title: t.title, url: t.url })),
+      useRea: vibeModal.useRea,
+      reaBlueprint: reviseFeedback?.trim() && draftPlan?.reaBlueprint ? draftPlan.reaBlueprint : undefined,
     });
 
     setPlanning(false);
@@ -678,6 +630,8 @@ export const App: React.FC = () => {
       approvedPlan: override?.approvedPlan ?? draftPlan ?? undefined,
       activeTabUrl: activeTab?.url,
       contextTabs: tabs.map((t) => ({ id: t.id, title: t.title, url: t.url })),
+      useRea: vibeModal.useRea,
+      reaBlueprint: override?.approvedPlan?.reaBlueprint ?? draftPlan?.reaBlueprint,
     });
 
     setEvolving(false);
@@ -1709,6 +1663,67 @@ export const App: React.FC = () => {
               </button>
             </div>
 
+            {/* REA Site Deconstruction Toggle (evolve mode) */}
+            {vibeModal.mode === 'evolve' && (
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  gap: 10,
+                  padding: '8px 12px',
+                  borderRadius: 12,
+                  background: vibeModal.useRea
+                    ? 'rgba(99, 102, 241, 0.14)'
+                    : 'rgba(255, 255, 255, 0.45)',
+                  border: vibeModal.useRea
+                    ? '1px solid rgba(99, 102, 241, 0.42)'
+                    : '1px solid rgba(255, 255, 255, 0.78)',
+                  fontSize: 12,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
+                  <span style={{ fontWeight: 650, whiteSpace: 'nowrap' }}>🔬 REA 사이트 기능 분해</span>
+                  <span
+                    style={{
+                      color: 'var(--muted)',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                  >
+                    {activeTab?.url && /^https?:\/\//i.test(activeTab.url)
+                      ? `현재 사이트(${(() => {
+                          try {
+                            return new URL(activeTab.url).hostname;
+                          } catch {
+                            return activeTab.url;
+                          }
+                        })()})의 JS·UI·API를 분해해 브라우저 기능으로 이식`
+                      : '웹사이트 탭을 열면 현재 사이트 기능을 REA로 자동 분해할 수 있습니다'}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  className={`pill-btn ${vibeModal.useRea ? 'primary' : ''}`}
+                  style={{ height: 26, fontSize: 11.5, padding: '0 10px', flexShrink: 0 }}
+                  disabled={evolving || planning || !(activeTab?.url && /^https?:\/\//i.test(activeTab.url))}
+                  onClick={() =>
+                    setVibeModal((p) => ({
+                      ...p,
+                      useRea: !p.useRea,
+                      prompt:
+                        !p.useRea && !p.prompt.trim()
+                          ? '이 사이트의 기능 분해하고 이 브라우저 전용 패널로 만들어줘'
+                          : p.prompt,
+                    }))
+                  }
+                >
+                  {vibeModal.useRea ? 'REA 활성' : 'REA 켜기'}
+                </button>
+              </div>
+            )}
+
             <textarea
               className="vibe-textarea"
               autoFocus
@@ -1726,7 +1741,9 @@ export const App: React.FC = () => {
                 vibeModal.pickedElement
                   ? '선택한 웹 요소를 어떻게 개조할까요? (예: 이 요소 영구히 숨겨줘 / 여기에 요약 버튼 붙여줘)'
                   : vibeModal.mode === 'evolve'
-                    ? '원하는 브라우저 UI, 웹페이지 개조, 맥북 블루투스/오디오 제어, 섹션 삭제를 말로 지시하세요 (Cmd+Enter)'
+                    ? vibeModal.useRea
+                      ? '현재 열린 사이트의 어떤 기능을 REA로 분해해서 이 브라우저에 만들까요? (예: 이 사이트의 기능 분해하고 이 브라우저 전용 패널로 만들어줘)'
+                      : '원하는 브라우저 UI, 사이트 기능 분해·이식(REA), 웹페이지 개조, 맥북 제어를 말로 지시하세요 (Cmd+Enter)'
                     : '현재 로그인된 웹페이지에서 AI가 대신 수행할 작업을 지시하세요 (Cmd+Enter)'
               }
             />
@@ -1742,7 +1759,13 @@ export const App: React.FC = () => {
                   key={ex}
                   className="chip"
                   disabled={evolving || agentRunning}
-                  onClick={() => setVibeModal((p) => ({ ...p, prompt: ex }))}
+                  onClick={() =>
+                    setVibeModal((p) => ({
+                      ...p,
+                      prompt: ex,
+                      useRea: ex.includes('분해') ? true : p.useRea,
+                    }))
+                  }
                 >
                   {ex}
                 </button>
@@ -1857,6 +1880,30 @@ export const App: React.FC = () => {
                 <div style={{ fontSize: 12.5, color: 'var(--text)', lineHeight: 1.5 }}>
                   {draftPlan.summary}
                 </div>
+
+                {draftPlan.reaBlueprint && (
+                  <div
+                    style={{
+                      padding: '8px 10px',
+                      borderRadius: 10,
+                      background: 'rgba(99, 102, 241, 0.1)',
+                      fontSize: 11.5,
+                      color: 'var(--text)',
+                      display: 'flex',
+                      flexWrap: 'wrap',
+                      gap: 8,
+                      alignItems: 'center',
+                    }}
+                  >
+                    <strong>🔬 REA 사이트 분해 반영</strong>
+                    <span>UI 요소 {draftPlan.reaBlueprint.uiFeatures.length}개</span>
+                    <span>API {draftPlan.reaBlueprint.apiEndpoints.length}개</span>
+                    <span>스크립트 {draftPlan.reaBlueprint.scriptCount}개</span>
+                    <span className="badge accent">
+                      {draftPlan.reaBlueprint.reaUsed ? 'REA 정적 JS 분석 완료' : 'DOM·리소스 블루프린트'}
+                    </span>
+                  </div>
+                )}
 
                 {draftPlan.behaviorSteps.length > 0 && (
                   <ol style={{ margin: 0, paddingLeft: 18, fontSize: 12, color: 'var(--muted)', display: 'flex', flexDirection: 'column', gap: 3 }}>

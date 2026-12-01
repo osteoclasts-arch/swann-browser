@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { getRecentEmergentEvents } from './GeneHost';
+import { getRecentEmergentEvents, listLiveCapabilities } from './GeneHost';
 import type {
   CompiledGene,
   GeneExportBundle,
@@ -39,6 +39,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
 }) => {
   const [section, setSection] = useState<'genes' | 'emergence' | 'mcp' | 'timemachine' | 'settings'>('genes');
   const [busEvents, setBusEvents] = useState(() => getRecentEmergentEvents());
+  const [liveCaps, setLiveCaps] = useState<string[]>(() => listLiveCapabilities());
   const [editingId, setEditingId] = useState<string | null>(null);
   const [draftCode, setDraftCode] = useState('');
   const [draftWebCss, setDraftWebCss] = useState('');
@@ -52,6 +53,8 @@ export const StudioView: React.FC<StudioViewProps> = ({
   const [mcpCommand, setMcpCommand] = useState('npx');
   const [mcpArgs, setMcpArgs] = useState('-y @modelcontextprotocol/server-filesystem /tmp');
   const [mcpTestOutput, setMcpTestOutput] = useState('');
+  const [connectingMcpId, setConnectingMcpId] = useState<string | null>(null);
+  const [expandedToolServers, setExpandedToolServers] = useState<Record<string, boolean>>({});
 
   // Settings form state + Live Model Discovery
   const [provider, setProvider] = useState<LLMProvider>(llmConfig.provider);
@@ -104,6 +107,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
     if (section === 'settings') loadModels();
     if (section === 'emergence') {
       setBusEvents(getRecentEmergentEvents());
+      setLiveCaps(listLiveCapabilities());
       loadMcp();
     }
   }, [section, genes]);
@@ -179,12 +183,17 @@ export const StudioView: React.FC<StudioViewProps> = ({
   };
 
   const handleConnectMcp = async (id: string) => {
-    const status = await window.emergent.mcp.connectServer(id);
-    await loadMcp();
-    if (status.connected) {
-      showToast(`🔌 ${status.config.name} 연결 완료 (도구 ${status.tools.length}개)`);
-    } else {
-      showToast(`연결 실패: ${status.error || '알 수 없는 오류'}`);
+    setConnectingMcpId(id);
+    try {
+      const status = await window.emergent.mcp.connectServer(id);
+      await loadMcp();
+      if (status.connected) {
+        showToast(`🔌 ${status.config.name} 연결 완료 (도구 ${status.tools.length}개)`);
+      } else {
+        showToast(`연결 실패: ${status.error || '알 수 없는 오류'}`);
+      }
+    } finally {
+      setConnectingMcpId(null);
     }
   };
 
@@ -624,112 +633,176 @@ export const StudioView: React.FC<StudioViewProps> = ({
                 </button>
               </div>
 
-              <svg
-                viewBox="0 0 860 270"
-                style={{
-                  width: '100%',
-                  height: 250,
-                  borderRadius: 14,
-                  background: 'rgba(15, 23, 42, 0.025)',
-                  border: '0.5px solid var(--border-subtle)',
-                }}
-              >
-                <defs>
-                  <linearGradient id="edge-grad" x1="0" y1="0" x2="1" y2="0">
-                    <stop offset="0%" stopColor="#007aff" stopOpacity="0.65" />
-                    <stop offset="100%" stopColor="#32ade6" stopOpacity="0.85" />
-                  </linearGradient>
-                </defs>
+              {(() => {
+                const svgHeight = Math.max(250, 56 + Math.max(genes.length, mcpServers.length, 4) * 56);
+                const busEventsList = ['browser:tabCreated', 'browser:tabClosed', 'browser:tabActivated', 'browser:navigated'];
+                const geneY = (idx: number) => 30 + idx * 56;
+                const interGeneEdges: Array<{ fromIdx: number; toIdx: number; event: string }> = [];
+                genes.forEach((src, i) => {
+                  (src.manifest.emits || []).forEach((ev) => {
+                    genes.forEach((dst, j) => {
+                      if (i !== j && (dst.manifest.subscribes || []).includes(ev)) {
+                        interGeneEdges.push({ fromIdx: i, toIdx: j, event: ev });
+                      }
+                    });
+                  });
+                });
 
-                {/* Left Column: Browser Core Lifecycle Events */}
-                <g transform="translate(24, 34)">
-                  <rect width="180" height="200" rx="14" fill="rgba(255,255,255,0.74)" stroke="rgba(15,23,42,0.07)" />
-                  <text x="16" y="28" fontSize="12" fontWeight="650" fill="#1d1d1f">Browser Core Bus</text>
-                  {['browser:tabCreated', 'browser:tabClosed', 'browser:tabActivated', 'browser:navigated'].map(
-                    (ev, i) => (
-                      <g key={ev} transform={`translate(14, ${48 + i * 34})`}>
-                        <rect width="152" height="26" rx="8" fill="rgba(0,122,255,0.08)" />
-                        <text x="10" y="17" fontSize="11" fill="#0066d6">{ev}</text>
-                      </g>
-                    )
-                  )}
-                </g>
+                return (
+                  <svg
+                    viewBox={`0 0 860 ${svgHeight}`}
+                    style={{
+                      width: '100%',
+                      height: Math.min(460, svgHeight),
+                      borderRadius: 14,
+                      background: 'rgba(15, 23, 42, 0.025)',
+                      border: '0.5px solid var(--border-subtle)',
+                    }}
+                  >
+                    <defs>
+                      <linearGradient id="edge-grad" x1="0" y1="0" x2="1" y2="0">
+                        <stop offset="0%" stopColor="#007aff" stopOpacity="0.65" />
+                        <stop offset="100%" stopColor="#32ade6" stopOpacity="0.85" />
+                      </linearGradient>
+                    </defs>
 
-                {/* Center Column: Sandboxed Genes */}
-                {genes.slice(0, 4).map((g, idx) => {
-                  const y = 30 + idx * 56;
-                  const usesMcp = g.manifest.permissions.includes('mcp:call');
-                  const usesBus = Boolean(g.manifest.subscribes?.length || g.manifest.emits?.length);
-                  return (
-                    <g key={g.manifest.id}>
-                      <path
-                        d={`M 204 ${96 + (idx % 3) * 28} C 260 ${96 + (idx % 3) * 28}, 270 ${y + 22}, 322 ${y + 22}`}
-                        fill="none"
-                        stroke={usesBus ? 'url(#edge-grad)' : 'rgba(0,122,255,0.22)'}
-                        strokeWidth={usesBus ? 2.2 : 1.3}
-                      />
-                      {usesMcp && (
+                    {/* Left Column: Browser Core Lifecycle Events */}
+                    <g transform="translate(24, 30)">
+                      <rect width="180" height="200" rx="14" fill="rgba(255,255,255,0.74)" stroke="rgba(15,23,42,0.07)" />
+                      <text x="16" y="28" fontSize="12" fontWeight="650" fill="#1d1d1f">Browser Core Bus</text>
+                      {busEventsList.map((ev, i) => (
+                        <g key={ev} transform={`translate(14, ${48 + i * 34})`}>
+                          <rect width="152" height="26" rx="8" fill="rgba(0,122,255,0.08)" />
+                          <text x="10" y="17" fontSize="11" fill="#0066d6">{ev}</text>
+                        </g>
+                      ))}
+                    </g>
+
+                    {/* Gene-to-Gene Emergent Event Arcs */}
+                    {interGeneEdges.map((edge, k) => {
+                      const y1 = geneY(edge.fromIdx) + 22;
+                      const y2 = geneY(edge.toIdx) + 22;
+                      const ctrlX = 592 + (k % 3) * 14;
+                      return (
                         <path
-                          d={`M 552 ${y + 22} C 600 ${y + 22}, 612 118, 654 118`}
+                          key={`${edge.fromIdx}-${edge.toIdx}-${edge.event}`}
+                          d={`M 552 ${y1} C ${ctrlX} ${y1}, ${ctrlX} ${y2}, 552 ${y2}`}
                           fill="none"
-                          stroke="url(#edge-grad)"
-                          strokeWidth="2.2"
+                          stroke="#5856d6"
+                          strokeWidth="2"
+                          strokeDasharray="4 3"
                         />
-                      )}
-                      <g transform={`translate(322, ${y})`}>
-                        <rect
-                          width="230"
-                          height="44"
-                          rx="12"
-                          fill={g.manifest.enabled ? 'rgba(255,255,255,0.90)' : 'rgba(255,255,255,0.45)'}
-                          stroke={usesBus ? 'rgba(0,122,255,0.55)' : 'rgba(15,23,42,0.08)'}
-                          strokeWidth={usesBus ? 1.4 : 1}
-                        />
-                        <text x="14" y="19" fontSize="12" fontWeight="600" fill="#1d1d1f">
-                          {g.manifest.name.slice(0, 22)}
-                        </text>
-                        <text x="14" y="34" fontSize="10.5" fill="#6e6e73">
-                          Sandboxed · {g.manifest.web ? 'Web Gene' : g.manifest.slots.mount}
-                        </text>
-                      </g>
-                    </g>
-                  );
-                })}
-                {genes.length === 0 && (
-                  <text x="360" y="140" fontSize="13" fill="#6e6e73">
-                    설치된 Gene이 여기에 표시됩니다
-                  </text>
-                )}
+                      );
+                    })}
 
-                {/* Right Column: MCP & OS Hardware */}
-                <g transform="translate(654, 34)">
-                  <rect width="182" height="200" rx="14" fill="rgba(255,255,255,0.74)" stroke="rgba(15,23,42,0.07)" />
-                  <text x="16" y="28" fontSize="12" fontWeight="650" fill="#1d1d1f">MCP · macOS OS</text>
-                  {mcpServers.slice(0, 4).map((s, i) => (
-                    <g key={s.config.id} transform={`translate(12, ${48 + i * 36})`}>
-                      <rect width="158" height="28" rx="8" fill="rgba(52,199,89,0.10)" />
-                      <text x="10" y="18" fontSize="10.5" fill="#1d8338">
-                        {s.config.name.slice(0, 18)} ({s.tools.length})
+                    {/* Center Column: All Sandboxed Genes */}
+                    {genes.map((g, idx) => {
+                      const y = geneY(idx);
+                      const usesMcp = g.manifest.permissions.includes('mcp:call');
+                      const subs = g.manifest.subscribes || [];
+                      const subBrowserIdx = busEventsList.findIndex((ev) => subs.includes(ev));
+                      const usesBrowserBus = subBrowserIdx >= 0;
+                      const srcBusY = usesBrowserBus ? 91 + subBrowserIdx * 34 : 112;
+                      const usesBus = Boolean(subs.length || g.manifest.emits?.length || g.manifest.provides?.length);
+                      return (
+                        <g key={g.manifest.id}>
+                          {(usesBrowserBus || g.manifest.permissions.includes('tabs:read')) && (
+                            <path
+                              d={`M 204 ${srcBusY} C 260 ${srcBusY}, 270 ${y + 22}, 322 ${y + 22}`}
+                              fill="none"
+                              stroke={usesBrowserBus ? 'url(#edge-grad)' : 'rgba(0,122,255,0.22)'}
+                              strokeWidth={usesBrowserBus ? 2.2 : 1.2}
+                              strokeDasharray={usesBrowserBus ? undefined : '3 3'}
+                            />
+                          )}
+                          {usesMcp && (
+                            <path
+                              d={`M 552 ${y + 22} C 600 ${y + 22}, 612 118, 654 118`}
+                              fill="none"
+                              stroke="url(#edge-grad)"
+                              strokeWidth="2.2"
+                            />
+                          )}
+                          <g transform={`translate(322, ${y})`}>
+                            <rect
+                              width="230"
+                              height="44"
+                              rx="12"
+                              fill={g.manifest.enabled ? 'rgba(255,255,255,0.90)' : 'rgba(255,255,255,0.45)'}
+                              stroke={usesBus ? 'rgba(0,122,255,0.55)' : 'rgba(15,23,42,0.08)'}
+                              strokeWidth={usesBus ? 1.4 : 1}
+                            />
+                            <text x="14" y="19" fontSize="12" fontWeight="600" fill="#1d1d1f">
+                              {g.manifest.name.slice(0, 22)}
+                            </text>
+                            <text x="14" y="34" fontSize="10.5" fill="#6e6e73">
+                              {g.manifest.web ? 'Web Gene' : g.manifest.slots.mount}
+                              {g.manifest.provides?.length ? ` · +${g.manifest.provides.length} cap` : ''}
+                            </text>
+                          </g>
+                        </g>
+                      );
+                    })}
+                    {genes.length === 0 && (
+                      <text x="360" y="140" fontSize="13" fill="#6e6e73">
+                        설치된 Gene이 여기에 표시됩니다
                       </text>
-                    </g>
-                  ))}
-                </g>
-              </svg>
+                    )}
 
-              {/* Live EmergentBus Signal Log */}
+                    {/* Right Column: MCP & OS Hardware */}
+                    <g transform="translate(654, 30)">
+                      <rect
+                        width="182"
+                        height={Math.max(200, 56 + mcpServers.length * 36)}
+                        rx="14"
+                        fill="rgba(255,255,255,0.74)"
+                        stroke="rgba(15,23,42,0.07)"
+                      />
+                      <text x="16" y="28" fontSize="12" fontWeight="650" fill="#1d1d1f">MCP · macOS OS</text>
+                      {mcpServers.map((s, i) => (
+                        <g key={s.config.id} transform={`translate(12, ${48 + i * 36})`}>
+                          <rect
+                            width="158"
+                            height="28"
+                            rx="8"
+                            fill={s.connected ? 'rgba(52,199,89,0.12)' : 'rgba(15,23,42,0.05)'}
+                          />
+                          <text x="10" y="18" fontSize="10.5" fill={s.connected ? '#1d8338' : '#6e6e73'}>
+                            {s.config.name.slice(0, 18)} ({s.tools.length})
+                          </text>
+                        </g>
+                      ))}
+                    </g>
+                  </svg>
+                );
+              })()}
+
+              {/* Live CapabilityRegistry & EmergentBus Signal Log */}
               <div>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 }}>
                   <span style={{ fontSize: 12, fontWeight: 650, color: 'var(--muted)' }}>
-                    최근 EmergentBus 신호 로그 ({busEvents.length})
+                    CapabilityRegistry ({liveCaps.length}) · 최근 EmergentBus 신호 ({busEvents.length})
                   </span>
                   <button
                     className="pill-btn"
                     style={{ height: 24, fontSize: 11 }}
-                    onClick={() => setBusEvents(getRecentEmergentEvents())}
+                    onClick={() => {
+                      setBusEvents(getRecentEmergentEvents());
+                      setLiveCaps(listLiveCapabilities());
+                    }}
                   >
                     새로고침
                   </button>
                 </div>
+                {liveCaps.length > 0 && (
+                  <div className="chip-row" style={{ marginBottom: 8 }}>
+                    {liveCaps.map((cap) => (
+                      <span key={cap} className="badge accent">
+                        ⚡ {cap}
+                      </span>
+                    ))}
+                  </div>
+                )}
                 <div className="chip-row">
                   {busEvents.length === 0 ? (
                     <span style={{ fontSize: 12, color: 'var(--muted)' }}>
@@ -764,55 +837,99 @@ export const StudioView: React.FC<StudioViewProps> = ({
                 </button>
               </div>
 
-              {mcpServers.map((s) => (
-                <div
-                  key={s.config.id}
-                  style={{
-                    padding: 14,
-                    borderRadius: 14,
-                    background: 'rgba(255, 255, 255, 0.55)',
-                    border: '1px solid rgba(255, 255, 255, 0.9)',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 8,
-                  }}
-                >
-                  <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
-                    <div>
-                      <strong>{s.config.name}</strong>{' '}
-                      <span className={`badge ${s.connected ? 'accent' : ''}`}>
-                        {s.connected ? `연결됨 · 도구 ${s.tools.length}개` : '미연결'}
-                      </span>
-                      <div style={{ fontSize: 11.5, color: 'var(--muted)', marginTop: 3 }}>
-                        <code>{s.config.command} {s.config.args.join(' ')}</code>
+              {mcpServers.map((s) => {
+                const isAlwaysOnBuiltin = s.config.id === 'emergent-local' || s.config.id === 'emergent-macos';
+                const isProtectedPreset = isAlwaysOnBuiltin || s.config.id === 'rea';
+                const isConnecting = connectingMcpId === s.config.id;
+                const isExpanded = Boolean(expandedToolServers[s.config.id]);
+                const visibleTools = isExpanded ? s.tools : s.tools.slice(0, 12);
+                const hiddenToolCount = s.tools.length - visibleTools.length;
+
+                return (
+                  <div
+                    key={s.config.id}
+                    style={{
+                      padding: 14,
+                      borderRadius: 14,
+                      background: 'rgba(255, 255, 255, 0.55)',
+                      border: '1px solid rgba(255, 255, 255, 0.9)',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 8,
+                    }}
+                  >
+                    <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+                      <div>
+                        <strong>{s.config.name}</strong>{' '}
+                        <span className={`badge ${s.connected ? 'accent' : ''}`}>
+                          {isConnecting
+                            ? '연결 중…'
+                            : s.connected
+                              ? `연결됨 · 도구 ${s.tools.length}개`
+                              : '미연결'}
+                        </span>
+                        <div style={{ fontSize: 11.5, color: 'var(--muted)', marginTop: 3 }}>
+                          <code>{s.config.command} {s.config.args.join(' ')}</code>
+                        </div>
                       </div>
+                      {!isAlwaysOnBuiltin && (
+                        <div style={{ display: 'flex', gap: 6 }}>
+                          <button
+                            className="pill-btn"
+                            disabled={isConnecting}
+                            onClick={() => handleConnectMcp(s.config.id)}
+                          >
+                            {isConnecting ? '연결 중…' : s.connected ? '재연결' : '연결'}
+                          </button>
+                          {!isProtectedPreset && (
+                            <button
+                              className="pill-btn danger"
+                              disabled={isConnecting}
+                              onClick={async () => setMcpServers(await window.emergent.mcp.removeServer(s.config.id))}
+                            >
+                              삭제
+                            </button>
+                          )}
+                        </div>
+                      )}
                     </div>
-                    {s.config.id !== 'emergent-local' && (
-                      <div style={{ display: 'flex', gap: 6 }}>
-                        <button className="pill-btn" onClick={() => handleConnectMcp(s.config.id)}>
-                          {s.connected ? '재연결' : '연결'}
-                        </button>
-                        <button
-                          className="pill-btn danger"
-                          onClick={async () => setMcpServers(await window.emergent.mcp.removeServer(s.config.id))}
-                        >
-                          삭제
-                        </button>
+                    {s.error && <div style={{ color: '#be123c', fontSize: 12 }}>{s.error}</div>}
+                    {s.tools.length > 0 && (
+                      <div className="chip-row">
+                        {visibleTools.map((t) => (
+                          <span key={t.name} className="badge" title={t.description}>
+                            {t.name}
+                          </span>
+                        ))}
+                        {hiddenToolCount > 0 && (
+                          <button
+                            type="button"
+                            className="pill-btn"
+                            style={{ padding: '2px 8px', fontSize: 11 }}
+                            onClick={() =>
+                              setExpandedToolServers((prev) => ({ ...prev, [s.config.id]: true }))
+                            }
+                          >
+                            +{hiddenToolCount}개 더 보기
+                          </button>
+                        )}
+                        {isExpanded && s.tools.length > 12 && (
+                          <button
+                            type="button"
+                            className="pill-btn"
+                            style={{ padding: '2px 8px', fontSize: 11 }}
+                            onClick={() =>
+                              setExpandedToolServers((prev) => ({ ...prev, [s.config.id]: false }))
+                            }
+                          >
+                            접기
+                          </button>
+                        )}
                       </div>
                     )}
                   </div>
-                  {s.error && <div style={{ color: '#be123c', fontSize: 12 }}>{s.error}</div>}
-                  {s.tools.length > 0 && (
-                    <div className="chip-row">
-                      {s.tools.map((t) => (
-                        <span key={t.name} className="badge" title={t.description}>
-                          {t.name}
-                        </span>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              ))}
+                );
+              })}
 
               {mcpTestOutput && (
                 <pre

@@ -27,6 +27,7 @@ const built = await esbuild.build({
     path.resolve('electron/store.ts'),
     path.resolve('electron/mcp-host.ts'),
     path.resolve('electron/web-agent.ts'),
+    path.resolve('electron/observer.ts'),
   ],
   bundle: true,
   platform: 'node',
@@ -42,6 +43,7 @@ const llm = require(path.join(tmpHome, 'compiled/llm.js'));
 const store = require(path.join(tmpHome, 'compiled/store.js'));
 const mcp = require(path.join(tmpHome, 'compiled/mcp-host.js'));
 const webAgent = require(path.join(tmpHome, 'compiled/web-agent.js'));
+const observer = require(path.join(tmpHome, 'compiled/observer.js'));
 
 function renderGene(bundleCode) {
   const mod = { exports: {} };
@@ -394,6 +396,42 @@ store.saveLLMConfig({ provider: 'demo', model: 'built-in-demo' });
 const rb = store.rollbackToSnapshot();
 assert.equal(rb.ok, true);
 console.log('✓ 9-12. Missing-key guard, Upgrade Conflict Guard, Update Watcher & Git Time Machine rollback verified');
+
+// 13. Hardened Verification: Smoke Verifier, Sensitive Domain Guard, Behavioral Observer, Strict Permissions
+const noDefault = await store.compileGeneSource('export const x = 42;', 'no-default');
+assert.ok(noDefault.error && /default React component/i.test(noDefault.error), 'Smoke verifier must reject non-component Genes');
+
+const badRuntime = await store.compileGeneSource('const boom = (() => { throw new Error("top-level crash"); })(); export default function G(){ return boom; }', 'bad-runtime');
+assert.ok(badRuntime.error && badRuntime.error.includes('top-level crash'), 'Smoke verifier must catch top-level runtime throws');
+
+assert.equal(webAgent.isSensitiveDomain('https://accounts.google.com/signin'), true);
+assert.equal(webAgent.isSensitiveDomain('https://kbstar.com/banking'), true);
+assert.equal(webAgent.isSensitiveDomain('https://react.dev/learn'), false);
+assert.ok(
+  webAgent.maskSensitiveText('token Bearer abcdefghijklmnopqrstuv12345').includes('[REDACTED_SECRET]'),
+  'Must mask sensitive tokens in extracted page text'
+);
+
+const obsSuggestions = observer.computeProactiveSuggestions({
+  tabs: [
+    { id: '1', url: 'https://github.com/a', title: 'Heavy Repo', loading: false, canGoBack: false, canGoForward: false, memoryMB: 420 },
+    { id: '2', url: 'https://github.com/b', title: 'Repo B', loading: false, canGoBack: false, canGoForward: false, memoryMB: 60 },
+    { id: '3', url: 'https://github.com/c', title: 'Repo C', loading: false, canGoBack: false, canGoForward: false, memoryMB: 55 },
+  ],
+  activeTabId: '1',
+  genes: [],
+  history: [{ url: 'https://news.ycombinator.com/', title: 'HN', visitedAt: Date.now(), visitCount: 7 }],
+  dismissedIds: [],
+});
+assert.ok(obsSuggestions.some((s) => s.reason === 'high-memory'), 'Observer must detect high-RAM tab');
+assert.ok(obsSuggestions.some((s) => s.reason === 'domain-cluster'), 'Observer must detect same-domain tab cluster');
+assert.ok(obsSuggestions.some((s) => s.reason === 'frequent-domain'), 'Observer must detect frequent local history domain');
+
+const studioSrc = fs.readFileSync(path.resolve('src/StudioView.tsx'), 'utf8');
+assert.ok(studioSrc.includes("s.config.id === 'emergent-macos'"), 'StudioView must recognize emergent-macos builtin ID');
+assert.ok(geneHostSrc.includes("if (method === 'web.runAgent') {\n    return perms.has('agent:run');"), 'web.runAgent must strictly require agent:run');
+assert.ok(geneHostSrc.includes("if (method === 'mcp.callTool') {\n    return perms.has('mcp:call');"), 'mcp.callTool must strictly require mcp:call');
+console.log('✓ 13. Smoke verifier, sensitive domain guard, behavioral observer & strict permission gates verified');
 
 fs.rmSync(tmpHome, { recursive: true, force: true });
 console.log('ALL EMERGENT v0.3.0 LAUNCH CHECKS PASSED!');

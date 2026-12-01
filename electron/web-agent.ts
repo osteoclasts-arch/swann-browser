@@ -12,6 +12,32 @@ import type {
   WebAgentStep,
 } from '../shared/types';
 
+// Default sensitive/auth/banking domain guard (PRD 8.3 privacy protection)
+const DEFAULT_SENSITIVE_DOMAIN_RE =
+  /(^|\.)(accounts\.google\.com|login\.microsoftonline\.com|appleid\.apple\.com|id\.apple\.com|auth0\.com|okta\.com|paypal\.com|stripe\.com|chase\.com|bankofamerica\.com|wellsfargo\.com|kbstar\.com|shinhan\.com|wooribank\.com|hanabank\.com|nhbank\.com|kakaobank\.com|tossbank\.com|ibk\.co\.kr|banking\.)/i;
+
+export function isSensitiveDomain(url: string, extraBlocked: string[] = []): boolean {
+  if (!url || url.startsWith('emergent://')) return false;
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    if (DEFAULT_SENSITIVE_DOMAIN_RE.test(host)) return true;
+    for (const pattern of extraBlocked) {
+      const p = pattern.trim().toLowerCase();
+      if (!p) continue;
+      if (host === p || host.endsWith(`.${p}`)) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+export function maskSensitiveText(text: string): string {
+  return (text || '')
+    .replace(/\b(?:sk-[a-zA-Z0-9_-]{16,}|AIza[0-9A-Za-z_-]{25,}|ghp_[0-9A-Za-z]{20,}|Bearer\s+[A-Za-z0-9._-]{16,})\b/g, '[REDACTED_SECRET]')
+    .replace(/\b(?:\d[ -]*?){13,16}\b/g, '[REDACTED_NUMBER]');
+}
+
 // Wildcard URL matcher for Web Genes (e.g. "*://*.youtube.com/*", "*://github.com/*", "*")
 export function urlMatchesPatterns(url: string, patterns?: string[]): boolean {
   if (!patterns || patterns.length === 0) return false;
@@ -213,11 +239,19 @@ export async function inspectWebContents(
   wc: WebContents
 ): Promise<PageSnapshot | null> {
   try {
+    const currentUrl = wc.getURL();
+    if (isSensitiveDomain(currentUrl)) {
+      return null;
+    }
     const raw = (await wc.executeJavaScript(PAGE_INSPECTOR_JS, true)) as Omit<
       PageSnapshot,
       'tabId'
     >;
-    return { tabId, ...raw };
+    return {
+      tabId,
+      ...raw,
+      textExcerpt: maskSensitiveText(raw.textExcerpt),
+    };
   } catch {
     return null;
   }
@@ -339,7 +373,20 @@ export async function runWebAgentLoop(
         ? `현재 활성 페이지:\nURL: ${snapshot.url}\nTitle: ${snapshot.title}\n본문 발췌:\n${snapshot.textExcerpt}\n상호작용 요소:\n${JSON.stringify(snapshot.elements)}`
         : '현재 활성 페이지가 내부 페이지(emergent://)입니다. 필요시 navigate 또는 switchTab을 사용하세요.',
       mcpTools.length > 0
-        ? `사용 가능한 MCP 도구: ${JSON.stringify(mcpTools.map((t) => ({ serverId: t.serverId, name: t.name, description: t.description, inputSchema: t.inputSchema })))}`
+        ? `사용 가능한 MCP 도구: ${JSON.stringify(
+            mcpTools.length > 25
+              ? mcpTools.map((t) => ({
+                  serverId: t.serverId,
+                  name: t.name,
+                  description: t.description?.slice(0, 120),
+                }))
+              : mcpTools.map((t) => ({
+                  serverId: t.serverId,
+                  name: t.name,
+                  description: t.description,
+                  inputSchema: t.inputSchema,
+                }))
+          )}`
         : '',
       historyLog.length > 0 ? `이전 실행 기록:\n${historyLog.join('\n')}` : '',
     ]
@@ -450,17 +497,21 @@ export async function runWebAgentLoop(
           : `MCP 오류: ${res.error}`;
       } else if (active?.wc) {
         if (plan.action === 'click' && plan.ref) {
+          if (!/^e\d+$/.test(plan.ref)) throw new Error(`유효하지 않은 요소 참조: ${plan.ref}`);
+          const refJson = JSON.stringify(plan.ref);
           await active.wc.executeJavaScript(
-            `(() => { const el = document.querySelector('[data-emergent-ref="${plan.ref}"]'); if (!el) throw new Error('요소를 찾지 못했습니다.'); el.scrollIntoView({ block: 'center' }); el.click(); })()`,
+            `(() => { const el = document.querySelector('[data-emergent-ref=' + ${refJson} + ']'); if (!el) throw new Error('요소를 찾지 못했습니다.'); el.scrollIntoView({ block: 'center' }); el.click(); })()`,
             true
           );
           detail = `클릭: [${plan.ref}] ${targetEl?.text || ''}`;
         } else if (plan.action === 'type' && plan.ref) {
+          if (!/^e\d+$/.test(plan.ref)) throw new Error(`유효하지 않은 요소 참조: ${plan.ref}`);
+          const refJson = JSON.stringify(plan.ref);
           const textJson = JSON.stringify(plan.text || '');
           const shouldSubmit = Boolean(plan.submit);
           await active.wc.executeJavaScript(
             `(() => {
-              const el = document.querySelector('[data-emergent-ref="${plan.ref}"]');
+              const el = document.querySelector('[data-emergent-ref=' + ${refJson} + ']');
               if (!el) throw new Error('입력 요소를 찾지 못했습니다.');
               el.focus();
               el.value = ${textJson};

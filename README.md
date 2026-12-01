@@ -67,7 +67,7 @@ flowchart TB
 
     subgraph MCP["Built-in MCP Host"]
         direction LR
-        MAC["macos-control<br/>Bluetooth (blueutil / IOBluetooth JXA)<br/>& CoreAudio Volume/Mute"]
+        MAC["emergent-macos<br/>Bluetooth (blueutil / IOBluetooth JXA)<br/>& CoreAudio Volume/Mute"]
         NOTES["emergent-local<br/>Local Markdown Notes"]
         EXT["External stdio MCP Servers<br/>(Filesystem, GitHub, Slack, etc.)"]
     end

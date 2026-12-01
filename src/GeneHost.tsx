@@ -47,11 +47,17 @@ export function isMethodAllowedForGene(manifest: GeneManifest, method: string): 
   if (method === 'ai.classify' || method === 'ai.complete') {
     return perms.has('ai:classify') || perms.has('ai:complete');
   }
-  if (method === 'mcp.listTools' || method === 'mcp.callTool') {
+  if (method === 'mcp.listTools') {
     return perms.has('mcp:call') || perms.has('mcp:read');
   }
-  if (method === 'web.inspectActive' || method === 'web.runAgent') {
+  if (method === 'mcp.callTool') {
+    return perms.has('mcp:call');
+  }
+  if (method === 'web.inspectActive') {
     return perms.has('web:read') || perms.has('web:modify') || perms.has('agent:run');
+  }
+  if (method === 'web.runAgent') {
+    return perms.has('agent:run');
   }
   return false;
 }

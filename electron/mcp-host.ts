@@ -41,8 +41,17 @@ class StdioMcpClient {
     this.lastError = undefined;
 
     try {
+      const basePath = process.env.PATH || '';
+      const extraPaths =
+        process.platform === 'darwin'
+          ? ['/opt/homebrew/bin', '/usr/local/bin']
+          : [];
+      const mergedPath = [...new Set([...extraPaths, ...basePath.split(path.delimiter).filter(Boolean)])].join(
+        path.delimiter
+      );
+
       const proc = spawn(this.config.command, this.config.args || [], {
-        env: { ...process.env, ...(this.config.env || {}) },
+        env: { ...process.env, PATH: mergedPath, ...(this.config.env || {}) },
         stdio: ['pipe', 'pipe', 'pipe'],
       });
       this.proc = proc;
@@ -66,14 +75,18 @@ class StdioMcpClient {
         this.rejectAll(err);
       });
 
-      await this.request('initialize', {
-        protocolVersion: '2024-11-05',
-        capabilities: {},
-        clientInfo: { name: 'emergent-browser', version: '0.2.0' },
-      });
+      await this.request(
+        'initialize',
+        {
+          protocolVersion: '2024-11-05',
+          capabilities: {},
+          clientInfo: { name: 'emergent-browser', version: '0.2.0' },
+        },
+        60_000
+      );
 
       this.notify('notifications/initialized', {});
-      const listRes = (await this.request('tools/list', {})) as {
+      const listRes = (await this.request('tools/list', {}, 60_000)) as {
         tools?: Array<{ name: string; description?: string; inputSchema?: Record<string, unknown> }>;
       };
 
@@ -95,7 +108,7 @@ class StdioMcpClient {
 
   async callTool(name: string, args: Record<string, unknown>): Promise<unknown> {
     if (!this.connected) await this.connect();
-    return this.request('tools/call', { name, arguments: args });
+    return this.request('tools/call', { name, arguments: args }, 60_000);
   }
 
   disconnect(): void {
@@ -239,8 +252,19 @@ const MACOS_SERVER_CONFIG: McpServerConfig = {
   enabled: true,
 };
 
+export const REA_MCP_SERVER_ID = 'rea';
+
+const REA_SERVER_CONFIG: McpServerConfig = {
+  id: REA_MCP_SERVER_ID,
+  name: 'REA (Reverse Engineer Anything)',
+  command: 'npx',
+  args: ['-y', 'rea-agents@6.4.0', 'mcp'],
+  enabled: true,
+};
+
 export function listMcpServers(): McpServerStatus[] {
   const external = readExternalServerConfigs();
+  const reaClient = clients.get(REA_MCP_SERVER_ID);
   const statuses: McpServerStatus[] = [
     {
       config: BUILTIN_SERVER_CONFIG,
@@ -256,6 +280,16 @@ export function listMcpServers(): McpServerStatus[] {
           },
         ]
       : []),
+    ...(external.some((c) => c.id === REA_MCP_SERVER_ID)
+      ? []
+      : [
+          {
+            config: REA_SERVER_CONFIG,
+            connected: Boolean(reaClient?.connected),
+            tools: reaClient?.tools || [],
+            error: reaClient?.lastError,
+          },
+        ]),
   ];
 
   for (const cfg of external) {
@@ -279,7 +313,9 @@ export function addMcpServer(input: Omit<McpServerConfig, 'id'>): McpServerStatu
 }
 
 export function removeMcpServer(id: string): McpServerStatus[] {
-  if (id === 'emergent-local' || id === MACOS_MCP_SERVER_ID) return listMcpServers();
+  if (id === 'emergent-local' || id === MACOS_MCP_SERVER_ID || id === REA_MCP_SERVER_ID) {
+    return listMcpServers();
+  }
   clients.get(id)?.disconnect();
   clients.delete(id);
   const next = readExternalServerConfigs().filter((c) => c.id !== id);
@@ -294,7 +330,9 @@ export async function connectMcpServer(id: string): Promise<McpServerStatus> {
   if (id === MACOS_MCP_SERVER_ID) {
     return { config: MACOS_SERVER_CONFIG, connected: true, tools: MACOS_MCP_TOOLS };
   }
-  const cfg = readExternalServerConfigs().find((c) => c.id === id);
+  const cfg =
+    readExternalServerConfigs().find((c) => c.id === id) ||
+    (id === REA_MCP_SERVER_ID ? REA_SERVER_CONFIG : undefined);
   if (!cfg) throw new Error(`MCP 서버를 찾을 수 없습니다: ${id}`);
 
   let client = clients.get(id);

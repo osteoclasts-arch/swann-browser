@@ -137,6 +137,16 @@ export interface DownloadNotice {
   savePath?: string;
 }
 
+export interface ProactiveSuggestion {
+  id: string;
+  badge: string;
+  title: string;
+  description: string;
+  prompt: string;
+  targetSlot?: SlotName;
+  reason?: string;
+}
+
 export interface UpgradeReport {
   previousVersion: string;
   currentVersion: string;
@@ -168,6 +178,27 @@ export interface PickedDomElement {
   hostname: string;
 }
 
+export interface SiteReaBlueprint {
+  url: string;
+  title: string;
+  metaDescription?: string;
+  frameworks: string[];
+  uiFeatures: string[];
+  apiEndpoints: string[];
+  storageKeys: string[];
+  designTokens: {
+    background: string;
+    color: string;
+    fontFamily: string;
+    cssVars: Record<string, string>;
+  };
+  scriptCount: number;
+  captureDir?: string;
+  reaUsed: boolean;
+  reaSummary?: string;
+  reaNote?: string;
+}
+
 export interface EvolutionPlan {
   title: string;
   summary: string;
@@ -175,6 +206,7 @@ export interface EvolutionPlan {
   behaviorSteps: string[];
   permissions: string[];
   mockupHtml: string;
+  reaBlueprint?: SiteReaBlueprint;
 }
 
 export interface EvolutionRequest {
@@ -185,6 +217,8 @@ export interface EvolutionRequest {
   pickedElement?: PickedDomElement;
   approvedPlan?: EvolutionPlan;
   contextTabs?: Array<{ id: string; title: string; url: string }>;
+  useRea?: boolean;
+  reaBlueprint?: SiteReaBlueprint;
 }
 
 export interface EvolutionPlanResult {
@@ -319,6 +353,9 @@ export interface EmergentBridge {
   };
   history: {
     search: (query: string) => Promise<HistoryEntry[]>;
+  };
+  observer: {
+    getSuggestions: (dismissedIds?: string[]) => Promise<ProactiveSuggestion[]>;
   };
   bookmarks: {
     list: () => Promise<BookmarkEntry[]>;

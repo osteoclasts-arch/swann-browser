@@ -44,6 +44,8 @@ import {
   removeMcpServer,
   shutdownMcpHost,
 } from './mcp-host';
+import { deconstructSiteWithRea, shouldAutoUseRea } from './rea-deconstruct';
+import { computeProactiveSuggestions } from './observer';
 import {
   cancelDomPickerOnWebContents,
   describeElementAtPoint,
@@ -57,6 +59,7 @@ import type {
   BookmarkEntry,
   CompiledGene,
   DownloadNotice,
+  EvolutionProgress,
   EvolutionRequest,
   GeneExportBundle,
   GeneManifest,
@@ -90,13 +93,55 @@ interface ManagedTab {
   injectedJsVersions: Map<string, string>;
 }
 
-const isSafeMode = process.argv.includes('--safe-mode');
+let isSafeMode = process.argv.includes('--safe-mode');
 const VIEW_BORDER_RADIUS = 18;
 const MAX_LIVE_BACKGROUND_VIEWS = 5;
 const PERMISSIONS_PATH = path.join(EMERGENT_HOME, 'permissions.json');
 const SESSION_PATH = path.join(EMERGENT_HOME, 'session.json');
 const HISTORY_PATH = path.join(EMERGENT_HOME, 'history.json');
 const BOOKMARKS_PATH = path.join(EMERGENT_HOME, 'bookmarks.json');
+const WATCHDOG_PATH = path.join(EMERGENT_HOME, 'watchdog.json');
+
+interface WatchdogState {
+  crashTimestamps: number[];
+}
+
+function readWatchdogState(): WatchdogState {
+  try {
+    if (fs.existsSync(WATCHDOG_PATH)) {
+      const parsed = JSON.parse(fs.readFileSync(WATCHDOG_PATH, 'utf8')) as WatchdogState;
+      if (Array.isArray(parsed.crashTimestamps)) return parsed;
+    }
+  } catch {
+    // ignore
+  }
+  return { crashTimestamps: [] };
+}
+
+function recordCrashAndDecideRecovery(): { shouldRollback: boolean; enterSafeMode: boolean } {
+  ensureStorageInitialized();
+  const now = Date.now();
+  const prev = readWatchdogState();
+  const recent = prev.crashTimestamps.filter((ts) => now - ts < 60_000);
+  recent.push(now);
+  try {
+    fs.writeFileSync(WATCHDOG_PATH, JSON.stringify({ crashTimestamps: recent }, null, 2), 'utf8');
+  } catch {
+    // ignore
+  }
+  const recentlyMutated = now - lastGeneMutationAt < 15_000;
+  const enterSafeMode = recent.length >= 3;
+  const shouldRollback = recentlyMutated || recent.length >= 2;
+  return { shouldRollback, enterSafeMode };
+}
+
+function clearWatchdogCrashes(): void {
+  try {
+    if (fs.existsSync(WATCHDOG_PATH)) fs.rmSync(WATCHDOG_PATH, { force: true });
+  } catch {
+    // ignore
+  }
+}
 
 let mainWindow: BrowserWindow | null = null;
 const tabs = new Map<string, ManagedTab>();
@@ -275,11 +320,29 @@ async function syncWebGenesForTab(tab: ManagedTab, allGenes?: CompiledGene[]) {
   );
   const matchingIds = new Set(matching.map((g) => g.manifest.id));
 
-  // Remove stale CSS from disabled/deleted/non-matching Web Genes live
-  for (const [geneId, cssKey] of Array.from(tab.injectedCssKeys.entries())) {
+  // Remove stale CSS and run JS cleanup functions from disabled/deleted/non-matching Web Genes live
+  const staleIds = new Set<string>([
+    ...Array.from(tab.injectedCssKeys.keys()),
+    ...Array.from(tab.injectedJsVersions.keys()),
+  ]);
+  for (const geneId of staleIds) {
     if (!matchingIds.has(geneId)) {
-      await wc.removeInsertedCSS(cssKey).catch(() => {});
-      tab.injectedCssKeys.delete(geneId);
+      const cssKey = tab.injectedCssKeys.get(geneId);
+      if (cssKey) {
+        await wc.removeInsertedCSS(cssKey).catch(() => {});
+        tab.injectedCssKeys.delete(geneId);
+      }
+      await wc
+        .executeJavaScript(
+          `try {
+            if (window.__emergentWebGenes && typeof window.__emergentWebGenes[${JSON.stringify(geneId)}] === 'function') {
+              window.__emergentWebGenes[${JSON.stringify(geneId)}]();
+              delete window.__emergentWebGenes[${JSON.stringify(geneId)}];
+            }
+          } catch {}`,
+          true
+        )
+        .catch(() => {});
       tab.injectedJsVersions.delete(geneId);
     }
   }
@@ -850,24 +913,57 @@ function createWindow() {
     },
   });
 
-  // Tier 0 Crash Watchdog
-  mainWindow.webContents.on('render-process-gone', async (_event, details) => {
-    console.error('[Tier 0 Watchdog] Renderer crashed:', details.reason);
-    const recentlyMutated = Date.now() - lastGeneMutationAt < 15_000;
-    if (recentlyMutated) {
+  // Tier 0 Crash & Hang Watchdog (auto-rollback on mutation crash or 2x crash loop; Safe Mode on 3x)
+  let stabilityTimer: NodeJS.Timeout | null = null;
+  let unresponsiveTimer: NodeJS.Timeout | null = null;
+
+  mainWindow.webContents.on('did-finish-load', () => {
+    if (stabilityTimer) clearTimeout(stabilityTimer);
+    stabilityTimer = setTimeout(() => {
+      clearWatchdogCrashes();
+    }, 20_000);
+  });
+
+  const recoverFromRendererFailure = async (reason: string) => {
+    console.error('[Tier 0 Watchdog] Renderer failure:', reason);
+    const { shouldRollback, enterSafeMode } = recordCrashAndDecideRecovery();
+    let notice = '';
+    if (enterSafeMode) {
+      isSafeMode = true;
       rollbackToSnapshot();
       lastGeneMutationAt = 0;
+      notice = 'Tier 0 워치독이 연속 크래시를 감지해 직전 스냅샷 복구 후 Safe Mode로 전환했습니다.';
+    } else if (shouldRollback) {
+      rollbackToSnapshot();
+      lastGeneMutationAt = 0;
+      notice = 'Tier 0 워치독이 렌더러 이상을 감지해 직전 안정 스냅샷으로 자동 복구했습니다.';
     }
     if (mainWindow && !mainWindow.isDestroyed()) {
       await loadShellUrl(mainWindow);
-      if (recentlyMutated) {
+      if (notice) {
         mainWindow.webContents.once('did-finish-load', () => {
-          mainWindow?.webContents.send(
-            'system:rollbackNotice',
-            'Tier 0 워치독이 렌더러 크래시를 감지해 직전 안정 스냅샷으로 자동 복구했습니다.'
-          );
+          mainWindow?.webContents.send('system:rollbackNotice', notice);
         });
       }
+    }
+  };
+
+  mainWindow.webContents.on('render-process-gone', async (_event, details) => {
+    if (details.reason === 'clean-exit') return;
+    await recoverFromRendererFailure(details.reason);
+  });
+
+  mainWindow.on('unresponsive', () => {
+    if (unresponsiveTimer) clearTimeout(unresponsiveTimer);
+    unresponsiveTimer = setTimeout(() => {
+      void recoverFromRendererFailure('renderer-unresponsive-12s');
+    }, 12_000);
+  });
+
+  mainWindow.on('responsive', () => {
+    if (unresponsiveTimer) {
+      clearTimeout(unresponsiveTimer);
+      unresponsiveTimer = null;
     }
   });
 
@@ -939,6 +1035,16 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle('history:search', (_e, query: string) => searchHistory(query));
+  ipcMain.handle('observer:getSuggestions', async (_e, dismissedIds: string[] = []) => {
+    const allGenes = isSafeMode ? [] : await loadAllGenes();
+    return computeProactiveSuggestions({
+      tabs: tabOrder.map((id) => tabs.get(id)!.info),
+      activeTabId,
+      genes: allGenes,
+      history: loadHistory(),
+      dismissedIds,
+    });
+  });
   ipcMain.handle('bookmarks:list', () => loadBookmarks());
   ipcMain.handle('bookmarks:toggle', (_e, url: string, title: string) => toggleBookmark(url, title));
 
@@ -956,22 +1062,54 @@ function registerIpcHandlers() {
 
   ipcMain.handle('genes:plan', async (_e, req: EvolutionRequest) => {
     const active = tabs.get(activeTabId);
-    return planEvolution(
-      { ...req, activeTabUrl: req.activeTabUrl || active?.info.url },
-      (progress) => {
-        mainWindow?.webContents.send('genes:progress', progress);
+    const activeUrl = req.activeTabUrl || active?.info.url;
+    const sendProgress = (progress: EvolutionProgress) => {
+      mainWindow?.webContents.send('genes:progress', progress);
+    };
+
+    let reaBlueprint = req.reaBlueprint || req.approvedPlan?.reaBlueprint;
+    const activeWc = active?.view?.webContents;
+    if (!reaBlueprint && activeWc && !activeWc.isDestroyed() && (req.useRea || shouldAutoUseRea(req.prompt, activeUrl))) {
+      try {
+        reaBlueprint = await deconstructSiteWithRea(activeWc, activeUrl || '', sendProgress);
+      } catch (err) {
+        sendProgress({
+          stage: 'planning',
+          message: `REA 사이트 분해 건너뜀: ${err instanceof Error ? err.message : String(err)}`,
+        });
       }
+    }
+
+    return planEvolution(
+      { ...req, activeTabUrl: activeUrl, reaBlueprint },
+      sendProgress
     );
   });
 
   ipcMain.handle('genes:evolve', async (_e, req: EvolutionRequest) => {
     lastGeneMutationAt = Date.now();
     const active = tabs.get(activeTabId);
-    const res = await evolveGene(
-      { ...req, activeTabUrl: req.activeTabUrl || active?.info.url },
-      (progress) => {
-        mainWindow?.webContents.send('genes:progress', progress);
+    const activeUrl = req.activeTabUrl || active?.info.url;
+    const sendProgress = (progress: EvolutionProgress) => {
+      mainWindow?.webContents.send('genes:progress', progress);
+    };
+
+    let reaBlueprint = req.reaBlueprint || req.approvedPlan?.reaBlueprint;
+    const activeWc = active?.view?.webContents;
+    if (!reaBlueprint && activeWc && !activeWc.isDestroyed() && (req.useRea || shouldAutoUseRea(req.prompt, activeUrl))) {
+      try {
+        reaBlueprint = await deconstructSiteWithRea(activeWc, activeUrl || '', sendProgress);
+      } catch (err) {
+        sendProgress({
+          stage: 'planning',
+          message: `REA 사이트 분해 건너뜀: ${err instanceof Error ? err.message : String(err)}`,
+        });
       }
+    }
+
+    const res = await evolveGene(
+      { ...req, activeTabUrl: activeUrl, reaBlueprint },
+      sendProgress
     );
     if (res.ok) {
       if (res.action === 'shell') {

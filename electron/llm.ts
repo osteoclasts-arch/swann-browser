@@ -14,6 +14,7 @@ import {
   matchBuiltInShellOverride,
   type GeneratedGenePayload,
 } from './demo-genes';
+import { listAllMcpTools } from './mcp-host';
 import type {
   CompiledGene,
   EvolutionPlan,
@@ -24,8 +25,29 @@ import type {
   GeneManifest,
   LLMProvider,
   ShellOverrideConfig,
+  SiteReaBlueprint,
   SlotName,
 } from '../shared/types';
+
+function formatReaBlueprintPrompt(bp?: SiteReaBlueprint): string {
+  if (!bp) return '';
+  return [
+    'SITE FEATURE DECONSTRUCTION BLUEPRINT (captured from the currently open website via REA + live DOM/resource inspection):',
+    `- URL: ${bp.url}`,
+    `- Title: ${bp.title}${bp.metaDescription ? ` — ${bp.metaDescription}` : ''}`,
+    bp.frameworks.length > 0 ? `- Detected Frameworks: ${bp.frameworks.join(', ')}` : '',
+    bp.uiFeatures.length > 0 ? `- Observed Interactive UI Features & Controls:\n  * ${bp.uiFeatures.slice(0, 35).join('\n  * ')}` : '',
+    bp.apiEndpoints.length > 0 ? `- Observed API / Network Endpoints:\n  * ${bp.apiEndpoints.slice(0, 20).join('\n  * ')}` : '',
+    bp.storageKeys.length > 0 ? `- Client Storage Keys: ${bp.storageKeys.slice(0, 20).join(', ')}` : '',
+    `- Design Tokens: bg=${bp.designTokens.background}, color=${bp.designTokens.color}, font=${bp.designTokens.fontFamily}`,
+    bp.reaUsed && bp.reaSummary
+      ? `- REA Static JS Analysis Evidence (analyze_javascript_application on ${bp.scriptCount} captured scripts):\n${bp.reaSummary}`
+      : `- Static Analysis Note: ${bp.reaNote || 'DOM/resource structural deconstruction used.'}`,
+    'GOAL: Reconstruct the core functional experience and workflow of this website natively inside Immanuel Browser as a clean, self-contained Tier 1 UI Gene (or UI+Web Gene) using ONLY the strict sdk contract and Apple Liquid Glass styling, persisting state with sdk.storage and interacting with tabs/active page where useful.',
+  ]
+    .filter(Boolean)
+    .join('\n');
+}
 
 export { createScheduledAgentGene };
 
@@ -74,6 +96,7 @@ STRICT SDK CONTRACT (ONLY these exact members exist on props.sdk; invalid member
 - sdk.mcp: listTools(), callTool(serverId, toolName, args)
   * Built-in serverId="emergent-macos": bt_list_devices, bt_disconnect, bt_connect, bt_power, audio_get, audio_set, run_shortcut
   * Built-in serverId="emergent-local": save_note, list_notes, read_note
+  * Built-in serverId="rea": Reverse Engineer Anything MCP (analyze_javascript_application, inspect_analysis_view, trace_application_feature, list_browser_targets, etc.)
 - sdk.system: getMetrics()
 - sdk.ai: classify(items, instruction?), complete(prompt)
 - sdk.storage: get(key), set(key, value)
@@ -534,6 +557,7 @@ export async function planEvolution(
         <div><strong style="font-size:13px;">✦ ${req.prompt.replace(/[<>&]/g, '').slice(0, 42)}</strong><div style="font-size:11.5px;color:#4b5874;margin-top:3px;">대상 슬롯: ${slot} (AI 키 연결 시 맞춤형 시안 생성)</div></div>
         <span style="padding:5px 12px;border-radius:999px;background:#6366f1;color:#fff;font-size:11.5px;font-weight:600;">실행 버튼</span>
       </div>`,
+      reaBlueprint: req.reaBlueprint,
     };
     return { ok: true, plan };
   }
@@ -544,6 +568,7 @@ export async function planEvolution(
     `User Request: ${req.prompt}`,
     req.targetSlot ? `Preferred Slot: ${req.targetSlot}` : '',
     req.activeTabUrl ? `Active Website URL: ${req.activeTabUrl}` : '',
+    formatReaBlueprintPrompt(req.reaBlueprint),
     req.pickedElement ? `Picked DOM Element: ${JSON.stringify(req.pickedElement)}` : '',
     existing
       ? `Editing Existing Gene: ${existing.manifest.name} (id=${existing.manifest.id}, slot=${existing.manifest.slots.mount}, description=${existing.manifest.description}). Preserve its existing functionality and slot unless user asked to change them.`
@@ -578,6 +603,7 @@ export async function planEvolution(
       behaviorSteps: Array.isArray(meta.behaviorSteps) ? meta.behaviorSteps : [],
       permissions: Array.isArray(meta.permissions) ? meta.permissions : ['tabs:read'],
       mockupHtml: (htmlMatch?.[1] || '').replace(/<script[\s\S]*?<\/script>/gi, '').trim(),
+      reaBlueprint: req.reaBlueprint,
     };
     onProgress?.({ stage: 'done', message: '시안 및 미니 PRD 생성 완료!' });
     return { ok: true, plan };
@@ -701,13 +727,20 @@ export async function evolveGene(
         : '',
       req.targetSlot ? `Selected UI Slot: ${req.targetSlot}` : '',
       req.activeTabUrl ? `Active Website URL: ${req.activeTabUrl}` : '',
+      formatReaBlueprintPrompt(req.reaBlueprint || req.approvedPlan?.reaBlueprint),
       req.pickedElement
         ? `Picked DOM Element:\n${JSON.stringify(req.pickedElement, null, 2)}`
         : '',
       req.contextTabs?.length ? `Open Tabs: ${JSON.stringify(req.contextTabs.slice(0, 15))}` : '',
       existing
         ? `Modify existing Gene:\nManifest: ${JSON.stringify(existing.manifest)}\nCode:\n${existing.code}`
-        : `Installed Genes & Capabilities: ${JSON.stringify(existingGenes.map((g) => ({ id: g.manifest.id, name: g.manifest.name, slot: g.manifest.slots.mount, provides: g.manifest.provides, subscribes: g.manifest.subscribes })))}`,
+        : `Installed Genes & Emergent Capabilities: ${JSON.stringify(existingGenes.map((g) => ({ id: g.manifest.id, name: g.manifest.name, slot: g.manifest.slots.mount, provides: g.manifest.provides, subscribes: g.manifest.subscribes, emits: g.manifest.emits })))}`,
+      (() => {
+        const tools = listAllMcpTools();
+        return tools.length > 0
+          ? `Connected Live MCP Tools: ${JSON.stringify(tools.slice(0, 35).map((t) => ({ serverId: t.serverId, name: t.name, description: t.description?.slice(0, 90) })))}`
+          : '';
+      })(),
       lastError ? `Previous attempt FAILED validation. Fix this exact error:\n${lastError}\nPrevious code:\n${lastBadCode}` : '',
     ]
       .filter(Boolean)
