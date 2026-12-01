@@ -373,12 +373,22 @@ assert.equal(
   'User source code must remain intact on conflict'
 );
 
-// 11. Open-Source Update Semver & Repo Config
+// 11. Open-Source Update Semver, Repo Config & Local AES-256-GCM API Key Vault Persistence
 assert.equal(store.compareSemver('0.4.0', '0.3.0'), 1);
 assert.equal(store.compareSemver('v0.3.0', '0.3.0'), 0);
 assert.equal(store.compareSemver('0.2.9', '0.3.0'), -1);
 assert.equal(store.setUpdateRepo('https://github.com/test-org/immanuel-browser.git'), 'test-org/immanuel-browser');
 assert.equal(store.getUpdateRepo(), 'test-org/immanuel-browser');
+
+store.saveLLMConfig({ provider: 'anthropic', model: 'auto', apiKey: 'sk-ant-test-persist-123' });
+assert.equal(store.getLLMConfig().hasApiKey, true);
+assert.equal(store.getResolvedApiKey(), 'sk-ant-test-persist-123');
+// Switching provider and back preserves the saved key
+store.saveLLMConfig({ provider: 'gemini', model: 'auto', apiKey: 'AIza-test-persist-456' });
+assert.equal(store.getResolvedApiKey(), 'AIza-test-persist-456');
+store.saveLLMConfig({ provider: 'anthropic', model: 'auto' });
+assert.equal(store.getResolvedApiKey(), 'sk-ant-test-persist-123');
+store.saveLLMConfig({ provider: 'demo', model: 'built-in-demo' });
 
 // 12. Git Time Machine Rollback (rolls back BOTH Genes and Tier 2 Shell!)
 const rb = store.rollbackToSnapshot();

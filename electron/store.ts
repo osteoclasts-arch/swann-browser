@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import type * as EsbuildType from 'esbuild';
 import { safeStorage } from 'electron';
@@ -26,12 +27,14 @@ export const GENES_DIR = path.join(REPO_DIR, 'genes');
 export const SHELL_OVERRIDE_DIR = path.join(REPO_DIR, 'shell-overrides');
 const SHELL_OVERRIDE_PATH = path.join(SHELL_OVERRIDE_DIR, 'shell.json');
 const CONFIG_PATH = path.join(EMERGENT_HOME, 'config.json');
+const VAULT_KEY_PATH = path.join(EMERGENT_HOME, '.vault-key');
 const STORAGE_PATH = path.join(EMERGENT_HOME, 'gene-storage.json');
 const UPGRADE_STATE_PATH = path.join(EMERGENT_HOME, 'upgrade-state.json');
 
 interface PersistedConfig {
   provider: LLMProvider;
   model: string;
+  vaultApiKeys?: Partial<Record<LLMProvider, string>>;
   encryptedApiKey?: string;
   plainApiKey?: string;
   ollamaUrl?: string;
@@ -348,7 +351,43 @@ export function exportGeneBundle(id: string): GeneExportBundle | null {
   };
 }
 
-// --- Config & API Key (OS Keychain via safeStorage) ---
+// --- Config & API Key (Local 0600 AES-256-GCM Vault — survives unsigned macOS rebuilds & updates) ---
+
+function getOrCreateVaultKey(): Buffer {
+  fs.mkdirSync(EMERGENT_HOME, { recursive: true });
+  if (fs.existsSync(VAULT_KEY_PATH)) {
+    const raw = fs.readFileSync(VAULT_KEY_PATH);
+    if (raw.length === 32) return raw;
+  }
+  const key = crypto.randomBytes(32);
+  fs.writeFileSync(VAULT_KEY_PATH, key, { mode: 0o600 });
+  return key;
+}
+
+function encryptVaultSecret(plain: string): string {
+  const key = getOrCreateVaultKey();
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const enc = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return Buffer.concat([iv, tag, enc]).toString('base64');
+}
+
+function decryptVaultSecret(encoded: string): string {
+  try {
+    const buf = Buffer.from(encoded, 'base64');
+    if (buf.length < 29) return '';
+    const key = getOrCreateVaultKey();
+    const iv = buf.subarray(0, 12);
+    const tag = buf.subarray(12, 28);
+    const data = buf.subarray(28);
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
+  } catch {
+    return '';
+  }
+}
 
 function readPersistedConfig(): PersistedConfig {
   if (fs.existsSync(CONFIG_PATH)) {
@@ -372,11 +411,16 @@ function readPersistedConfig(): PersistedConfig {
 
 export function getResolvedApiKey(cfg?: PersistedConfig): string {
   const conf = cfg || readPersistedConfig();
+  const vaultEntry = conf.vaultApiKeys?.[conf.provider];
+  if (vaultEntry) {
+    const decrypted = decryptVaultSecret(vaultEntry);
+    if (decrypted) return decrypted;
+  }
   if (conf.encryptedApiKey && safeStorage.isEncryptionAvailable()) {
     try {
       return safeStorage.decryptString(Buffer.from(conf.encryptedApiKey, 'base64'));
     } catch {
-      // ignore
+      // ignore (ad-hoc signed macOS rebuilds change CDHash)
     }
   }
   if (conf.plainApiKey) return conf.plainApiKey;
@@ -389,7 +433,7 @@ export function getResolvedApiKey(cfg?: PersistedConfig): string {
 export function getLLMConfig(): LLMConfig {
   const conf = readPersistedConfig();
   const key = getResolvedApiKey(conf);
-  const keyDecryptFailed = Boolean(conf.encryptedApiKey && !key);
+  const keyDecryptFailed = Boolean(conf.encryptedApiKey && !conf.vaultApiKeys?.[conf.provider] && !key);
   return {
     provider: conf.provider,
     model: conf.model || DEFAULT_MODELS[conf.provider],
@@ -407,21 +451,18 @@ export function saveLLMConfig(input: SaveLLMConfigInput): LLMConfig {
     model: input.model.trim() || DEFAULT_MODELS[input.provider],
     ollamaUrl: input.ollamaUrl?.trim() || prev.ollamaUrl || 'http://localhost:11434',
     updateRepo: prev.updateRepo,
+    vaultApiKeys: { ...(prev.vaultApiKeys || {}) },
     encryptedApiKey: prev.encryptedApiKey,
     plainApiKey: prev.plainApiKey,
   };
 
   if (input.apiKey !== undefined && input.apiKey.trim() !== '') {
-    if (safeStorage.isEncryptionAvailable()) {
-      next.encryptedApiKey = safeStorage.encryptString(input.apiKey.trim()).toString('base64');
-      delete next.plainApiKey;
-    } else {
-      next.plainApiKey = input.apiKey.trim();
-      delete next.encryptedApiKey;
-    }
+    next.vaultApiKeys![input.provider] = encryptVaultSecret(input.apiKey.trim());
+    delete next.encryptedApiKey;
+    delete next.plainApiKey;
   }
 
-  fs.writeFileSync(CONFIG_PATH, JSON.stringify(next, null, 2), 'utf8');
+  fs.writeFileSync(CONFIG_PATH, JSON.stringify(next, null, 2), { encoding: 'utf8', mode: 0o600 });
   return getLLMConfig();
 }
 
