@@ -1,6 +1,6 @@
 import type { WebContents } from 'electron';
 import { callLLM } from './llm';
-import { getLLMConfig } from './store';
+import { getBlockedDomains, getLLMConfig } from './store';
 import { callMcpTool, listAllMcpTools } from './mcp-host';
 import type {
   PageSnapshot,
@@ -240,7 +240,7 @@ export async function inspectWebContents(
 ): Promise<PageSnapshot | null> {
   try {
     const currentUrl = wc.getURL();
-    if (isSensitiveDomain(currentUrl)) {
+    if (isSensitiveDomain(currentUrl, getBlockedDomains())) {
       return null;
     }
     const raw = (await wc.executeJavaScript(PAGE_INSPECTOR_JS, true)) as Omit<
@@ -359,6 +359,23 @@ export async function runWebAgentLoop(
     }
 
     const active = controller.getActiveTab();
+    if (active?.info.url && isSensitiveDomain(active.info.url, getBlockedDomains())) {
+      const blockedStep: WebAgentStep = {
+        step: stepNum,
+        thought: '민감 도메인 보호 정책으로 자동 조작을 차단했습니다.',
+        action: 'blocked',
+        detail: `보호된 페이지(${active.info.url})에서는 웹 에이전트가 실행되지 않습니다.`,
+        status: 'error',
+      };
+      steps.push(blockedStep);
+      onStep(blockedStep);
+      return {
+        ok: false,
+        summary: '금융·인증 또는 사용자 제외 도메인에서는 프라이버시 보호를 위해 웹 에이전트가 차단됩니다.',
+        steps,
+        error: '민감 도메인 보호 차단',
+      };
+    }
     const snapshot = active?.wc
       ? await inspectWebContents(active.info.id, active.wc)
       : null;

@@ -410,6 +410,8 @@ export interface EmergentBridge {
     respond: (id: string, decision: PermissionDecision) => Promise<void>;
     listAlwaysAllowed: () => Promise<string[]>;
     revoke: (scopeKey: string) => Promise<string[]>;
+    getBlockedDomains: () => Promise<string[]>;
+    setBlockedDomains: (domains: string[]) => Promise<string[]>;
   };
   timemachine: {
     history: () => Promise<TimeMachineEntry[]>;

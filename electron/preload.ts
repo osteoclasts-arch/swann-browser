@@ -127,6 +127,9 @@ const api: EmergentBridge = {
       ipcRenderer.invoke('permission:respond', id, decision),
     listAlwaysAllowed: () => ipcRenderer.invoke('permission:listAlwaysAllowed'),
     revoke: (scopeKey: string) => ipcRenderer.invoke('permission:revoke', scopeKey),
+    getBlockedDomains: () => ipcRenderer.invoke('permission:getBlockedDomains'),
+    setBlockedDomains: (domains: string[]) =>
+      ipcRenderer.invoke('permission:setBlockedDomains', domains),
   },
   timemachine: {
     history: () => ipcRenderer.invoke('timemachine:history'),

@@ -447,15 +447,19 @@ export const App: React.FC = () => {
   useEffect(() => {
     if (vibeModal.open || inspectMode || permissionReq) return;
     let alive = true;
-    window.emergent.observer
-      .getSuggestions(dismissedSuggestions)
-      .then((list) => {
-        if (!alive) return;
-        setProactiveCard(list[0] || null);
-      })
-      .catch(() => {});
+    const timer = window.setTimeout(() => {
+      window.emergent.observer
+        .getSuggestions(dismissedSuggestions)
+        .then((list) => {
+          if (!alive) return;
+          const next = list[0] || null;
+          setProactiveCard((prev) => (prev?.id === next?.id && prev?.title === next?.title ? prev : next));
+        })
+        .catch(() => {});
+    }, 450);
     return () => {
       alive = false;
+      window.clearTimeout(timer);
     };
   }, [tabs, activeTabId, genes, dismissedSuggestions, vibeModal.open, inspectMode, permissionReq]);
 
@@ -1133,7 +1137,7 @@ export const App: React.FC = () => {
                   window.emergent.web.findInPage(findQuery, !e.shiftKey);
                 }
               }}
-              placeholder="페이지 내 찾기..."
+              placeholder={t(locale, 'findPlaceholder')}
               style={{
                 border: 'none',
                 background: 'transparent',
@@ -1648,7 +1652,7 @@ export const App: React.FC = () => {
                 }}
               >
                 <SparkleIcon size={13} />
-                <span>브라우저·웹페이지 진화 (Gene)</span>
+                <span>{t(locale, 'modeEvolve')}</span>
               </button>
               <button
                 className={`seg-btn ${vibeModal.mode === 'agent' ? 'active' : ''}`}
@@ -1659,7 +1663,7 @@ export const App: React.FC = () => {
                   setVibeModal((p) => ({ ...p, mode: 'agent' }));
                 }}
               >
-                <span>자율 웹 조작 에이전트 (+ MCP)</span>
+                <span>{t(locale, 'modeAgent')}</span>
               </button>
             </div>
 
@@ -2029,9 +2033,7 @@ export const App: React.FC = () => {
 
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <span style={{ fontSize: 11.5, color: 'var(--muted)' }}>
-                {vibeModal.mode === 'evolve'
-                  ? 'UI · 웹 개조 · macOS 제어 · 삭제 지원 · Git 타임머신 자동 보호'
-                  : '민감 클릭·전송·MCP 쓰기는 Level 2 승인 팝업으로 보호됩니다.'}
+                {vibeModal.mode === 'evolve' ? t(locale, 'evolveHint') : t(locale, 'agentHint')}
               </span>
               <div style={{ display: 'flex', gap: 8 }}>
                 {agentRunning ? (
@@ -2039,7 +2041,7 @@ export const App: React.FC = () => {
                     className="pill-btn danger"
                     onClick={() => window.emergent.web.stopAgent()}
                   >
-                    중지
+                    {t(locale, 'stop')}
                   </button>
                 ) : (
                   <button
@@ -2051,7 +2053,7 @@ export const App: React.FC = () => {
                       setVibeModal((p) => ({ ...p, open: false }));
                     }}
                   >
-                    닫기
+                    {t(locale, 'close')}
                   </button>
                 )}
                 {vibeModal.mode === 'evolve' ? (
@@ -2108,14 +2110,14 @@ export const App: React.FC = () => {
                       onClick={handleSaveAgentGene}
                       title="이 웹 에이전트를 재사용/스케줄 가능한 Gene으로 브라우저에 영구 저장"
                     >
-                      💾 Agent Gene 저장
+                      {t(locale, 'saveAgentGene')}
                     </button>
                     <button
                       className="pill-btn primary"
                       disabled={agentRunning || !vibeModal.prompt.trim()}
                       onClick={runWebAgent}
                     >
-                      {agentRunning ? '에이전트 실행 중...' : '🤖 지금 실행'}
+                      {agentRunning ? t(locale, 'running') : t(locale, 'runNow')}
                     </button>
                   </>
                 )}

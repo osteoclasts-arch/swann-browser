@@ -49,6 +49,8 @@ export const StudioView: React.FC<StudioViewProps> = ({
   // Phase 2 + Sprint A: MCP Host & Permissions state
   const [mcpServers, setMcpServers] = useState<McpServerStatus[]>([]);
   const [allowedScopes, setAllowedScopes] = useState<string[]>([]);
+  const [blockedDomains, setBlockedDomains] = useState<string[]>([]);
+  const [newBlockedDomain, setNewBlockedDomain] = useState('');
   const [mcpName, setMcpName] = useState('');
   const [mcpCommand, setMcpCommand] = useState('npx');
   const [mcpArgs, setMcpArgs] = useState('-y @modelcontextprotocol/server-filesystem /tmp');
@@ -77,12 +79,14 @@ export const StudioView: React.FC<StudioViewProps> = ({
   };
 
   const loadMcp = async () => {
-    const [list, perms] = await Promise.all([
+    const [list, perms, blocked] = await Promise.all([
       window.emergent.mcp.listServers(),
       window.emergent.permissions.listAlwaysAllowed(),
+      window.emergent.permissions.getBlockedDomains(),
     ]);
     setMcpServers(list);
     setAllowedScopes(perms);
+    setBlockedDomains(blocked);
   };
 
   const loadModels = async (targetProvider = provider, keyOverride = apiKey, urlOverride = ollamaUrl) => {
@@ -1009,6 +1013,71 @@ export const StudioView: React.FC<StudioViewProps> = ({
                     </button>
                   </div>
                 ))
+              )}
+            </div>
+
+            {/* Privacy Excluded Domains (PRD 8.3) */}
+            <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <strong style={{ fontSize: 14 }}>🔒 프라이버시 제외 도메인 (Web Gene · 웹 에이전트 · REA 차단)</strong>
+              <p style={{ margin: 0, fontSize: 12, color: 'var(--muted)' }}>
+                주요 금융·인증 도메인은 기본 차단됩니다. 사내망이나 민감한 사이트를 추가하면 모든 자동화 및 스크립트 주입에서 즉시 보호됩니다.
+              </p>
+              <form
+                style={{ display: 'flex', gap: 8 }}
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!newBlockedDomain.trim()) return;
+                  const next = await window.emergent.permissions.setBlockedDomains([
+                    ...blockedDomains,
+                    newBlockedDomain.trim(),
+                  ]);
+                  setBlockedDomains(next);
+                  setNewBlockedDomain('');
+                  showToast('제외 도메인이 저장되어 즉시 보호가 적용되었습니다.');
+                }}
+              >
+                <input
+                  className="url-input"
+                  style={{ flex: 1 }}
+                  value={newBlockedDomain}
+                  onChange={(e) => setNewBlockedDomain(e.target.value)}
+                  placeholder="예: intranet.company.com"
+                />
+                <button type="submit" className="pill-btn primary">
+                  도메인 추가
+                </button>
+              </form>
+              {blockedDomains.length > 0 && (
+                <div className="chip-row">
+                  {blockedDomains.map((dom) => (
+                    <span
+                      key={dom}
+                      className="badge"
+                      style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+                    >
+                      <span>{dom}</span>
+                      <button
+                        type="button"
+                        style={{
+                          border: 'none',
+                          background: 'transparent',
+                          cursor: 'pointer',
+                          padding: 0,
+                          color: 'var(--danger)',
+                          fontWeight: 700,
+                        }}
+                        onClick={async () => {
+                          const next = await window.emergent.permissions.setBlockedDomains(
+                            blockedDomains.filter((d) => d !== dom)
+                          );
+                          setBlockedDomains(next);
+                        }}
+                      >
+                        ×
+                      </button>
+                    </span>
+                  ))}
+                </div>
               )}
             </div>
           </div>

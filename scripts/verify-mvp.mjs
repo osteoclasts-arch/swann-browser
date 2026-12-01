@@ -433,5 +433,32 @@ assert.ok(geneHostSrc.includes("if (method === 'web.runAgent') {\n    return per
 assert.ok(geneHostSrc.includes("if (method === 'mcp.callTool') {\n    return perms.has('mcp:call');"), 'mcp.callTool must strictly require mcp:call');
 console.log('✓ 13. Smoke verifier, sensitive domain guard, behavioral observer & strict permission gates verified');
 
+// 14. 2nd-Pass Hardening: Custom Blocked Domains, Watchdog Crash-Loop State Machine, Extended React Smoke Stub
+const savedBlocked = store.setBlockedDomains(['https://intranet.company.com/dashboard', '*.secret.corp']);
+assert.deepEqual(savedBlocked, ['intranet.company.com', 'secret.corp']);
+assert.equal(webAgent.isSensitiveDomain('https://hr.intranet.company.com/payroll', store.getBlockedDomains()), true);
+assert.equal(webAgent.isSensitiveDomain('https://public.company.com/', store.getBlockedDomains()), false);
+
+const t0 = 1_000_000;
+const c1NoMut = store.evaluateWatchdogCrash([], t0, 0);
+assert.equal(c1NoMut.shouldRollback, false);
+assert.equal(c1NoMut.enterSafeMode, false);
+const c1WithMut = store.evaluateWatchdogCrash([], t0, t0 - 5000);
+assert.equal(c1WithMut.shouldRollback, true);
+assert.equal(c1WithMut.enterSafeMode, false);
+const c2 = store.evaluateWatchdogCrash(c1NoMut.nextTimestamps, t0 + 10_000, 0);
+assert.equal(c2.shouldRollback, true);
+assert.equal(c2.enterSafeMode, false);
+const c3 = store.evaluateWatchdogCrash(c2.nextTimestamps, t0 + 20_000, 0);
+assert.equal(c3.shouldRollback, true);
+assert.equal(c3.enterSafeMode, true);
+
+const ctxGene = await store.compileGeneSource(
+  'import React, { createContext } from "react"; const Ctx = createContext(null); export default function CtxGene() { return <Ctx.Provider value={null}><div>ok</div></Ctx.Provider>; }',
+  'ctx-gene'
+);
+assert.equal(ctxGene.error, undefined, `Smoke verifier should accept createContext: ${ctxGene.error}`);
+console.log('✓ 14. Custom blocked domains, Watchdog crash-loop state machine & React createContext smoke check verified');
+
 fs.rmSync(tmpHome, { recursive: true, force: true });
 console.log('ALL EMERGENT v0.3.0 LAUNCH CHECKS PASSED!');

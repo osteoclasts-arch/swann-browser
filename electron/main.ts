@@ -7,7 +7,9 @@ import {
   commitSnapshot,
   EMERGENT_HOME,
   ensureStorageInitialized,
+  evaluateWatchdogCrash,
   exportGeneBundle,
+  getBlockedDomains,
   getGeneStorageValue,
   getLLMConfig,
   getTimeMachineHistory,
@@ -21,6 +23,7 @@ import {
   runUpgradeGuard,
   saveGene,
   saveLLMConfig,
+  setBlockedDomains,
   setGeneStorageValue,
   setUpdateRepo,
   toggleGene,
@@ -50,6 +53,7 @@ import {
   cancelDomPickerOnWebContents,
   describeElementAtPoint,
   inspectWebContents,
+  isSensitiveDomain,
   pickDomElementOnWebContents,
   runWebAgentLoop,
   stopWebAgent,
@@ -120,19 +124,18 @@ function readWatchdogState(): WatchdogState {
 
 function recordCrashAndDecideRecovery(): { shouldRollback: boolean; enterSafeMode: boolean } {
   ensureStorageInitialized();
-  const now = Date.now();
   const prev = readWatchdogState();
-  const recent = prev.crashTimestamps.filter((ts) => now - ts < 60_000);
-  recent.push(now);
+  const decision = evaluateWatchdogCrash(prev.crashTimestamps, Date.now(), lastGeneMutationAt);
   try {
-    fs.writeFileSync(WATCHDOG_PATH, JSON.stringify({ crashTimestamps: recent }, null, 2), 'utf8');
+    fs.writeFileSync(
+      WATCHDOG_PATH,
+      JSON.stringify({ crashTimestamps: decision.nextTimestamps }, null, 2),
+      'utf8'
+    );
   } catch {
     // ignore
   }
-  const recentlyMutated = now - lastGeneMutationAt < 15_000;
-  const enterSafeMode = recent.length >= 3;
-  const shouldRollback = recentlyMutated || recent.length >= 2;
-  return { shouldRollback, enterSafeMode };
+  return { shouldRollback: decision.shouldRollback, enterSafeMode: decision.enterSafeMode };
 }
 
 function clearWatchdogCrashes(): void {
@@ -315,9 +318,12 @@ async function syncWebGenesForTab(tab: ManagedTab, allGenes?: CompiledGene[]) {
 
   const genes = isSafeMode ? [] : allGenes || (await loadAllGenes());
   const url = wc.getURL() || tab.info.url;
-  const matching = genes.filter(
-    (g) => g.manifest.enabled && g.manifest.web && urlMatchesPatterns(url, g.manifest.web.urlPatterns)
-  );
+  const blocked = isSensitiveDomain(url, getBlockedDomains());
+  const matching = blocked
+    ? []
+    : genes.filter(
+        (g) => g.manifest.enabled && g.manifest.web && urlMatchesPatterns(url, g.manifest.web.urlPatterns)
+      );
   const matchingIds = new Set(matching.map((g) => g.manifest.id));
 
   // Remove stale CSS and run JS cleanup functions from disabled/deleted/non-matching Web Genes live
@@ -1318,6 +1324,12 @@ function registerIpcHandlers() {
     alwaysAllowedScopes.delete(scopeKey);
     savePersistedPermissions();
     return Array.from(alwaysAllowedScopes);
+  });
+  ipcMain.handle('permission:getBlockedDomains', () => getBlockedDomains());
+  ipcMain.handle('permission:setBlockedDomains', async (_e, domains: string[]) => {
+    const saved = setBlockedDomains(domains);
+    await syncWebGenesAcrossAllTabs();
+    return saved;
   });
 
   ipcMain.handle('timemachine:history', () => getTimeMachineHistory());

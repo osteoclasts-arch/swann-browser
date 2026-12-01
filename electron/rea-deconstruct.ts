@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { WebContents } from 'electron';
-import { EMERGENT_HOME, ensureStorageInitialized } from './store';
+import { EMERGENT_HOME, ensureStorageInitialized, getBlockedDomains } from './store';
 import {
   callMcpTool,
   connectMcpServer,
@@ -226,8 +226,8 @@ export async function deconstructSiteWithRea(
   onProgress?: (p: EvolutionProgress) => void
 ): Promise<SiteReaBlueprint> {
   const liveUrl = wc.getURL() || fallbackUrl;
-  if (isSensitiveDomain(liveUrl)) {
-    throw new Error('민감 도메인(금융/인증 페이지)은 프라이버시 보호를 위해 자동 분해가 차단되어 있습니다.');
+  if (isSensitiveDomain(liveUrl, getBlockedDomains())) {
+    throw new Error('민감 도메인(금융/인증 또는 제외 설정된 페이지)은 프라이버시 보호를 위해 자동 분해가 차단되어 있습니다.');
   }
   onProgress?.({
     stage: 'planning',

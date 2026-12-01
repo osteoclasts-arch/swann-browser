@@ -40,6 +40,7 @@ interface PersistedConfig {
   plainApiKey?: string;
   ollamaUrl?: string;
   updateRepo?: string;
+  blockedDomains?: string[];
 }
 
 const DEFAULT_MODELS: Record<LLMProvider, string> = {
@@ -195,14 +196,40 @@ export function validateGeneSdkContract(code: string): string | null {
 export function smokeVerifyGeneBundle(bundle: string): string | null {
   if (!bundle.trim()) return 'Empty bundle output';
   try {
+    class StubComponent {
+      props: unknown;
+      constructor(props: unknown) {
+        this.props = props;
+      }
+      setState() {}
+      render() {
+        return null;
+      }
+    }
     const reactStub = {
       createElement: () => null,
+      cloneElement: () => null,
+      isValidElement: () => false,
       Fragment: Symbol('Fragment'),
+      StrictMode: Symbol('StrictMode'),
+      Suspense: Symbol('Suspense'),
+      Component: StubComponent,
+      PureComponent: StubComponent,
+      Children: { map: () => [], forEach: () => {}, count: () => 0, toArray: () => [] },
+      createContext: (defaultValue: unknown) => ({
+        Provider: () => null,
+        Consumer: () => null,
+        _currentValue: defaultValue,
+      }),
+      useContext: () => undefined,
       useState: (v: unknown) => [typeof v === 'function' ? (v as () => unknown)() : v, () => {}],
+      useReducer: (_r: unknown, v: unknown) => [v, () => {}],
       useEffect: () => {},
+      useLayoutEffect: () => {},
       useMemo: (fn: () => unknown) => fn(),
       useCallback: (fn: unknown) => fn,
       useRef: (v: unknown) => ({ current: v }),
+      useId: () => ':r0:',
       memo: (c: unknown) => c,
       forwardRef: (c: unknown) => c,
     };
@@ -488,6 +515,7 @@ export function saveLLMConfig(input: SaveLLMConfigInput): LLMConfig {
     model: input.model.trim() || DEFAULT_MODELS[input.provider],
     ollamaUrl: input.ollamaUrl?.trim() || prev.ollamaUrl || 'http://localhost:11434',
     updateRepo: prev.updateRepo,
+    blockedDomains: prev.blockedDomains,
     vaultApiKeys: { ...(prev.vaultApiKeys || {}) },
     encryptedApiKey: prev.encryptedApiKey,
     plainApiKey: prev.plainApiKey,
@@ -501,6 +529,46 @@ export function saveLLMConfig(input: SaveLLMConfigInput): LLMConfig {
 
   fs.writeFileSync(CONFIG_PATH, JSON.stringify(next, null, 2), { encoding: 'utf8', mode: 0o600 });
   return getLLMConfig();
+}
+
+export function getBlockedDomains(): string[] {
+  const conf = readPersistedConfig();
+  return Array.isArray(conf.blockedDomains) ? conf.blockedDomains : [];
+}
+
+export function setBlockedDomains(domains: string[]): string[] {
+  ensureStorageInitialized();
+  const normalized = Array.from(
+    new Set(
+      (domains || [])
+        .map((d) =>
+          d
+            .trim()
+            .toLowerCase()
+            .replace(/^https?:\/\//, '')
+            .replace(/\/.*$/, '')
+            .replace(/^\*\./, '')
+        )
+        .filter((d) => d.length >= 3 && /^[a-z0-9.-]+$/.test(d))
+    )
+  );
+  const prev = readPersistedConfig();
+  const next: PersistedConfig = { ...prev, blockedDomains: normalized };
+  fs.writeFileSync(CONFIG_PATH, JSON.stringify(next, null, 2), { encoding: 'utf8', mode: 0o600 });
+  return normalized;
+}
+
+export function evaluateWatchdogCrash(
+  previousTimestamps: number[],
+  now: number,
+  lastGeneMutationAt: number
+): { nextTimestamps: number[]; shouldRollback: boolean; enterSafeMode: boolean } {
+  const recent = previousTimestamps.filter((ts) => now - ts < 60_000);
+  recent.push(now);
+  const recentlyMutated = lastGeneMutationAt > 0 && now - lastGeneMutationAt < 15_000;
+  const enterSafeMode = recent.length >= 3;
+  const shouldRollback = recentlyMutated || recent.length >= 2;
+  return { nextTimestamps: recent, shouldRollback, enterSafeMode };
 }
 
 // --- Per-Gene Key-Value Storage ---
