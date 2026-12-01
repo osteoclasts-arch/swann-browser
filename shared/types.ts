@@ -430,6 +430,7 @@ export interface EmergentBridge {
   };
   system: {
     isSafeMode: () => Promise<boolean>;
+    exitSafeMode: () => Promise<boolean>;
     openDevTools: () => Promise<void>;
     getMetrics: () => Promise<SystemMetrics>;
     getSandboxRuntime: () => Promise<string>;
@@ -441,7 +442,7 @@ export interface EmergentBridge {
     onDownloadNotice: (cb: (notice: DownloadNotice) => void) => () => void;
     onUpgradeNotice: (cb: (report: UpgradeReport) => void) => () => void;
     onUpdateAvailable: (cb: (info: UpdateInfo) => void) => () => void;
-    onShortcut: (cb: (action: 'focus-url' | 'find' | 'slot-picker' | 'dom-picker' | 'ask-agents') => void) => () => void;
+    onShortcut: (cb: (action: 'focus-url' | 'find' | 'slot-picker' | 'dom-picker' | 'ask-agents' | 'command-palette') => void) => () => void;
   };
 }
 

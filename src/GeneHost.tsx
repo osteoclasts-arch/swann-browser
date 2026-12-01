@@ -4,8 +4,17 @@ import type { CompiledGene, GeneManifest, TabInfo } from '../shared/types';
 // --- Cross-Sandbox Emergent Event & Capability Hub ---
 
 type BusSubscriber = (event: string, payload: unknown) => void;
+export interface RegisteredGeneCommand {
+  id: string;
+  label: string;
+  geneId: string;
+  geneName: string;
+  run: () => Promise<unknown>;
+}
+
 const globalBusSubscribers = new Set<BusSubscriber>();
 const capabilityInvokers = new Map<string, (args: unknown) => Promise<unknown>>();
+const registeredCommands = new Map<string, RegisteredGeneCommand>();
 const recentBusEvents: Array<{ id: number; event: string; from: string; ts: number }> = [];
 let busSeq = 1;
 
@@ -27,6 +36,10 @@ export function getRecentEmergentEvents() {
 
 export function listLiveCapabilities(): string[] {
   return Array.from(capabilityInvokers.keys());
+}
+
+export function listRegisteredCommands(): RegisteredGeneCommand[] {
+  return Array.from(registeredCommands.values());
 }
 
 // Strict permission enforcement per RPC method (Defense-in-Depth!)
@@ -169,8 +182,17 @@ export const GeneHost: React.FC<{
   // Message & RPC bridge for this specific isolated iframe
   useEffect(() => {
     const ownedCapabilities = new Set<string>();
-    const pendingCapCalls = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
+    const ownedCommands = new Set<string>();
+    const pendingCapCalls = new Map<
+      number,
+      { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: number }
+    >();
+    const pendingCmdCalls = new Map<
+      number,
+      { resolve: (v: unknown) => void; reject: (e: Error) => void; timer: number }
+    >();
     let capSeq = 1;
+    let cmdSeq = 1;
 
     const busForwarder: BusSubscriber = (event, payload) => {
       if (!readyRef.current || !iframeRef.current?.contentWindow) return;
@@ -228,7 +250,11 @@ export const GeneHost: React.FC<{
         capabilityInvokers.set(capName, (args: unknown) => {
           return new Promise((resolve, reject) => {
             const callId = capSeq++;
-            pendingCapCalls.set(callId, { resolve, reject });
+            const timer = window.setTimeout(() => {
+              pendingCapCalls.delete(callId);
+              reject(new Error(`Capability "${capName}" timed out after 15s`));
+            }, 15_000);
+            pendingCapCalls.set(callId, { resolve, reject, timer });
             win.postMessage({ __emergent: true, type: 'invokeCap', callId, capability: capName, args }, '*');
           });
         });
@@ -238,9 +264,49 @@ export const GeneHost: React.FC<{
       if (msg.type === 'capResult') {
         const p = pendingCapCalls.get(msg.callId);
         if (p) {
+          window.clearTimeout(p.timer);
           pendingCapCalls.delete(msg.callId);
           if (msg.ok) p.resolve(msg.result);
           else p.reject(new Error(msg.error || 'Capability call failed'));
+        }
+        return;
+      }
+
+      if (msg.type === 'registerCmd' && typeof msg.id === 'string' && typeof msg.label === 'string') {
+        const cmdId = msg.id;
+        ownedCommands.add(cmdId);
+        registeredCommands.set(cmdId, {
+          id: cmdId,
+          label: msg.label,
+          geneId: gene.manifest.id,
+          geneName: gene.manifest.name,
+          run: () =>
+            new Promise((resolve, reject) => {
+              const callId = cmdSeq++;
+              const timer = window.setTimeout(() => {
+                pendingCmdCalls.delete(callId);
+                reject(new Error(`Command "${msg.label}" timed out after 15s`));
+              }, 15_000);
+              pendingCmdCalls.set(callId, { resolve, reject, timer });
+              win.postMessage({ __emergent: true, type: 'invokeCmd', callId, id: cmdId }, '*');
+            }),
+        });
+        return;
+      }
+
+      if (msg.type === 'unregisterCmd' && typeof msg.id === 'string') {
+        ownedCommands.delete(msg.id);
+        registeredCommands.delete(msg.id);
+        return;
+      }
+
+      if (msg.type === 'cmdResult') {
+        const p = pendingCmdCalls.get(msg.callId);
+        if (p) {
+          window.clearTimeout(p.timer);
+          pendingCmdCalls.delete(msg.callId);
+          if (msg.ok) p.resolve(msg.result);
+          else p.reject(new Error(msg.error || 'Command failed'));
         }
         return;
       }
@@ -357,6 +423,15 @@ export const GeneHost: React.FC<{
       window.removeEventListener('message', onMessage);
       globalBusSubscribers.delete(busForwarder);
       ownedCapabilities.forEach((cap) => capabilityInvokers.delete(cap));
+      ownedCommands.forEach((cmd) => registeredCommands.delete(cmd));
+      pendingCapCalls.forEach((p) => {
+        window.clearTimeout(p.timer);
+        p.reject(new Error('Gene unmounted'));
+      });
+      pendingCmdCalls.forEach((p) => {
+        window.clearTimeout(p.timer);
+        p.reject(new Error('Gene unmounted'));
+      });
     };
   }, [gene.manifest.id, gene.manifest.updatedAt, gene.bundle]);
 

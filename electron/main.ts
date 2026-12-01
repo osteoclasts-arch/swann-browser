@@ -48,7 +48,7 @@ import {
   shutdownMcpHost,
 } from './mcp-host';
 import { deconstructSiteWithRea, shouldAutoUseRea } from './rea-deconstruct';
-import { computeProactiveSuggestions } from './observer';
+import { getProactiveSuggestionsWithAI } from './observer';
 import {
   cancelDomPickerOnWebContents,
   describeElementAtPoint,
@@ -765,7 +765,9 @@ function closeTab(id: string) {
 }
 
 function installApplicationMenu() {
-  const sendShortcut = (action: 'focus-url' | 'find' | 'slot-picker' | 'dom-picker' | 'ask-agents') => {
+  const sendShortcut = (
+    action: 'focus-url' | 'find' | 'slot-picker' | 'dom-picker' | 'ask-agents' | 'command-palette'
+  ) => {
     mainWindow?.webContents.send('system:shortcut', action);
   };
 
@@ -879,6 +881,7 @@ function installApplicationMenu() {
     {
       label: '진화 (Evolve)',
       submenu: [
+        { label: '커맨드 팔레트 (Command Palette)', accelerator: 'CmdOrCtrl+K', click: () => sendShortcut('command-palette') },
         { label: 'Ask agents 열기', accelerator: 'CmdOrCtrl+Shift+A', click: () => sendShortcut('ask-agents') },
         { label: '웹페이지 요소 찍어 개조 (DOM Picker)', accelerator: 'CmdOrCtrl+Shift+D', click: () => sendShortcut('dom-picker') },
         { label: '브라우저 슬롯 선택', accelerator: 'CmdOrCtrl+Shift+E', click: () => sendShortcut('slot-picker') },
@@ -1043,7 +1046,7 @@ function registerIpcHandlers() {
   ipcMain.handle('history:search', (_e, query: string) => searchHistory(query));
   ipcMain.handle('observer:getSuggestions', async (_e, dismissedIds: string[] = []) => {
     const allGenes = isSafeMode ? [] : await loadAllGenes();
-    return computeProactiveSuggestions({
+    return getProactiveSuggestionsWithAI({
       tabs: tabOrder.map((id) => tabs.get(id)!.info),
       activeTabId,
       genes: allGenes,
@@ -1366,6 +1369,13 @@ function registerIpcHandlers() {
   );
 
   ipcMain.handle('system:isSafeMode', () => isSafeMode);
+  ipcMain.handle('system:exitSafeMode', async () => {
+    isSafeMode = false;
+    clearWatchdogCrashes();
+    await broadcastGenes();
+    broadcastShellOverride();
+    return false;
+  });
   ipcMain.handle('system:openDevTools', () => {
     mainWindow?.webContents.openDevTools({ mode: 'detach' });
   });

@@ -1,5 +1,7 @@
 import type { CompiledGene, HistoryEntry, ProactiveSuggestion, TabInfo } from '../shared/types';
-import { urlMatchesPatterns } from './web-agent';
+import { callLLM } from './llm';
+import { getBlockedDomains, getLLMConfig } from './store';
+import { isSensitiveDomain, urlMatchesPatterns } from './web-agent';
 
 export interface ObserverInput {
   tabs: TabInfo[];
@@ -147,4 +149,66 @@ export function computeProactiveSuggestions(input: ObserverInput): ProactiveSugg
   }
 
   return suggestions;
+}
+
+let lastAiObserverRunAt = 0;
+let cachedAiFingerprint = '';
+let cachedAiSuggestion: ProactiveSuggestion | null = null;
+
+/**
+ * Optional BYOK LLM Proactive Observer (PRD 4.4 P2):
+ * Only runs when fast local heuristics have no pending card, a real BYOK key is configured,
+ * and at least 3 non-sensitive web tabs are open. Throttled to once per 10 minutes & cached by domain set.
+ */
+export async function getProactiveSuggestionsWithAI(
+  input: ObserverInput
+): Promise<ProactiveSuggestion[]> {
+  const heuristic = computeProactiveSuggestions(input);
+  if (heuristic.length > 0) return heuristic;
+
+  const cfg = getLLMConfig();
+  if (cfg.provider === 'demo' || !cfg.hasApiKey) return [];
+
+  const blocked = getBlockedDomains();
+  const safeTabs = input.tabs.filter(
+    (t) => /^https?:\/\//i.test(t.url) && !isSensitiveDomain(t.url, blocked)
+  );
+  if (safeTabs.length < 3) return [];
+
+  const domains = Array.from(new Set(safeTabs.map((t) => safeHost(t.url)).filter(Boolean))).sort();
+  const fingerprint = domains.join('|');
+  const dismissed = new Set(input.dismissedIds || []);
+
+  if (cachedAiSuggestion && cachedAiFingerprint === fingerprint) {
+    return dismissed.has(cachedAiSuggestion.id) ? [] : [cachedAiSuggestion];
+  }
+
+  if (Date.now() - lastAiObserverRunAt < 10 * 60_000) return [];
+  lastAiObserverRunAt = Date.now();
+
+  try {
+    const raw = await callLLM(
+      'You are the Proactive Observer Agent inside Immanuel Browser. Given open tab domains and installed Genes, suggest ONE concise, practical browser Gene (UI or Web Gene) that saves the user time. Return ONLY JSON: {"id":"proactive-ai-slug","title":"<=28 chars Korean title","description":"<=70 chars Korean description","prompt":"clear Korean prompt to build this Gene","targetSlot":"left-rail"|"right-rail"|"bottom-bar"|"overlay"}',
+      `Open domains: ${JSON.stringify(domains.slice(0, 10))}\nInstalled Gene IDs: ${JSON.stringify(input.genes.map((g) => g.manifest.id))}`
+    );
+    const s = raw.indexOf('{');
+    const e = raw.lastIndexOf('}');
+    if (s === -1 || e === -1) return [];
+    const parsed = JSON.parse(raw.slice(s, e + 1)) as Partial<ProactiveSuggestion>;
+    if (!parsed.title || !parsed.prompt) return [];
+    const suggestion: ProactiveSuggestion = {
+      id: parsed.id || `proactive-ai-${fingerprint.slice(0, 16)}`,
+      badge: '🧠 AI 능동 제안',
+      title: parsed.title,
+      description: parsed.description || '현재 브라우징 패턴을 분석해 맞춤 기능을 제안했습니다.',
+      prompt: parsed.prompt,
+      targetSlot: parsed.targetSlot || 'right-rail',
+      reason: 'ai-observer',
+    };
+    cachedAiFingerprint = fingerprint;
+    cachedAiSuggestion = suggestion;
+    return dismissed.has(suggestion.id) ? [] : [suggestion];
+  } catch {
+    return [];
+  }
 }

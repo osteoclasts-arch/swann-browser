@@ -15,6 +15,7 @@ let nextCallId = 1;
 
 const busHandlers = new Map<string, Set<(payload: unknown) => void>>();
 const capabilityHandlers = new Map<string, (args: unknown) => unknown | Promise<unknown>>();
+const commandHandlers = new Map<string, () => unknown | Promise<unknown>>();
 
 function rpc(method: string, args: unknown[] = []): Promise<unknown> {
   return new Promise((resolve, reject) => {
@@ -178,6 +179,21 @@ function mountGene(init: InitPayload) {
         showToast: (msg: string) => rpc('ui.showToast', [msg]),
         openEvolution: (existingGeneId?: string) =>
           rpc('ui.openEvolution', [existingGeneId || init.geneId]),
+        registerCommand: (id: string, label: string, handler: () => unknown | Promise<unknown>) => {
+          const fullId = `${init.geneId}:${id}`;
+          commandHandlers.set(fullId, handler);
+          window.parent.postMessage(
+            { __emergent: true, type: 'registerCmd', id: fullId, label },
+            '*'
+          );
+          return () => {
+            commandHandlers.delete(fullId);
+            window.parent.postMessage(
+              { __emergent: true, type: 'unregisterCmd', id: fullId },
+              '*'
+            );
+          };
+        },
       },
     };
 
@@ -248,6 +264,33 @@ window.addEventListener('message', async (ev) => {
         {
           __emergent: true,
           type: 'capResult',
+          callId: msg.callId,
+          ok: false,
+          error: err instanceof Error ? err.message : String(err),
+        },
+        '*'
+      );
+    }
+  } else if (msg.type === 'invokeCmd') {
+    const fn = commandHandlers.get(msg.id);
+    if (!fn) {
+      window.parent.postMessage(
+        { __emergent: true, type: 'cmdResult', callId: msg.callId, ok: false, error: `Command not found: ${msg.id}` },
+        '*'
+      );
+      return;
+    }
+    try {
+      const result = await fn();
+      window.parent.postMessage(
+        { __emergent: true, type: 'cmdResult', callId: msg.callId, ok: true, result },
+        '*'
+      );
+    } catch (err) {
+      window.parent.postMessage(
+        {
+          __emergent: true,
+          type: 'cmdResult',
           callId: msg.callId,
           ok: false,
           error: err instanceof Error ? err.message : String(err),

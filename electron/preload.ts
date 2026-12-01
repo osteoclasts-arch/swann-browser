@@ -150,6 +150,7 @@ const api: EmergentBridge = {
   },
   system: {
     isSafeMode: () => ipcRenderer.invoke('system:isSafeMode'),
+    exitSafeMode: () => ipcRenderer.invoke('system:exitSafeMode'),
     openDevTools: () => ipcRenderer.invoke('system:openDevTools'),
     getMetrics: () => ipcRenderer.invoke('system:getMetrics'),
     getSandboxRuntime: () => ipcRenderer.invoke('system:getSandboxRuntime'),
@@ -178,10 +179,10 @@ const api: EmergentBridge = {
       ipcRenderer.on('system:updateAvailable', listener);
       return () => ipcRenderer.removeListener('system:updateAvailable', listener);
     },
-    onShortcut: (cb: (action: 'focus-url' | 'find' | 'slot-picker' | 'dom-picker' | 'ask-agents') => void) => {
+    onShortcut: (cb: (action: 'focus-url' | 'find' | 'slot-picker' | 'dom-picker' | 'ask-agents' | 'command-palette') => void) => {
       const listener = (
         _: Electron.IpcRendererEvent,
-        action: 'focus-url' | 'find' | 'slot-picker' | 'dom-picker' | 'ask-agents'
+        action: 'focus-url' | 'find' | 'slot-picker' | 'dom-picker' | 'ask-agents' | 'command-palette'
       ) => cb(action);
       ipcRenderer.on('system:shortcut', listener);
       return () => ipcRenderer.removeListener('system:shortcut', listener);

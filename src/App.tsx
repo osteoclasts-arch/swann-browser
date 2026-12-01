@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { emitEmergentEvent, GeneHost } from './GeneHost';
+import { emitEmergentEvent, GeneHost, listRegisteredCommands } from './GeneHost';
 import { getInitialLocale, t, type Locale } from './i18n';
 import { StudioView } from './StudioView';
 import type {
@@ -141,6 +141,8 @@ export const App: React.FC = () => {
   const [domPicking, setDomPicking] = useState(false);
   const [findBarOpen, setFindBarOpen] = useState(false);
   const [findQuery, setFindQuery] = useState('');
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [commandQuery, setCommandQuery] = useState('');
 
   // Phase 3: Proactive Observer suggestion card
   const [proactiveCard, setProactiveCard] = useState<ProactiveSuggestion | null>(null);
@@ -361,6 +363,9 @@ export const App: React.FC = () => {
         triggerDomPicker();
       } else if (action === 'ask-agents') {
         openEvolution(undefined, '', undefined, 'evolve');
+      } else if (action === 'command-palette') {
+        setCommandQuery('');
+        setCommandPaletteOpen((prev) => !prev);
       }
     });
     return offShortcut;
@@ -373,7 +378,9 @@ export const App: React.FC = () => {
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        if (findBarOpen) {
+        if (commandPaletteOpen) {
+          setCommandPaletteOpen(false);
+        } else if (findBarOpen) {
           setFindBarOpen(false);
           setFindQuery('');
           window.emergent.web.stopFindInPage();
@@ -391,7 +398,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [inspectMode, vibeModal.open, evolving, planning, agentRunning, findBarOpen, domPicking]);
+  }, [commandPaletteOpen, inspectMode, vibeModal.open, evolving, planning, agentRunning, findBarOpen, domPicking]);
 
   // Phase 3: Emit live browser lifecycle events onto EmergentBus for cross-Gene emergence
   useEffect(() => {
@@ -465,9 +472,9 @@ export const App: React.FC = () => {
 
   // Hide native WebContentsView whenever an HTML overlay blocks it
   useEffect(() => {
-    const overlayBlocking = inspectMode || vibeModal.open || Boolean(permissionReq);
+    const overlayBlocking = inspectMode || vibeModal.open || Boolean(permissionReq) || commandPaletteOpen;
     window.emergent.viewport.setVisible(!overlayBlocking);
-  }, [inspectMode, vibeModal.open, permissionReq]);
+  }, [inspectMode, vibeModal.open, permissionReq, commandPaletteOpen]);
 
   useEffect(() => {
     if (!urlFocused) {
@@ -1067,6 +1074,52 @@ export const App: React.FC = () => {
               </span>
             </button>
           ))}
+        </div>
+      )}
+
+      {/* Tier 0 Safe Mode Recovery Ribbon (PRD 8.1) */}
+      {safeMode && (
+        <div
+          className="proactive-ribbon"
+          style={{
+            borderColor: 'rgba(225, 29, 72, 0.45)',
+            background: 'rgba(255, 241, 242, 0.92)',
+            color: '#9f1239',
+          }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+            <span className="badge danger">Tier 0 Safe Mode</span>
+            <strong style={{ fontSize: 13, whiteSpace: 'nowrap' }}>
+              모든 Gene이 격리된 안전 복구 모드로 실행 중입니다
+            </strong>
+          </div>
+          <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+            <button
+              className="pill-btn danger"
+              style={{ height: 28, fontSize: 11.5 }}
+              onClick={() => handleRollback()}
+            >
+              ⏱ 직전 스냅샷 롤백
+            </button>
+            <button
+              className="pill-btn"
+              style={{ height: 28, fontSize: 11.5 }}
+              onClick={openStudioTab}
+            >
+              진화 스튜디오
+            </button>
+            <button
+              className="pill-btn primary"
+              style={{ height: 28, fontSize: 11.5 }}
+              onClick={async () => {
+                const next = await window.emergent.system.exitSafeMode();
+                setSafeMode(next);
+                showToast('✓ Safe Mode를 해제하고 Gene을 다시 활성화했습니다.');
+              }}
+            >
+              Safe Mode 해제
+            </button>
+          </div>
         </div>
       )}
 
@@ -2122,6 +2175,115 @@ export const App: React.FC = () => {
                   </>
                 )}
               </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Cmd+K Command Palette (Built-in Actions + Open Tabs + Live Gene Commands) */}
+      {commandPaletteOpen && (
+        <div
+          className="vibe-modal-backdrop"
+          style={{ zIndex: 1150, alignItems: 'flex-start', paddingTop: 92 }}
+          onClick={() => setCommandPaletteOpen(false)}
+        >
+          <div
+            className="vibe-modal"
+            style={{ maxWidth: 560, gap: 10 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <input
+              className="url-input"
+              autoFocus
+              value={commandQuery}
+              onChange={(e) => setCommandQuery(e.target.value)}
+              placeholder={locale === 'en' ? 'Search commands, Gene actions, or tabs... (ESC)' : '명령어, Gene 커맨드, 열린 탭 검색... (ESC)'}
+            />
+            <div style={{ maxHeight: 320, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 4 }}>
+              {(() => {
+                const q = commandQuery.trim().toLowerCase();
+                const items: Array<{ id: string; badge: string; label: string; run: () => void }> = [
+                  ...listRegisteredCommands().map((cmd) => ({
+                    id: `gene-cmd:${cmd.id}`,
+                    badge: `Gene · ${cmd.geneName.slice(0, 14)}`,
+                    label: cmd.label,
+                    run: () => {
+                      setCommandPaletteOpen(false);
+                      void cmd.run().catch((err) => showToast(`Command error: ${err instanceof Error ? err.message : String(err)}`));
+                    },
+                  })),
+                  {
+                    id: 'builtin:ask-agents',
+                    badge: 'AI',
+                    label: 'Ask agents (Evolve Browser / Web Agent)',
+                    run: () => {
+                      setCommandPaletteOpen(false);
+                      openEvolution(undefined, '', undefined, 'evolve');
+                    },
+                  },
+                  {
+                    id: 'builtin:dom-picker',
+                    badge: 'Web',
+                    label: 'Pick Web DOM Element (Cmd+Shift+D)',
+                    run: () => {
+                      setCommandPaletteOpen(false);
+                      void triggerDomPicker();
+                    },
+                  },
+                  {
+                    id: 'builtin:slot-picker',
+                    badge: 'UI',
+                    label: 'Pick Browser Shell Slot (Cmd+Shift+E)',
+                    run: () => {
+                      setCommandPaletteOpen(false);
+                      setInspectMode(true);
+                    },
+                  },
+                  {
+                    id: 'builtin:studio',
+                    badge: 'Studio',
+                    label: 'Open Evolution Studio (Genes · Emergence · MCP · Git)',
+                    run: () => {
+                      setCommandPaletteOpen(false);
+                      openStudioTab();
+                    },
+                  },
+                  {
+                    id: 'builtin:rollback',
+                    badge: 'Git',
+                    label: 'Rollback to Previous Time Machine Snapshot',
+                    run: () => {
+                      setCommandPaletteOpen(false);
+                      void handleRollback();
+                    },
+                  },
+                  ...tabs.map((tab) => ({
+                    id: `tab:${tab.id}`,
+                    badge: 'Tab',
+                    label: `${tab.title || tab.url}`,
+                    run: () => {
+                      setCommandPaletteOpen(false);
+                      void window.emergent.tabs.activate(tab.id);
+                    },
+                  })),
+                ].filter((item) => !q || item.label.toLowerCase().includes(q) || item.badge.toLowerCase().includes(q));
+
+                if (items.length === 0) {
+                  return <div style={{ padding: 14, textAlign: 'center', color: 'var(--muted)', fontSize: 12.5 }}>일치하는 명령이 없습니다.</div>;
+                }
+                return items.slice(0, 14).map((item) => (
+                  <button
+                    key={item.id}
+                    className="omnibox-item"
+                    onClick={item.run}
+                  >
+                    <span style={{ fontWeight: 550, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      {item.label}
+                    </span>
+                    <span className="badge">{item.badge}</span>
+                  </button>
+                ));
+              })()}
             </div>
           </div>
         </div>

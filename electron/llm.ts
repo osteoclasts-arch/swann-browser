@@ -102,7 +102,7 @@ STRICT SDK CONTRACT (ONLY these exact members exist on props.sdk; invalid member
 - sdk.storage: get(key), set(key, value)
 - sdk.bus: emit(event, payload?), on(event, cb), registerCapability(name, fn), invoke(name, args?)
   * Built-in browser events: "browser:tabCreated", "browser:tabClosed", "browser:tabActivated", "browser:navigated"
-- sdk.ui: showToast(msg), openEvolution(existingGeneId?)
+- sdk.ui: showToast(msg), openEvolution(existingGeneId?), registerCommand(id, label, fn) (exposes command in Cmd+K Command Palette)
 
 EDITING RULE: When modifying an existing Gene, PRESERVE all of its existing features, slot, and layout unless the user explicitly asks to remove or move them. Only add or refine what the user asked for.
 

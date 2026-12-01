@@ -4,6 +4,8 @@ import os from 'node:os';
 import crypto from 'node:crypto';
 import vm from 'node:vm';
 import { execFileSync } from 'node:child_process';
+import React from 'react';
+import { renderToStaticMarkup } from 'react-dom/server';
 import type * as EsbuildType from 'esbuild';
 import { safeStorage } from 'electron';
 import type {
@@ -174,7 +176,7 @@ const VALID_SDK_MEMBERS: Record<string, Set<string>> = {
   ai: new Set(['classify', 'complete']),
   storage: new Set(['get', 'set']),
   bus: new Set(['emit', 'on', 'registerCapability', 'invoke']),
-  ui: new Set(['showToast', 'openEvolution']),
+  ui: new Set(['showToast', 'openEvolution', 'registerCommand']),
 };
 
 export function validateGeneSdkContract(code: string): string | null {
@@ -193,60 +195,108 @@ export function validateGeneSdkContract(code: string): string | null {
   return errors.length ? Array.from(new Set(errors)).join('\n') : null;
 }
 
+function buildSmokeMockSdk(populated: boolean) {
+  return {
+    tabs: {
+      list: populated
+        ? [
+            {
+              id: 'smoke-tab-1',
+              title: 'React Docs',
+              url: 'https://react.dev',
+              loading: false,
+              canGoBack: false,
+              canGoForward: false,
+              memoryMB: 128,
+            },
+            {
+              id: 'smoke-tab-2',
+              title: 'GitHub',
+              url: 'https://github.com',
+              loading: false,
+              canGoBack: false,
+              canGoForward: false,
+              memoryMB: 96,
+            },
+          ]
+        : [],
+      activeTabId: populated ? 'smoke-tab-1' : '',
+      create: async () => ({ id: 'smoke-new', title: 'New', url: 'emergent://newtab', loading: false }),
+      activate: async () => {},
+      close: async () => {},
+      navigate: async () => {},
+    },
+    web: {
+      inspectActive: async () => null,
+      runAgent: async () => ({ ok: true, summary: '', steps: [] }),
+    },
+    mcp: {
+      listTools: async () => [],
+      callTool: async () => ({ ok: true, content: {} }),
+    },
+    system: {
+      getMetrics: async () => ({
+        appMemoryMB: 210,
+        processCount: 4,
+        cpuPercent: 1.5,
+        systemTotalGB: 16,
+        systemUsedGB: 8.5,
+        systemUsedPercent: 53,
+        breakdown: [{ type: 'Tab', memoryMB: 120, count: 2 }],
+      }),
+    },
+    ai: {
+      classify: async () => ({ 'smoke-tab-1': 'Dev', 'smoke-tab-2': 'Dev' }),
+      complete: async () => 'ok',
+    },
+    storage: {
+      get: async () => null,
+      set: async () => {},
+    },
+    bus: {
+      emit: () => {},
+      on: () => () => {},
+      registerCapability: () => {},
+      invoke: async () => null,
+    },
+    ui: {
+      showToast: () => {},
+      openEvolution: () => {},
+      registerCommand: () => () => {},
+    },
+  };
+}
+
 export function smokeVerifyGeneBundle(bundle: string): string | null {
   if (!bundle.trim()) return 'Empty bundle output';
   try {
-    class StubComponent {
-      props: unknown;
-      constructor(props: unknown) {
-        this.props = props;
-      }
-      setState() {}
-      render() {
-        return null;
-      }
-    }
-    const reactStub = {
-      createElement: () => null,
-      cloneElement: () => null,
-      isValidElement: () => false,
-      Fragment: Symbol('Fragment'),
-      StrictMode: Symbol('StrictMode'),
-      Suspense: Symbol('Suspense'),
-      Component: StubComponent,
-      PureComponent: StubComponent,
-      Children: { map: () => [], forEach: () => {}, count: () => 0, toArray: () => [] },
-      createContext: (defaultValue: unknown) => ({
-        Provider: () => null,
-        Consumer: () => null,
-        _currentValue: defaultValue,
-      }),
-      useContext: () => undefined,
-      useState: (v: unknown) => [typeof v === 'function' ? (v as () => unknown)() : v, () => {}],
-      useReducer: (_r: unknown, v: unknown) => [v, () => {}],
-      useEffect: () => {},
-      useLayoutEffect: () => {},
-      useMemo: (fn: () => unknown) => fn(),
-      useCallback: (fn: unknown) => fn,
-      useRef: (v: unknown) => ({ current: v }),
-      useId: () => ':r0:',
-      memo: (c: unknown) => c,
-      forwardRef: (c: unknown) => c,
+    const mod: { exports: Record<string, unknown> | React.ComponentType<{ sdk: unknown }> } = {
+      exports: {},
     };
-    const mod: { exports: Record<string, unknown> | ((...args: unknown[]) => unknown) } = { exports: {} };
     const customRequire = (id: string) => {
-      if (id === 'react') return reactStub;
+      if (id === 'react') return React;
       throw new Error(`Disallowed import "${id}" — Tier 1 Genes may only import from "react".`);
     };
     const wrapped = `(function(require, module, exports, React) {\n${bundle}\n})`;
-    const fn = vm.runInNewContext(wrapped, { console: { log() {}, warn() {}, error() {} } }, { timeout: 250 });
-    fn(customRequire, mod, mod.exports, reactStub);
+    const fn = vm.runInNewContext(
+      wrapped,
+      { console: { log() {}, warn() {}, error() {} }, setTimeout, clearTimeout, setInterval, clearInterval },
+      { timeout: 250 }
+    );
+    fn(customRequire, mod, mod.exports, React);
     const exported =
       typeof mod.exports === 'function'
         ? mod.exports
-        : (mod.exports as { default?: unknown }).default;
+        : (mod.exports as { default?: React.ComponentType<{ sdk: unknown }> }).default;
     if (typeof exported !== 'function') {
       return 'Gene must export a default React component function (export default function ...).';
+    }
+
+    // Real React render smoke test across BOTH populated and empty-tab edge cases!
+    for (const populated of [true, false]) {
+      renderToStaticMarkup(
+        React.createElement(exported, { sdk: buildSmokeMockSdk(populated) })
+      );
     }
     return null;
   } catch (err) {

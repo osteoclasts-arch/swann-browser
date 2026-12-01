@@ -4,7 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import Module from 'node:module';
 import React from 'react';
-import { renderToStaticMarkup } from 'react-dom/server';
+import * as ReactDomServer from 'react-dom/server';
+const { renderToStaticMarkup } = ReactDomServer;
 import * as esbuild from 'esbuild';
 
 const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'emergent-verify-'));
@@ -18,6 +19,8 @@ Module._load = function (request, parent, isMain) {
     };
   }
   if (request === 'esbuild') return esbuild;
+  if (request === 'react') return React;
+  if (request === 'react-dom/server') return ReactDomServer;
   return origLoad.apply(this, arguments);
 };
 
@@ -32,7 +35,7 @@ const built = await esbuild.build({
   bundle: true,
   platform: 'node',
   format: 'cjs',
-  external: ['electron', 'esbuild'],
+  external: ['electron', 'esbuild', 'react', 'react-dom'],
   outdir: path.join(tmpHome, 'compiled'),
   write: true,
 });
@@ -459,6 +462,28 @@ const ctxGene = await store.compileGeneSource(
 );
 assert.equal(ctxGene.error, undefined, `Smoke verifier should accept createContext: ${ctxGene.error}`);
 console.log('✓ 14. Custom blocked domains, Watchdog crash-loop state machine & React createContext smoke check verified');
+
+// 15. Real React Render-Time Smoke Verification (catches empty-tab crashes BEFORE Git commit!) + Command Palette & Safe Mode
+const crashOnEmptyTabs = await store.compileGeneSource(
+  'import React from "react"; export default function Fragile({ sdk }: any) { return <div>{sdk.tabs.list[0].title.toUpperCase()}</div>; }',
+  'fragile-empty-tabs'
+);
+assert.ok(
+  crashOnEmptyTabs.error && /Sandbox Smoke Test Failed/i.test(crashOnEmptyTabs.error),
+  'Render smoke test must catch crashes when tabs.list is empty'
+);
+
+const cmdGene = await store.compileGeneSource(
+  'import React, { useEffect } from "react"; export default function CmdGene({ sdk }: any) { useEffect(() => sdk.ui.registerCommand("ping", "Ping Test", () => "pong"), []); return <div>Cmd OK ({sdk.tabs.list.length})</div>; }',
+  'cmd-gene'
+);
+assert.equal(cmdGene.error, undefined, `registerCommand Gene should pass contract & render smoke: ${cmdGene.error}`);
+
+const appSrc = fs.readFileSync(path.resolve('src/App.tsx'), 'utf8');
+assert.ok(appSrc.includes('Tier 0 Safe Mode'), 'App must render Safe Mode recovery ribbon');
+assert.ok(appSrc.includes('commandPaletteOpen'), 'App must support Cmd+K Command Palette');
+assert.ok(geneHostSrc.includes('timed out after 15s'), 'GeneHost must enforce 15s timeout on cross-sandbox RPC');
+console.log('✓ 15. Render-time empty-tab smoke test, registerCommand, Cmd+K Command Palette, Safe Mode UI & RPC timeouts verified');
 
 fs.rmSync(tmpHome, { recursive: true, force: true });
 console.log('ALL EMERGENT v0.3.0 LAUNCH CHECKS PASSED!');
