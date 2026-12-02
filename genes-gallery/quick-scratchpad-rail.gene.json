@@ -1,0 +1,22 @@
+{
+  "format": "emergent-gene-v1",
+  "manifest": {
+    "id": "quick-scratchpad-rail",
+    "name": "Quick Scratchpad & Note Export",
+    "version": "1.0.0",
+    "sdkVersion": 1,
+    "origin": "gallery",
+    "tier": 1,
+    "kind": ["ui"],
+    "description": "웹 리서치 중 현재 페이지 링크와 메모를 빠르게 기록하고 로컬 마크다운 노트로 저장하는 우측 사이드바입니다.",
+    "createdFromPrompt": "오른쪽 사이드바에 현재 URL을 바로 붙여넣고 저장할 수 있는 퀵 메모장 만들어줘",
+    "enabled": true,
+    "sandboxMode": "iframe",
+    "slots": { "mount": "right-rail" },
+    "permissions": ["tabs:read", "storage:local", "mcp:call"],
+    "riskLevel": 2,
+    "createdAt": "2026-01-01T00:00:00.000Z",
+    "updatedAt": "2026-01-01T00:00:00.000Z"
+  },
+  "code": "import React, { useEffect, useState } from 'react';\n\nexport default function QuickScratchpadRail({ sdk }: { sdk: any }) {\n  const [text, setText] = useState('');\n  const [savedAt, setSavedAt] = useState('');\n\n  const tabs = Array.isArray(sdk?.tabs?.list) ? sdk.tabs.list : [];\n  const active = tabs.find((t: any) => t.id === sdk?.tabs?.activeTabId);\n\n  useEffect(() => {\n    sdk.storage.get('scratchpad').then((v: unknown) => {\n      if (typeof v === 'string') setText(v);\n    }).catch(() => {});\n  }, []);\n\n  const update = (next: string) => {\n    setText(next);\n    sdk.storage.set('scratchpad', next).catch(() => {});\n    setSavedAt(new Date().toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit' }));\n  };\n\n  const clipCurrentTab = () => {\n    if (!active) return;\n    const line = `- [${active.title || active.url}](${active.url})`;\n    update(text ? `${text}\\n${line}` : line);\n  };\n\n  const exportMarkdown = async () => {\n    if (!text.trim()) return;\n    const filename = `scratchpad-${new Date().toISOString().slice(0, 10)}.md`;\n    const res = await sdk.mcp.callTool('emergent-local', 'save_note', { filename, content: text });\n    if (res?.ok) sdk.ui.showToast(`로컬 노트 저장 완료: ${filename}`);\n    else sdk.ui.showToast(`노트 저장 실패: ${res?.error || '오류'}`);\n  };\n\n  return (\n    <div style={{ display: 'flex', flexDirection: 'column', gap: 8, padding: 10, color: 'var(--text, #0f172a)' }}>\n      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>\n        <strong style={{ fontSize: 12.5 }}>Quick Scratchpad</strong>\n        {savedAt && <span style={{ fontSize: 10.5, color: 'var(--muted, #64748b)' }}>{savedAt}</span>}\n      </div>\n      <textarea\n        value={text}\n        onChange={(e) => update(e.target.value)}\n        placeholder=\"리서치 메모를 입력하세요...\"\n        style={{\n          width: '100%',\n          minHeight: 150,\n          padding: 8,\n          borderRadius: 10,\n          border: '0.5px solid var(--border, rgba(15,23,42,0.12))',\n          background: 'var(--well-bg, rgba(15,23,42,0.04))',\n          color: 'var(--text, #0f172a)',\n          fontSize: 12,\n          lineHeight: 1.5,\n          resize: 'vertical',\n          outline: 'none',\n        }}\n      />\n      <div style={{ display: 'flex', gap: 6 }}>\n        <button\n          onClick={clipCurrentTab}\n          style={{\n            flex: 1,\n            height: 26,\n            borderRadius: 999,\n            border: '0.5px solid var(--border, rgba(15,23,42,0.14))',\n            background: 'var(--glass-bg, rgba(255,255,255,0.6))',\n            color: 'var(--text, #0f172a)',\n            fontSize: 11,\n            fontWeight: 600,\n            cursor: 'pointer',\n          }}\n        >\n          + 현재 탭 링크\n        </button>\n        <button\n          onClick={exportMarkdown}\n          style={{\n            flex: 1,\n            height: 26,\n            borderRadius: 999,\n            border: 'none',\n            background: 'var(--accent, #007aff)',\n            color: '#fff',\n            fontSize: 11,\n            fontWeight: 600,\n            cursor: 'pointer',\n          }}\n        >\n          .md 저장\n        </button>\n      </div>\n    </div>\n  );\n}\n"
+}

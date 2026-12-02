@@ -192,6 +192,11 @@ export function validateGeneSdkContract(code: string): string | null {
       errors.push(`Invalid SDK member "sdk.${ns}.${member}" (allowed on sdk.${ns}: ${Array.from(allowed).join(', ')})`);
     }
   }
+  if (/\b(?:window\.)?(?:confirm|alert|prompt)\s*\(/.test(code)) {
+    errors.push(
+      'window.confirm/alert/prompt are blocked inside sandbox="allow-scripts" iframes. Render inline React confirmation buttons instead.'
+    );
+  }
   return errors.length ? Array.from(new Set(errors)).join('\n') : null;
 }
 

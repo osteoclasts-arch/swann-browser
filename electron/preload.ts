@@ -67,6 +67,8 @@ const api: EmergentBridge = {
     exportGene: (id: string) => ipcRenderer.invoke('genes:export', id),
     auditGene: (bundle: GeneExportBundle) => ipcRenderer.invoke('genes:audit', bundle),
     importGene: (bundle: GeneExportBundle) => ipcRenderer.invoke('genes:import', bundle),
+    listGallery: () => ipcRenderer.invoke('genes:listGallery'),
+    installGallery: (id: string) => ipcRenderer.invoke('genes:installGallery', id),
     checkCompatibility: () => ipcRenderer.invoke('genes:checkCompatibility'),
     migrateGene: (id: string) => ipcRenderer.invoke('genes:migrateGene', id),
     onUpdate: (cb: (genes: CompiledGene[]) => void) => {

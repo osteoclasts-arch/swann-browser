@@ -1,0 +1,22 @@
+{
+  "format": "emergent-gene-v1",
+  "manifest": {
+    "id": "duplicate-tab-cleaner",
+    "name": "Duplicate Tab Cleaner",
+    "version": "1.0.0",
+    "sdkVersion": 1,
+    "origin": "gallery",
+    "tier": 1,
+    "kind": ["ui"],
+    "description": "같은 URL로 중복 열려 있는 탭을 자동 감지해 원클릭으로 정리하는 하단 유틸리티 바입니다.",
+    "createdFromPrompt": "중복으로 열린 탭을 찾아서 한 번에 정리해주는 바 만들어줘",
+    "enabled": true,
+    "sandboxMode": "iframe",
+    "slots": { "mount": "bottom-bar" },
+    "permissions": ["tabs:read", "tabs:write"],
+    "riskLevel": 0,
+    "createdAt": "2026-01-01T00:00:00.000Z",
+    "updatedAt": "2026-01-01T00:00:00.000Z"
+  },
+  "code": "import React, { useMemo } from 'react';\n\nexport default function DuplicateTabCleaner({ sdk }: { sdk: any }) {\n  const tabs = Array.isArray(sdk?.tabs?.list) ? sdk.tabs.list : [];\n  const dupes = useMemo(() => {\n    const seen = new Set<string>();\n    const res: any[] = [];\n    for (const t of tabs) {\n      const key = (t.url || '').replace(/#.*$/, '');\n      if (!key || key.startsWith('emergent://')) continue;\n      if (seen.has(key)) res.push(t);\n      else seen.add(key);\n    }\n    return res;\n  }, [tabs]);\n\n  const cleanDupes = () => {\n    for (const d of dupes) sdk.tabs.close(d.id);\n    sdk.ui.showToast(`중복 탭 ${dupes.length}개를 정리했습니다.`);\n  };\n\n  return (\n    <div\n      style={{\n        display: 'flex',\n        alignItems: 'center',\n        justifyContent: 'space-between',\n        padding: '6px 12px',\n        background: 'var(--glass-bg, rgba(255,255,255,0.55))',\n        color: 'var(--text, #0f172a)',\n        fontSize: 12,\n      }}\n    >\n      <span>\n        열린 탭 <strong>{tabs.length}</strong>개 · 중복 탭 <strong>{dupes.length}</strong>개\n      </span>\n      <button\n        disabled={dupes.length === 0}\n        onClick={cleanDupes}\n        style={{\n          height: 24,\n          padding: '0 10px',\n          borderRadius: 999,\n          border: 'none',\n          background: dupes.length > 0 ? 'var(--accent, #007aff)' : 'var(--well-bg, rgba(15,23,42,0.08))',\n          color: dupes.length > 0 ? '#fff' : 'var(--muted, #64748b)',\n          fontSize: 11,\n          fontWeight: 600,\n          cursor: dupes.length > 0 ? 'pointer' : 'default',\n        }}\n      >\n        {dupes.length > 0 ? `중복 ${dupes.length}개 정리` : '중복 없음'}\n      </button>\n    </div>\n  );\n}\n"
+}

@@ -213,10 +213,24 @@ export const StudioView: React.FC<StudioViewProps> = ({
   const [migratingId, setMigratingId] = useState<string | null>(null);
   const [updateRepo, setUpdateRepo] = useState('');
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [galleryGenes, setGalleryGenes] = useState<GeneExportBundle[]>([]);
+  const [installingGalleryId, setInstallingGalleryId] = useState<string | null>(null);
 
   useEffect(() => {
     window.emergent.system.getUpdateRepo().then(setUpdateRepo).catch(() => {});
+    window.emergent.genes.listGallery().then(setGalleryGenes).catch(() => {});
   }, []);
+
+  const handleInstallGallery = async (bundle: GeneExportBundle) => {
+    setInstallingGalleryId(bundle.manifest.id);
+    const res = await window.emergent.genes.installGallery(bundle.manifest.id);
+    setInstallingGalleryId(null);
+    if (res.ok) {
+      showToast(`"${bundle.manifest.name}" 스타터 Gene 설치 완료`);
+    } else {
+      showToast(`설치 실패: ${res.error || '오류'}`);
+    }
+  };
 
   const handleSaveUpdateRepo = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -397,6 +411,65 @@ export const StudioView: React.FC<StudioViewProps> = ({
             <div style={{ fontSize: 12, color: 'var(--muted-light)', padding: '0 2px' }}>
               로컬 Git 저장소 <code style={{ color: 'var(--muted)' }}>~/.emergent-browser/repo/genes</code> · 외부 Gene 설치 시 자동 보안 감사 실행
             </div>
+
+            {galleryGenes.length > 0 && (
+              <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <strong style={{ fontSize: 13.5 }}>검증된 스타터 Gene 갤러리 ({galleryGenes.length})</strong>
+                  <span style={{ fontSize: 11.5, color: 'var(--muted)' }}>원클릭 설치 · 기존 사용자 코드 덮어쓰기 방지</span>
+                </div>
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(auto-fill, minmax(230px, 1fr))',
+                    gap: 8,
+                  }}
+                >
+                  {galleryGenes.map((item) => {
+                    const alreadyInstalled = genes.some((g) => g.manifest.id === item.manifest.id);
+                    return (
+                      <div
+                        key={item.manifest.id}
+                        style={{
+                          padding: '10px 12px',
+                          borderRadius: 12,
+                          background: 'var(--well-bg, rgba(15,23,42,0.035))',
+                          border: '0.5px solid var(--border-subtle)',
+                          display: 'flex',
+                          flexDirection: 'column',
+                          justifyContent: 'space-between',
+                          gap: 8,
+                        }}
+                      >
+                        <div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            <strong style={{ fontSize: 12.5 }}>{item.manifest.name}</strong>
+                            <span className="badge accent" style={{ fontSize: 10 }}>
+                              {item.manifest.web ? 'web' : item.manifest.slots.mount}
+                            </span>
+                          </div>
+                          <div style={{ fontSize: 11.5, color: 'var(--muted)', marginTop: 4, lineHeight: 1.4 }}>
+                            {item.manifest.description}
+                          </div>
+                        </div>
+                        <button
+                          className={`pill-btn ${alreadyInstalled ? 'quiet' : 'primary'}`}
+                          style={{ height: 26, fontSize: 11, alignSelf: 'flex-start' }}
+                          disabled={installingGalleryId === item.manifest.id}
+                          onClick={() => handleInstallGallery(item)}
+                        >
+                          {installingGalleryId === item.manifest.id
+                            ? '설치 중...'
+                            : alreadyInstalled
+                              ? '+ 사본 설치'
+                              : '+ 바로 설치'}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {genes.length === 0 ? (
               <div className="card" style={{ textAlign: 'center', padding: 42 }}>

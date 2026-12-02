@@ -106,7 +106,14 @@ STRICT SDK CONTRACT (ONLY these exact members exist on props.sdk; invalid member
 
 EDITING RULE: When modifying an existing Gene, PRESERVE all of its existing features, slot, and layout unless the user explicitly asks to remove or move them. Only add or refine what the user asked for.
 
-Code rules: ONLY import from 'react'. Style with clean Apple Liquid Glass (macOS Tahoe) aesthetics using CSS vars: var(--glass-bg), var(--glass-shadow-sm), var(--well-bg), var(--text), var(--muted), var(--accent), var(--accent-soft), var(--border), var(--border-subtle), var(--danger). Avoid heavy 1px white borders or cartoon emojis; prefer crisp 0.5px subtle borders, recessed wells, and refined spacing.`;
+SANDBOX & LAYOUT RULES (CRITICAL):
+- NEVER call window.confirm(), window.alert(), or window.prompt() — they are blocked in sandbox="allow-scripts" iframes. Always render inline React confirmation UI (e.g., "정리할까요? [예] [아니오]").
+- Always guard arrays/fields defensively (e.g., \`(sdk.tabs.list || [])\`, \`tab.memoryMB ?? 0\`).
+- Slot dimensions:
+  * \`left-rail\` / \`right-rail\`: max width 264px, vertical scroll, compact cards with \`minWidth: 0\` and \`overflow: hidden; textOverflow: ellipsis\`.
+  * \`bottom-bar\`: compact single-row horizontal flex bar (~38–44px height) with concise pills/buttons (use an expandable inline popover/drawer only when clicked).
+  * \`top-bar\` / \`tab-strip\`: compact horizontal strip, no tall blocks.
+- ONLY import from 'react'. Style with clean Apple Liquid Glass (macOS Tahoe) aesthetics using CSS vars: var(--glass-bg), var(--glass-shadow-sm), var(--well-bg), var(--text), var(--muted), var(--accent), var(--accent-soft), var(--border), var(--border-subtle), var(--danger). Avoid heavy 1px white borders or cartoon emojis; prefer crisp 0.5px subtle borders, recessed wells, and refined spacing.`;
 
 const FALLBACK_LATEST_MODELS: Record<LLMProvider, string[]> = {
   gemini: ['gemini-4-neon', 'gemini-4-carbon', 'gemini-3.8-flash', 'gemini-2.5-flash'],
@@ -400,6 +407,127 @@ export async function callLLMStream(
 
 export async function callLLM(systemPrompt: string, userPrompt: string): Promise<string> {
   return callLLMStream(systemPrompt, userPrompt);
+}
+
+/**
+ * Multimodal Vision LLM call for the Autonomous Web Action Agent.
+ * Sends a live viewport JPEG screenshot alongside DOM/accessibility text across
+ * Anthropic, Gemini, OpenAI, and Ollama, falling back cleanly to text-only if unavailable.
+ */
+export async function callLLMVision(
+  systemPrompt: string,
+  userPrompt: string,
+  imageBase64?: string,
+  mimeType: 'image/jpeg' | 'image/png' = 'image/jpeg'
+): Promise<string> {
+  if (!imageBase64) return callLLM(systemPrompt, userPrompt);
+
+  const cfg = getLLMConfig();
+  const apiKey = getResolvedApiKey();
+  if (cfg.provider === 'demo') throw new Error('DEMO_MODE');
+
+  const model = await resolveModelName(cfg.provider, cfg.model, apiKey, cfg.ollamaUrl);
+
+  try {
+    if (cfg.provider === 'anthropic') {
+      if (!apiKey) throw new Error('Anthropic API key is not configured.');
+      const res = await fetch('https://api.anthropic.com/v1/messages', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
+        body: JSON.stringify({
+          model,
+          max_tokens: 2048,
+          system: systemPrompt,
+          messages: [
+            {
+              role: 'user',
+              content: [
+                { type: 'image', source: { type: 'base64', media_type: mimeType, data: imageBase64 } },
+                { type: 'text', text: userPrompt },
+              ],
+            },
+          ],
+        }),
+      });
+      if (!res.ok) throw new Error(`Anthropic Vision (${res.status}): ${await res.text()}`);
+      const data = (await res.json()) as { content?: Array<{ type?: string; text?: string }> };
+      return (data.content || []).map((c) => c.text || '').join('');
+    }
+
+    if (cfg.provider === 'gemini') {
+      if (!apiKey) throw new Error('Gemini API key is not configured.');
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          systemInstruction: { parts: [{ text: systemPrompt }] },
+          contents: [
+            {
+              role: 'user',
+              parts: [
+                { inlineData: { mimeType, data: imageBase64 } },
+                { text: userPrompt },
+              ],
+            },
+          ],
+          generationConfig: { temperature: 0.2 },
+        }),
+      });
+      if (!res.ok) throw new Error(`Gemini Vision (${res.status}): ${await res.text()}`);
+      const data = (await res.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
+      return data.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
+    }
+
+    if (cfg.provider === 'openai') {
+      if (!apiKey) throw new Error('OpenAI API key is not configured.');
+      const res = await fetch('https://api.openai.com/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+        body: JSON.stringify({
+          model,
+          temperature: 0.2,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            {
+              role: 'user',
+              content: [
+                { type: 'image_url', image_url: { url: `data:${mimeType};base64,${imageBase64}`, detail: 'low' } },
+                { type: 'text', text: userPrompt },
+              ],
+            },
+          ],
+        }),
+      });
+      if (!res.ok) throw new Error(`OpenAI Vision (${res.status}): ${await res.text()}`);
+      const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
+      return data.choices?.[0]?.message?.content || '';
+    }
+
+    if (cfg.provider === 'ollama') {
+      const base = (cfg.ollamaUrl || 'http://localhost:11434').replace(/\/$/, '');
+      const res = await fetch(`${base}/api/chat`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model,
+          stream: false,
+          messages: [
+            { role: 'system', content: systemPrompt },
+            { role: 'user', content: userPrompt, images: [imageBase64] },
+          ],
+        }),
+      });
+      if (!res.ok) throw new Error(`Ollama Vision (${res.status}): ${await res.text()}`);
+      const data = (await res.json()) as { message?: { content?: string } };
+      return data.message?.content || '';
+    }
+  } catch {
+    // Graceful fallback to text-only DOM snapshot if model does not support vision
+    return callLLM(systemPrompt, userPrompt);
+  }
+
+  return callLLM(systemPrompt, userPrompt);
 }
 
 export function parseEvolutionResponse(raw: string): GeneratedGenePayload {

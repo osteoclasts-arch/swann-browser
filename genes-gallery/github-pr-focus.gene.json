@@ -1,0 +1,26 @@
+{
+  "format": "emergent-gene-v1",
+  "manifest": {
+    "id": "github-pr-focus",
+    "name": "GitHub Clean Code Focus",
+    "version": "1.0.0",
+    "sdkVersion": 1,
+    "origin": "gallery",
+    "tier": 1,
+    "kind": ["web"],
+    "description": "GitHub 코드·PR 화면의 여백을 넓히고 가독성을 높이는 CSS Web Gene입니다.",
+    "createdFromPrompt": "GitHub 코드와 PR 화면을 더 넓고 깔끔하게 보이도록 개조해줘",
+    "enabled": true,
+    "sandboxMode": "iframe",
+    "slots": { "mount": "overlay" },
+    "web": {
+      "urlPatterns": ["*://github.com/*"],
+      "css": ".container-xl, .container-lg { max-width: 1440px !important; } .blob-code-inner { font-size: 13px !important; line-height: 1.55 !important; }"
+    },
+    "permissions": ["web:modify"],
+    "riskLevel": 1,
+    "createdAt": "2026-01-01T00:00:00.000Z",
+    "updatedAt": "2026-01-01T00:00:00.000Z"
+  },
+  "code": "import React from 'react';\nexport default function GitHubCleanFocus() { return null; }\n"
+}

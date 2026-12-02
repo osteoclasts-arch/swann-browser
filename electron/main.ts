@@ -1210,6 +1210,53 @@ function registerIpcHandlers() {
     return saved;
   });
 
+  ipcMain.handle('genes:listGallery', () => {
+    const galleryDir = path.join(__dirname, '../genes-gallery');
+    if (!fs.existsSync(galleryDir)) return [];
+    const files = fs.readdirSync(galleryDir).filter((f) => f.endsWith('.gene.json')).sort();
+    const out: GeneExportBundle[] = [];
+    for (const file of files) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(path.join(galleryDir, file), 'utf8')) as GeneExportBundle;
+        if (parsed?.format === 'emergent-gene-v1' && parsed.manifest && parsed.code) {
+          out.push(parsed);
+        }
+      } catch {
+        // skip malformed
+      }
+    }
+    return out;
+  });
+
+  ipcMain.handle('genes:installGallery', async (_e, id: string) => {
+    const galleryDir = path.join(__dirname, '../genes-gallery');
+    if (!fs.existsSync(galleryDir)) return { ok: false, error: '갤러리 디렉터리를 찾을 수 없습니다.' };
+    const files = fs.readdirSync(galleryDir).filter((f) => f.endsWith('.gene.json'));
+    let bundle: GeneExportBundle | null = null;
+    for (const file of files) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(path.join(galleryDir, file), 'utf8')) as GeneExportBundle;
+        if (parsed?.manifest?.id === id) {
+          bundle = parsed;
+          break;
+        }
+      } catch {
+        // ignore
+      }
+    }
+    if (!bundle) return { ok: false, error: `갤러리 Gene "${id}"을 찾을 수 없습니다.` };
+
+    lastGeneMutationAt = Date.now();
+    const safeId = resolveNonCollidingImportId(bundle.manifest.id);
+    const saved = await saveGene(
+      { ...bundle.manifest, id: safeId, origin: 'gallery', enabled: true },
+      bundle.code,
+      `install(gallery): ${bundle.manifest.name}`
+    );
+    if (saved.ok) await broadcastGenes();
+    return saved;
+  });
+
   ipcMain.handle('genes:checkCompatibility', async () => {
     const report = await runUpgradeGuard(app.getVersion(), true);
     await broadcastGenes();

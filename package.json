@@ -17,12 +17,15 @@
     "dev": "node scripts/dev.mjs",
     "start": "npm run build && electron .",
     "dist:mac": "npm run build && CSC_IDENTITY_AUTO_DISCOVERY=false npx --yes electron-builder --mac dmg --publish never",
-    "dist:mac:signed": "npm run build && npx --yes electron-builder --mac dmg --publish never"
+    "dist:mac:signed": "npm run build && npx --yes electron-builder --mac dmg -c.mac.hardenedRuntime=true -c.mac.gatekeeperAssess=true --publish never",
+    "dist:win": "npm run build && npx --yes electron-builder --win nsis --publish never",
+    "dist:linux": "npm run build && npx --yes electron-builder --linux AppImage --publish never"
   },
   "build": {
     "appId": "dev.immanuel.browser",
     "productName": "Immanuel Browser",
     "copyright": "Copyright © 2026 Immanuel Browser Contributors",
+    "afterSign": "scripts/notarize.cjs",
     "publish": null,
     "directories": {
       "output": "release"
@@ -30,6 +33,7 @@
     "files": [
       "dist/**/*",
       "dist-electron/**/*",
+      "genes-gallery/**/*",
       "package.json"
     ],
     "mac": {
@@ -52,6 +56,29 @@
     },
     "dmg": {
       "title": "Immanuel Browser"
+    },
+    "win": {
+      "icon": "build/icon.png",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true
+    },
+    "linux": {
+      "icon": "build/icon.png",
+      "category": "Network;WebBrowser",
+      "target": [
+        {
+          "target": "AppImage",
+          "arch": ["x64"]
+        }
+      ]
     }
   },
   "dependencies": {

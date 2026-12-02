@@ -1,5 +1,5 @@
 import type { WebContents } from 'electron';
-import { callLLM } from './llm';
+import { callLLMVision } from './llm';
 import { getBlockedDomains, getLLMConfig } from './store';
 import { callMcpTool, listAllMcpTools } from './mcp-host';
 import type {
@@ -268,8 +268,23 @@ export interface WebAgentController {
 
 interface PlannedAgentAction {
   thought: string;
-  action: 'click' | 'type' | 'scroll' | 'navigate' | 'newTab' | 'switchTab' | 'mcpTool' | 'done';
+  action:
+    | 'click'
+    | 'clickPoint'
+    | 'type'
+    | 'pressKey'
+    | 'scroll'
+    | 'wait'
+    | 'navigate'
+    | 'newTab'
+    | 'switchTab'
+    | 'mcpTool'
+    | 'done';
   ref?: string;
+  x?: number;
+  y?: number;
+  key?: string;
+  ms?: number;
   text?: string;
   submit?: boolean;
   direction?: 'down' | 'up';
@@ -281,17 +296,39 @@ interface PlannedAgentAction {
   summary?: string;
 }
 
+async function captureViewportJpeg(wc: WebContents): Promise<{ base64: string; width: number; height: number } | null> {
+  try {
+    const img = await wc.capturePage();
+    if (img.isEmpty()) return null;
+    const orig = img.getSize();
+    const resized = orig.width > 1024 ? img.resize({ width: 1024, quality: 'good' }) : img;
+    const size = resized.getSize();
+    return {
+      base64: resized.toJPEG(72).toString('base64'),
+      width: size.width,
+      height: size.height,
+    };
+  } catch {
+    return null;
+  }
+}
+
 const SENSITIVE_ACTION_RE =
   /(결제|구매|주문|송금|이체|삭제|탈퇴|전송|제출|발송|보내기|승인|buy|purchase|checkout|pay|order|delete|remove|submit|send|transfer|confirm)/i;
 
-const WEB_AGENT_SYSTEM_PROMPT = `You are the Web Action Agent inside "창발모델 (Emergent Browser)", operating directly inside the user's real Chromium browser tabs with optional MCP tools.
-Given the user's goal, current active page snapshot (with element refs like e1, e2...), open tabs, and available MCP tools, choose the single best NEXT action.
+const WEB_AGENT_SYSTEM_PROMPT = `You are the Vision + DOM Autonomous Web Action Agent inside "Immanuel Browser", operating directly inside the user's real Chromium browser tabs with optional MCP tools.
+You receive BOTH a live screenshot of the current viewport AND a structured DOM snapshot (element refs e1, e2...), open tabs, and MCP tools.
+Choose the single best NEXT action.
 
 Return ONLY valid JSON:
 {
   "thought": "짧은 한글 판단 이유",
-  "action": "click" | "type" | "scroll" | "navigate" | "newTab" | "switchTab" | "mcpTool" | "done",
+  "action": "click" | "clickPoint" | "type" | "pressKey" | "scroll" | "wait" | "navigate" | "newTab" | "switchTab" | "mcpTool" | "done",
   "ref": "e1",
+  "x": 320,
+  "y": 240,
+  "key": "Enter" | "Escape" | "Tab",
+  "ms": 1200,
   "text": "입력할 텍스트",
   "submit": false,
   "direction": "down" | "up",
@@ -304,9 +341,11 @@ Return ONLY valid JSON:
 }
 
 Rules:
-- If the goal can already be answered from the current page text, return action="done" with a crisp Korean summary immediately.
+- Prefer DOM "click" with "ref" whenever available; use "clickPoint" (normalized screenshot x, y coordinates) ONLY for visual/canvas/SPA controls missing from DOM refs.
+- Use "pressKey" ("Escape" to close popups/modals, "Enter" to submit) or "wait" if a dynamic SPA page is still loading.
+- If the goal can already be answered from the screenshot or page text, return action="done" with a crisp Korean summary immediately.
 - Never enter passwords or fake credentials.
-- Prefer concise, direct steps (avoid loops).`;
+- Avoid repeating a failed action verbatim; try an alternative ref, scroll, or visual clickPoint.`;
 
 let abortRequested = false;
 
@@ -379,6 +418,7 @@ export async function runWebAgentLoop(
     const snapshot = active?.wc
       ? await inspectWebContents(active.info.id, active.wc)
       : null;
+    const visionCapture = active?.wc && snapshot ? await captureViewportJpeg(active.wc) : null;
     const allTabs = controller.listTabs();
     const mcpTools = listAllMcpTools();
 
@@ -387,7 +427,7 @@ export async function runWebAgentLoop(
       `현재 단계: ${stepNum}/${limit}`,
       `열려 있는 탭 목록: ${JSON.stringify(allTabs.map((t) => ({ id: t.id, title: t.title, url: t.url })))}`,
       snapshot
-        ? `현재 활성 페이지:\nURL: ${snapshot.url}\nTitle: ${snapshot.title}\n본문 발췌:\n${snapshot.textExcerpt}\n상호작용 요소:\n${JSON.stringify(snapshot.elements)}`
+        ? `현재 활성 페이지${visionCapture ? ` (첨부 스크린샷 해상도: ${visionCapture.width}x${visionCapture.height})` : ''}:\nURL: ${snapshot.url}\nTitle: ${snapshot.title}\n본문 발췌:\n${snapshot.textExcerpt}\n상호작용 요소:\n${JSON.stringify(snapshot.elements)}`
         : '현재 활성 페이지가 내부 페이지(emergent://)입니다. 필요시 navigate 또는 switchTab을 사용하세요.',
       mcpTools.length > 0
         ? `사용 가능한 MCP 도구: ${JSON.stringify(
@@ -412,7 +452,12 @@ export async function runWebAgentLoop(
 
     let plan: PlannedAgentAction;
     try {
-      const raw = await callLLM(WEB_AGENT_SYSTEM_PROMPT, userPrompt);
+      const raw = await callLLMVision(
+        WEB_AGENT_SYSTEM_PROMPT,
+        userPrompt,
+        visionCapture?.base64,
+        'image/jpeg'
+      );
       const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
       const body = (fenced ? fenced[1] : raw).trim();
       plan = JSON.parse(body.slice(body.indexOf('{'), body.lastIndexOf('}') + 1)) as PlannedAgentAction;
@@ -542,6 +587,35 @@ export async function runWebAgentLoop(
             true
           );
           detail = `입력: [${plan.ref}] "${plan.text}"${shouldSubmit ? ' + Enter' : ''}`;
+        } else if (plan.action === 'clickPoint' && typeof plan.x === 'number' && typeof plan.y === 'number') {
+          const sx = visionCapture && visionCapture.width > 0 ? plan.x / visionCapture.width : 0.5;
+          const sy = visionCapture && visionCapture.height > 0 ? plan.y / visionCapture.height : 0.5;
+          await active.wc.executeJavaScript(
+            `(() => {
+              const px = Math.round(window.innerWidth * ${Math.max(0, Math.min(1, sx))});
+              const py = Math.round(window.innerHeight * ${Math.max(0, Math.min(1, sy))});
+              const el = document.elementFromPoint(px, py);
+              if (!el) throw new Error('해당 좌표에서 요소를 찾지 못했습니다.');
+              el.click();
+            })()`,
+            true
+          );
+          detail = `비전 좌표 클릭: (${Math.round(plan.x)}, ${Math.round(plan.y)})`;
+        } else if (plan.action === 'pressKey' && plan.key) {
+          const keyJson = JSON.stringify(plan.key);
+          await active.wc.executeJavaScript(
+            `(() => {
+              const target = document.activeElement || document.body;
+              target.dispatchEvent(new KeyboardEvent('keydown', { key: ${keyJson}, bubbles: true }));
+              target.dispatchEvent(new KeyboardEvent('keyup', { key: ${keyJson}, bubbles: true }));
+            })()`,
+            true
+          );
+          detail = `키 입력: ${plan.key}`;
+        } else if (plan.action === 'wait') {
+          const waitMs = Math.min(Math.max(plan.ms || 1200, 300), 4000);
+          await new Promise((r) => setTimeout(r, waitMs));
+          detail = `대기 ${waitMs}ms`;
         } else if (plan.action === 'scroll') {
           const delta = plan.direction === 'up' ? -600 : 600;
           await active.wc.executeJavaScript(`window.scrollBy({ top: ${delta}, behavior: 'smooth' })`, true);
@@ -549,19 +623,22 @@ export async function runWebAgentLoop(
         }
       }
 
-      // Let page settle briefly after navigation/click
+      // Let page settle briefly & verify post-action URL/title change
+      const prevUrl = active?.info.url || '';
       await new Promise((r) => setTimeout(r, 900));
+      const afterActive = controller.getActiveTab();
+      const urlDelta = afterActive && afterActive.info.url !== prevUrl ? ` → ${afterActive.info.url}` : '';
 
       const doneStep: WebAgentStep = {
         step: stepNum,
         thought: plan.thought,
         action: plan.action,
-        detail,
+        detail: `${detail}${urlDelta}`,
         status: 'done',
       };
       steps.push(doneStep);
       onStep(doneStep);
-      historyLog.push(`Step ${stepNum}: ${plan.action} -> ${detail}`);
+      historyLog.push(`Step ${stepNum}: ${plan.action} -> ${detail}${urlDelta}`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       const failStep: WebAgentStep = {

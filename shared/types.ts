@@ -376,6 +376,8 @@ export interface EmergentBridge {
     exportGene: (id: string) => Promise<GeneExportBundle | null>;
     auditGene: (bundle: GeneExportBundle) => Promise<GeneSecurityAudit>;
     importGene: (bundle: GeneExportBundle) => Promise<EvolutionResult>;
+    listGallery: () => Promise<GeneExportBundle[]>;
+    installGallery: (id: string) => Promise<EvolutionResult>;
     checkCompatibility: () => Promise<UpgradeReport>;
     migrateGene: (id: string) => Promise<EvolutionResult>;
     onUpdate: (cb: (genes: CompiledGene[]) => void) => () => void;

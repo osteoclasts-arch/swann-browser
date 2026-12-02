@@ -1,0 +1,26 @@
+{
+  "format": "emergent-gene-v1",
+  "manifest": {
+    "id": "youtube-zen-focus",
+    "name": "YouTube Zen Focus",
+    "version": "1.0.0",
+    "sdkVersion": 1,
+    "origin": "gallery",
+    "tier": 1,
+    "kind": ["web"],
+    "description": "YouTube에서 쇼츠(Shorts) 선반과 방해되는 추천 사이드바를 숨겨 영상 시청에 집중할 수 있게 합니다.",
+    "createdFromPrompt": "유튜브 쇼츠 숨기는 집중 모드 만들어줘",
+    "enabled": true,
+    "sandboxMode": "iframe",
+    "slots": { "mount": "overlay" },
+    "web": {
+      "urlPatterns": ["*://*.youtube.com/*"],
+      "css": "ytd-reel-shelf-renderer, ytd-rich-shelf-renderer[is-shorts], a[title='Shorts'], #related { display: none !important; }"
+    },
+    "permissions": ["web:modify"],
+    "riskLevel": 1,
+    "createdAt": "2026-01-01T00:00:00.000Z",
+    "updatedAt": "2026-01-01T00:00:00.000Z"
+  },
+  "code": "import React from 'react';\nexport default function YouTubeZenFocus() { return null; }\n"
+}
