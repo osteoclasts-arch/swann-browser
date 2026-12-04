@@ -3,14 +3,15 @@
 //  - browser:  백그라운드 웹 에이전트(사용자 로그인 상태 그대로). 민감한 단계는 평소처럼 이 맥의 권한 창에서 멈춘다.
 //  리서치 엔진의 웹 검색은 이 브라우저가 한다(browserSearch): 숨은 창에서 사용자 쿠키 그대로, 한 번에 하나씩 연다.
 //  사람 확인(캡차)이 뜨면 풀지 않고 창을 보여 사용자에게 맡긴다.
-// 맥 키는 KANT에서 "맥 연결해 줘"로 받아 복사 → 메뉴 Swann Browser → "KANT 연결(복사한 키 붙여넣기)".
+// 연결: 메뉴 Swann Browser → "KANT 연결"이 QR을 띄우고, 아이폰 카메라로 찍어 KANT에서 '연결'을 누르면 끝(pairWithQR).
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import http from 'node:http';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { app, BrowserWindow, clipboard, dialog } from 'electron';
+import { app, BrowserWindow, dialog } from 'electron';
+import QRCode from 'qrcode';
 import { isHumanCheckPage } from './web-agent';
 
 const RELAY = 'https://vnjcnqegufqpwetomxnj.supabase.co/functions/v1/relay';
@@ -32,17 +33,44 @@ const readKey = (): string => {
 let started = false;
 let deps: BridgeDeps | null = null;
 
-/** 메뉴에서: 클립보드의 맥 키를 저장하고 연결을 시작한다. */
-export function linkFromClipboard(): void {
-  const key = clipboard.readText().trim();
-  if (!/^kmac_[0-9a-f]{48}$/.test(key)) {
-    void dialog.showMessageBox({ type: 'warning', message: 'KANT 맥 키가 클립보드에 없어요', detail: 'KANT에서 "맥 연결해 줘"라고 말하면 키가 복사돼요. 그다음 다시 눌러 주세요.' });
-    return;
+let pairing: BrowserWindow | null = null;
+
+const pairPage = (qr: string) => `<!doctype html><meta charset="utf-8"><title>KANT 연결</title>
+<style>:root{color-scheme:light dark}body{margin:0;font:15px -apple-system,sans-serif;text-align:center;padding:28px 24px;background:Canvas;color:CanvasText}
+img{width:260px;height:260px;background:#fff;padding:12px;border-radius:16px}h1{font-size:19px;margin:0 0 18px}p{opacity:.75;line-height:1.5;margin:18px 0 0}</style>
+<h1>아이폰으로 이 QR을 찍어 주세요</h1><img src="${qr}" alt="KANT 연결 QR 코드">
+<p>아이폰 기본 카메라로 비추면 KANT가 열려요.<br>KANT에서 <b>연결</b>을 누르면 이 창이 닫혀요.</p>`;
+
+/** 메뉴·사이드 패널에서: 이 맥이 키를 직접 만들고 그 해시만 QR로 보인다. 폰이 해시를 자기 계정에 묶으면 이 키가 통하기 시작한다.
+ *  연결되면 true, 창을 닫거나 10분이 지나면 false. */
+export async function pairWithQR(): Promise<boolean> {
+  if (pairing && !pairing.isDestroyed()) {
+    pairing.focus();   // 이미 떠 있는 QR 창: 그 창의 결과는 처음 연 쪽이 받는다
+    return false;
   }
-  fs.writeFileSync(keyFile(), JSON.stringify({ key }), { mode: 0o600 });
-  clipboard.clear();
-  void dialog.showMessageBox({ type: 'info', message: 'KANT와 연결했어요', detail: '이 브라우저가 켜져 있는 동안 KANT가 맡긴 조사와 웹 작업을 여기서 실행해요.' });
-  if (deps) startKantBridge(deps);
+  const key = 'kmac_' + crypto.randomBytes(24).toString('hex');
+  const hash = crypto.createHash('sha256').update(key).digest('hex');
+  const qr = await QRCode.toDataURL(`kant://pair?h=${hash}`, { margin: 1, width: 520 });
+  const win = (pairing = new BrowserWindow({ width: 400, height: 520, resizable: false, title: 'KANT 연결', webPreferences: { sandbox: true, contextIsolation: true } }));
+  await win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(pairPage(qr))).catch(() => {});
+  const end = Date.now() + 10 * 60_000;   // 창을 열어 둔 채 잊어도 서버를 계속 두드리지 않는다
+  try {
+    while (!win.isDestroyed() && Date.now() < end) {
+      try {
+        const { job } = (await call('/mac/next', {}, key)) as { job: Job | null };   // 폰이 묶기 전까지는 401
+        fs.writeFileSync(keyFile(), JSON.stringify({ key }), { mode: 0o600 });
+        if (job) void handle(job);
+        void dialog.showMessageBox({ type: 'info', message: 'KANT와 연결했어요', detail: '이 브라우저가 켜져 있는 동안 KANT가 맡긴 조사와 웹 작업을 여기서 실행해요.' });
+        if (deps) startKantBridge(deps);
+        return true;
+      } catch {
+        await new Promise((r) => setTimeout(r, 2000));
+      }
+    }
+    return false;
+  } finally {
+    if (!win.isDestroyed()) win.destroy();
+  }
 }
 
 export function startKantBridge(d: BridgeDeps): void {
@@ -52,10 +80,10 @@ export function startKantBridge(d: BridgeDeps): void {
   void loop();
 }
 
-async function call(route: string, body: unknown): Promise<any> {
+async function call(route: string, body: unknown, key = readKey()): Promise<any> {
   const r = await fetch(`${RELAY}${route}`, {
     method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-mac-key': readKey() },
+    headers: { 'content-type': 'application/json', 'x-mac-key': key },
     body: JSON.stringify(body),
     signal: AbortSignal.timeout(60_000),
   });
@@ -66,11 +94,13 @@ async function call(route: string, body: unknown): Promise<any> {
 
 async function loop(): Promise<void> {
   while (true) {
+    const key = readKey();
     try {
-      const { job } = (await call('/mac/next', {})) as { job: Job | null };
+      const { job } = (await call('/mac/next', {}, key)) as { job: Job | null };
       if (!job) continue;
       void handle(job);   // 다음 일을 바로 받는다: 조사와 웹 작업이 함께 돌 수 있다
     } catch (e: any) {
+      if (e?.unlinked && key !== readKey()) continue;   // 그사이 QR로 새 키를 받았다: 새 키로 이어 간다
       if (e?.unlinked) {
         started = false;   // 키가 바뀌었거나 지워짐: 다시 연결할 때까지 멈춘다
         return;

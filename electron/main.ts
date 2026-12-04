@@ -39,7 +39,7 @@ import {
   toggleGene,
 } from './store';
 import { askResearch } from './ask-engine';
-import { linkFromClipboard, startKantBridge } from './kant-bridge';
+import { pairWithQR, startKantBridge } from './kant-bridge';
 import {
   callLLM,
   classifyItems,
@@ -1019,7 +1019,7 @@ function installApplicationMenu() {
             submenu: [
               { role: 'about' as const },
               { type: 'separator' as const },
-              { label: 'KANT 연결 (복사한 키 붙여넣기)', click: () => linkFromClipboard() },
+              { label: 'KANT 연결 (아이폰으로 QR 찍기)…', click: () => void pairWithQR() },
               { type: 'separator' as const },
               { role: 'hide' as const },
               { role: 'hideOthers' as const },
