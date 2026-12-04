@@ -332,6 +332,8 @@ export interface EvolutionPlan {
   behaviorSteps: string[];
   permissions: string[];
   mockupHtml: string;
+  /** 시안이 새 Gene이 아니라 이미 설치된 이 Gene에 기능을 얹는 것일 때 그 Gene id */
+  extendsGeneId?: string;
   reaBlueprint?: SiteReaBlueprint;
 }
 

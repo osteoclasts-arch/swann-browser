@@ -103,7 +103,7 @@ const MIRRORED_CSS_VARS = [
   '--warning',
 ];
 
-function collectParentCssVars(): Record<string, string> {
+export function collectParentCssVars(): Record<string, string> {
   const cs = window.getComputedStyle(document.documentElement);
   const out: Record<string, string> = {};
   for (const name of MIRRORED_CSS_VARS) {
@@ -148,6 +148,7 @@ export const GeneHost: React.FC<{
     gene.manifest.slots.mount === 'bottom-bar' ||
     gene.manifest.slots.mount === 'top-bar' ||
     gene.manifest.slots.mount === 'tab-strip';
+  const isRail = gene.manifest.slots.mount === 'left-rail' || gene.manifest.slots.mount === 'right-rail';
 
   useEffect(() => {
     setRuntimeError(gene.error || '');
@@ -537,6 +538,8 @@ export const GeneHost: React.FC<{
     overflow: ${isBottomOrTop ? 'hidden' : 'auto'};
   }
   #root { display: flex; flex-direction: column; }
+  /* 레일 Gene은 셸이 안쪽 여백을 준다: 어떤 Gene도 카드 테두리에 붙거나 잘리지 않게 */
+  ${isRail ? '#root { padding: 10px; }' : ''}
   button, input, textarea, select { font-family: inherit; letter-spacing: inherit; }
   ::-webkit-scrollbar { width: 5px; height: 5px; }
   ::-webkit-scrollbar-track { background: transparent; }

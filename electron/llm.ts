@@ -117,9 +117,18 @@ SANDBOX & LAYOUT RULES (CRITICAL):
 - NEVER call window.confirm(), window.alert(), or window.prompt() — they are blocked in sandbox="allow-scripts" iframes. Always render inline React confirmation UI (e.g., "정리할까요? [예] [아니오]").
 - Always guard arrays/fields defensively (e.g., \`(sdk.tabs.list || [])\`, \`tab.memoryMB ?? 0\`).
 - Slot dimensions:
-  * \`left-rail\` / \`right-rail\`: max width 264px, vertical scroll, compact cards with \`minWidth: 0\` and \`overflow: hidden; textOverflow: ellipsis\`.
+  * \`left-rail\` / \`right-rail\`: content width ~234px (256px rail minus the host's 10px inset), vertical scroll, compact cards with \`minWidth: 0\` and \`overflow: hidden; textOverflow: ellipsis\`.
   * \`bottom-bar\`: compact single-row horizontal flex bar (~38–44px height) with concise pills/buttons (use an expandable inline popover/drawer only when clicked).
   * \`top-bar\` / \`tab-strip\`: compact horizontal strip, no tall blocks.
+- ALIGNMENT RULES (every Gene and every edit — adding a feature must never break the layout):
+  * The host already insets rail Genes by 10px. Your root element gets NO outer padding/margin and NO fixed width: use \`width: '100%'\`, \`minWidth: 0\`, \`boxSizing: 'border-box'\`.
+  * Spacing only from the 4px scale (4, 8, 12, 16). Header, search, list and footer share ONE left edge; never give sections different horizontal padding.
+  * One leading column: every row type (group header, item row, sub-item) puts its icon/dot in a box of the same width at the same x offset, so all text starts on one vertical line. Nested rows indent by a whole step (12px).
+  * Trailing column (counts, badges, carets, × buttons) is right-aligned with \`flexShrink: 0\`; the text between uses \`flex: 1, minWidth: 0\` + ellipsis. Hover-only buttons keep their space (toggle \`opacity\`/\`visibility\`, never mount/unmount) so text does not jump.
+  * Never nest a bordered card inside another bordered card unless it is inset by >= 8px on every side.
+  * Lists have a deterministic order (state the sort key in a comment) and the active item stays visible.
+  * A Gene that replaces a built-in area must hide it: a vertical tab bar sets \`"hide": ["tab-strip"]\`.
+  * Adding a feature = add a row/section inside the existing grid, reusing the existing style objects instead of inventing new paddings.
 - ONLY import from 'react'. Style with clean Apple Liquid Glass (macOS Tahoe) aesthetics using CSS vars: var(--glass-bg), var(--glass-shadow-sm), var(--well-bg), var(--text), var(--muted), var(--accent), var(--accent-soft), var(--border), var(--border-subtle), var(--danger). Avoid heavy 1px white borders or cartoon emojis; prefer crisp 0.5px subtle borders, recessed wells, and refined spacing.`;
 
 const FALLBACK_LATEST_MODELS: Record<LLMProvider, string[]> = {
@@ -877,14 +886,40 @@ Output TWO fenced blocks:
     "동작 2: 버튼 클릭 시 어떤 일이 일어나는지",
     "동작 3: 상태/예외 처리"
   ],
-  "permissions": ["tabs:read", "tabs:write", "system:metrics"]
+  "permissions": ["tabs:read", "tabs:write", "system:metrics"],
+  "extendsGeneId": "id of the installed Gene this request adds to, or null for a brand-new Gene"
 }
 \`\`\`
 
-2) An \`\`\`html block (static visual mockup — NO <script> tags, inline CSS only, Super Liquid Glass aesthetic with translucent frosted cards, rounded pills, crisp #141c2e text, #6366f1 accent, realistic sample data matching the user's request):
+EXTEND, DON'T REDESIGN: If the request adds to or changes something an installed Gene already shows (same slot, or the user refers to it, e.g. "탭바에 ~ 추가"), set "extendsGeneId" to that Gene, keep its slot and permissions (add only what is new), and the behaviorSteps describe ONLY the change. Create a new Gene only when nothing installed covers the request.
+
+2) An \`\`\`html block — a static mockup of the Gene's OWN component, exactly as it will look in its slot:
+- When extending: rebuild the installed Gene's CURRENT UI faithfully from its code below (same structure, labels, spacing, colors, sample rows) and add ONLY the new feature. Wrap each new part in a 1px dashed var(--accent) outline so the user sees what changes. Do NOT restyle anything that already exists.
+- Render only the component, at its real size: rails are 234px wide; bars are one ~40px row. No browser window, page background, decorative blobs, emojis, headings or explanatory text around it.
+- Use the browser's CSS variables exactly like Gene code does: var(--text), var(--muted), var(--accent), var(--accent-soft), var(--well-bg), var(--glass-bg), var(--border), var(--border-subtle), var(--danger). No other accent colors.
+- Same alignment rules as Gene code: 4px spacing scale, one shared left edge, one leading icon column, right-aligned trailing column.
+- NO <script> tags, inline CSS only, realistic sample data, under ~6000 characters.
 \`\`\`html
 <div style="...">...</div>
 \`\`\``;
+
+// 시안이 기존 Gene을 확장할 수 있게 설치된 UI Gene의 실제 코드를 보여 준다.
+// shortcut: 코드 합계 40k자에서 자름, Gene이 많아지면 슬롯이 같은 것만 고르도록 바꿀 것
+function formatInstalledUiGenes(genes: Awaited<ReturnType<typeof loadAllGenes>>): string {
+  const ui = genes.filter((g) => g.manifest.enabled !== false && g.manifest.kind.includes('ui'));
+  if (ui.length === 0) return 'Installed UI Genes: none';
+  let budget = 40000;
+  return (
+    'Installed UI Genes (extend one of these instead of redesigning when the request fits it):\n' +
+    ui
+      .map((g) => {
+        const code = g.code.length <= budget ? g.code : '(code omitted)';
+        budget -= code.length;
+        return `--- id=${g.manifest.id} name=${g.manifest.name} slot=${g.manifest.slots.mount} permissions=${g.manifest.permissions.join(',')}\n${code}`;
+      })
+      .join('\n')
+  );
+}
 
 export async function planEvolution(
   req: EvolutionRequest,
@@ -933,8 +968,8 @@ export async function planEvolution(
     formatReaBlueprintPrompt(req.reaBlueprint),
     req.pickedElement ? `Picked DOM Element: ${JSON.stringify(req.pickedElement)}` : '',
     existing
-      ? `Editing Existing Gene: ${existing.manifest.name} (id=${existing.manifest.id}, slot=${existing.manifest.slots.mount}, description=${existing.manifest.description}). Preserve its existing functionality and slot unless user asked to change them.`
-      : '',
+      ? `Editing Existing Gene (extendsGeneId must be "${existing.manifest.id}"): ${existing.manifest.name} (slot=${existing.manifest.slots.mount}, permissions=${existing.manifest.permissions.join(',')}, description=${existing.manifest.description}). Preserve its existing functionality, slot and look unless the user asked to change them.\nCurrent code:\n${existing.code}`
+      : formatInstalledUiGenes(existingGenes),
     req.approvedPlan
       ? `Previous Draft Plan (user wants to revise it):\n${JSON.stringify({ ...req.approvedPlan, mockupHtml: undefined })}`
       : '',
@@ -965,10 +1000,13 @@ export async function planEvolution(
       : raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1);
     const meta = JSON.parse(jsonBody) as Partial<EvolutionPlan>;
 
+    const extendsGene =
+      existing || existingGenes.find((g) => g.manifest.id === (meta as { extendsGeneId?: string }).extendsGeneId);
     const plan: EvolutionPlan = {
+      extendsGeneId: extendsGene?.manifest.id,
       title: meta.title || req.prompt.slice(0, 28),
       summary: meta.summary || req.prompt,
-      targetSlot: (meta.targetSlot as SlotName) || existing?.manifest.slots.mount || req.targetSlot || 'bottom-bar',
+      targetSlot: extendsGene?.manifest.slots.mount || (meta.targetSlot as SlotName) || req.targetSlot || 'bottom-bar',
       behaviorSteps: Array.isArray(meta.behaviorSteps) ? meta.behaviorSteps : [],
       permissions: Array.isArray(meta.permissions) ? meta.permissions : ['tabs:read'],
       mockupHtml: (htmlMatch?.[1] || '').replace(/<script[\s\S]*?<\/script>/gi, '').trim(),
@@ -1092,7 +1130,7 @@ export async function evolveGene(
     const userPrompt = [
       `User Request: ${req.prompt}`,
       req.approvedPlan
-        ? `APPROVED MINI-PRD & VISUAL DESIGN (implement this EXACT specification and visual layout!):\nTitle: ${req.approvedPlan.title}\nSummary: ${req.approvedPlan.summary}\nTarget Slot: ${req.approvedPlan.targetSlot}\nBehavior Steps:\n- ${req.approvedPlan.behaviorSteps.join('\n- ')}\nPermissions: ${req.approvedPlan.permissions.join(', ')}\nApproved Visual Mockup HTML:\n${req.approvedPlan.mockupHtml}`
+        ? `APPROVED MINI-PRD & VISUAL DESIGN (implement this EXACT specification and visual layout!):\nTitle: ${req.approvedPlan.title}\nSummary: ${req.approvedPlan.summary}\nTarget Slot: ${req.approvedPlan.targetSlot}\nBehavior Steps:\n- ${req.approvedPlan.behaviorSteps.join('\n- ')}\nPermissions: ${req.approvedPlan.permissions.join(', ')}\nApproved Visual Mockup HTML (dashed var(--accent) outlines only mark the new parts; do not render those outlines):\n${req.approvedPlan.mockupHtml}`
         : '',
       req.targetSlot ? `Selected UI Slot: ${req.targetSlot}` : '',
       req.activeTabUrl ? `Active Website URL: ${req.activeTabUrl}` : '',

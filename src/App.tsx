@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { emitEmergentEvent, GeneHost, listRegisteredCommands } from './GeneHost';
+import { collectParentCssVars, emitEmergentEvent, GeneHost, listRegisteredCommands } from './GeneHost';
 import { getInitialLocale, t, type Locale } from './i18n';
 import { StudioView } from './StudioView';
 import type {
@@ -129,6 +129,15 @@ interface ToastState {
   message: string;
   geneId?: string;
   showRollback?: boolean;
+}
+
+// 시안을 실제 슬롯 크기와 앱의 실제 CSS 변수로 그려, 미리보기가 구현 결과와 같아 보이게 한다
+function mockupSrcDoc(html: string, slot: SlotName): string {
+  const vars = Object.entries(collectParentCssVars()).map(([k, v]) => `${k}:${v}`).join(';');
+  const frame = /rail/.test(slot)
+    ? 'width:256px;padding:10px;background:#fff;border:1px solid var(--border);border-radius:16px'
+    : 'width:100%';
+  return `<!doctype html><html><head><meta charset="utf-8"/><style>:root{${vars}}*{box-sizing:border-box}body{margin:0;padding:12px;background:#f6f6f6;color:var(--text);font-family:-apple-system,BlinkMacSystemFont,'Pretendard',sans-serif;font-size:12px}</style></head><body><div style="${frame}">${html}</div></body></html>`;
 }
 
 export const App: React.FC = () => {
@@ -779,7 +788,7 @@ export const App: React.FC = () => {
     const res = await window.emergent.genes.plan({
       prompt: combinedPrompt,
       targetSlot: vibeModal.targetSlot,
-      existingGeneId: vibeModal.existingGeneId,
+      existingGeneId: vibeModal.existingGeneId ?? (reviseFeedback?.trim() ? draftPlan?.extendsGeneId : undefined),
       pickedElement: vibeModal.pickedElement,
       approvedPlan: reviseFeedback?.trim() && draftPlan ? draftPlan : undefined,
       attachments: attachments.length > 0 ? attachments : undefined,
@@ -817,7 +826,8 @@ export const App: React.FC = () => {
     const res = await window.emergent.genes.evolve({
       prompt,
       targetSlot: override?.targetSlot ?? override?.approvedPlan?.targetSlot ?? vibeModal.targetSlot,
-      existingGeneId: override?.existingGeneId ?? vibeModal.existingGeneId,
+      existingGeneId:
+        override?.existingGeneId ?? vibeModal.existingGeneId ?? (override?.approvedPlan ?? draftPlan)?.extendsGeneId,
       pickedElement: override?.pickedElement ?? vibeModal.pickedElement,
       approvedPlan: override?.approvedPlan ?? draftPlan ?? undefined,
       attachments: attachments.length > 0 ? attachments : undefined,
@@ -2710,6 +2720,9 @@ export const App: React.FC = () => {
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                     <strong style={{ fontSize: 14 }}>미니 PRD · {draftPlan.title}</strong>
                     <span className="badge accent">slot: {draftPlan.targetSlot}</span>
+                    {draftPlan.extendsGeneId && (
+                      <span className="badge accent">기존 Gene 확장: {draftPlan.extendsGeneId}</span>
+                    )}
                     {draftPlan.permissions.map((perm) => (
                       <span key={perm} className="badge">{perm}</span>
                     ))}
@@ -2766,10 +2779,10 @@ export const App: React.FC = () => {
                     <iframe
                       title="Visual Mockup Preview"
                       sandbox=""
-                      srcDoc={`<!doctype html><html><head><meta charset="utf-8"/><style>*{box-sizing:border-box}body{margin:0;padding:12px;background:linear-gradient(155deg,#dde5f4,#c8d4ea);font-family:-apple-system,BlinkMacSystemFont,sans-serif;}</style></head><body>${draftPlan.mockupHtml}</body></html>`}
+                      srcDoc={mockupSrcDoc(draftPlan.mockupHtml, draftPlan.targetSlot)}
                       style={{
                         width: '100%',
-                        height: 150,
+                        height: /rail/.test(draftPlan.targetSlot) ? 460 : /bar|strip/.test(draftPlan.targetSlot) ? 110 : 300,
                         border: '1px solid rgba(255,255,255,0.9)',
                         borderRadius: 14,
                         background: 'transparent',
