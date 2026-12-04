@@ -1,5 +1,7 @@
 # Swann Browser (스완 브라우저)
 
+**Now with a Site Agent side panel and the SWANN Emergent Idea Machine built into the engine.**
+
 **The Self-Evolving, Physically-Sandboxed Super-Agentic Browser — Vibe-code live browser UI, websites, autonomous web agents, and macOS hardware in real time.**
 
 > **스완 브라우저 (Swann Browser)** — 브라우저 UI, 실시간 웹페이지 DOM, 자율 웹 에이전트, 그리고 macOS 블루투스·오디오 하드웨어까지 자연어로 즉시 진화시키고, 물리 샌드박스와 Git 타임머신으로 안전하게 격리하는 로컬 우선(Local-First) 오픈소스 브라우저입니다.

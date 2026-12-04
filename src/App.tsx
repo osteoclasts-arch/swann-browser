@@ -207,6 +207,9 @@ export const App: React.FC = () => {
   const [agentSteps, setAgentSteps] = useState<WebAgentStep[]>([]);
   const [agentSummary, setAgentSummary] = useState('');
   const [agentIntervalMin, setAgentIntervalMin] = useState(0);
+  // Site Agent: persistent side panel (Aside-style) that works on the current page
+  const [siteAgentOpen, setSiteAgentOpen] = useState(false);
+  const [siteAgentGoal, setSiteAgentGoal] = useState('');
 
   // Inline 1-Step BYOK Connect (Auto Latest Model by default!)
   const [showKeyConnect, setShowKeyConnect] = useState(false);
@@ -864,6 +867,19 @@ export const App: React.FC = () => {
     }
   };
 
+  const runSiteAgent = async () => {
+    const goal = siteAgentGoal.trim();
+    if (!goal || agentRunning) return;
+    setAgentRunning(true);
+    setAgentSteps([]);
+    setAgentSummary('');
+    const res = await window.emergent.web.runAgent(goal, 8);
+    setAgentRunning(false);
+    if (res.ok) setSiteAgentGoal('');
+    else if (res.needsApiKey) setShowKeyConnect(true);
+    setAgentSummary(res.ok ? res.summary : res.error || res.summary || '에이전트 실행이 중단되었습니다.');
+  };
+
   const handleQuickConnectKey = async (e: React.FormEvent) => {
     e.preventDefault();
     if (quickProvider !== 'ollama' && !quickApiKey.trim()) return;
@@ -1191,6 +1207,17 @@ export const App: React.FC = () => {
         {topGenes.map((g) => (
           <GeneHost key={g.manifest.id} gene={g} ctx={hostCtx} />
         ))}
+
+        <button
+          className={`ask-agents-pill ${siteAgentOpen ? 'active-mode' : ''}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            setSiteAgentOpen((o) => !o);
+          }}
+          title="사이트 에이전트 패널"
+        >
+          <span>사이트 에이전트</span>
+        </button>
 
         {/* Apple Intelligence-inspired Liquid Glass "Ask agents" Capsule */}
         <button
@@ -2003,6 +2030,62 @@ export const App: React.FC = () => {
             </div>
           )}
         </main>
+
+        {siteAgentOpen && (
+          <aside className="site-agent">
+            <div className="site-agent-head">
+              <strong>사이트 에이전트</strong>
+              <button className="gene-mini-btn" onClick={() => setSiteAgentOpen(false)} title="닫기">
+                ×
+              </button>
+            </div>
+            <div className="site-agent-log">
+              {agentSteps.length === 0 && !agentSummary && (
+                <p className="site-agent-empty">지금 보고 있는 사이트에서 시킬 일을 적어 보세요. 예: "이 페이지 핵심만 요약해줘"</p>
+              )}
+              {agentSteps.map((s) => (
+                <div key={s.step} className="site-agent-step">
+                  <span className="badge accent">#{s.step}</span>
+                  <div>
+                    <strong>{s.thought}</strong>
+                    {s.detail && <div className="site-agent-detail">{s.detail}</div>}
+                  </div>
+                </div>
+              ))}
+              {agentSummary && <div className="site-agent-summary">{agentSummary}</div>}
+            </div>
+            <form
+              className="site-agent-form"
+              onSubmit={(e) => {
+                e.preventDefault();
+                runSiteAgent();
+              }}
+            >
+              <textarea
+                value={siteAgentGoal}
+                onChange={(e) => setSiteAgentGoal(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                    e.preventDefault();
+                    runSiteAgent();
+                  }
+                }}
+                placeholder="이 사이트에서 할 일을 입력"
+                rows={3}
+                disabled={agentRunning}
+              />
+              {agentRunning ? (
+                <button type="button" className="btn" onClick={() => window.emergent.web.stopAgent()}>
+                  중지
+                </button>
+              ) : (
+                <button type="submit" className="btn" disabled={!siteAgentGoal.trim()}>
+                  실행
+                </button>
+              )}
+            </form>
+          </aside>
+        )}
 
         {rightGenes.length > 0 && (
           <div
