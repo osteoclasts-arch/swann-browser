@@ -15,6 +15,7 @@ import {
   getBlockedDomains,
   getGeneStorageValue,
   getLLMConfig,
+  getResolvedApiKey,
   getTimeMachineHistory,
   getUpdateRepo,
   listMemory,
@@ -38,6 +39,7 @@ import {
   toggleGene,
 } from './store';
 import { askResearch } from './ask-engine';
+import { linkFromClipboard, startKantBridge } from './kant-bridge';
 import {
   callLLM,
   classifyItems,
@@ -1017,6 +1019,8 @@ function installApplicationMenu() {
             submenu: [
               { role: 'about' as const },
               { type: 'separator' as const },
+              { label: 'KANT 연결 (복사한 키 붙여넣기)', click: () => linkFromClipboard() },
+              { type: 'separator' as const },
               { role: 'hide' as const },
               { role: 'hideOthers' as const },
               { role: 'unhide' as const },
@@ -1861,6 +1865,19 @@ function registerIpcHandlers() {
     'web:startBackgroundAgent',
     async (_e, goal: string, startUrl?: string, maxSteps = 8) => startBackgroundJob(goal, startUrl, maxSteps).job
   );
+
+  // KANT(아이폰)가 맡긴 일: 웹 작업은 위의 백그라운드 에이전트로, 조사는 리서치 엔진으로 (kant-bridge.ts)
+  startKantBridge({
+    browser: async (goal) => {
+      const { job, done } = startBackgroundJob(goal, undefined, 15);
+      const res = await done;
+      return { ok: res.ok, result: [res.summary || res.error || '', job.currentUrl ? `마지막 페이지: ${job.currentUrl}` : ''].filter(Boolean).join('\n\n') };
+    },
+    env: (): Record<string, string> => {
+      const key = getLLMConfig().provider === 'deepseek' ? getResolvedApiKey() : '';
+      return key ? { DEEPSEEK_API_KEY: key } : {};
+    },
+  });
 
   // --- Live Webpage <-> UI Gene Bidirectional Bridge (sensitive-domain guarded) ---
   ipcMain.handle('web:getSelection', async () => {
