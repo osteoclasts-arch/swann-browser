@@ -479,7 +479,7 @@ export const GeneHost: React.FC<{
         }}
       >
         <div style={{ fontWeight: 650, marginBottom: 4 }}>
-          🛡 물리 샌드박스 격리됨: {gene.manifest.name}
+          물리 샌드박스 격리됨: {gene.manifest.name}
         </div>
         <div style={{ opacity: 0.9, marginBottom: 8, wordBreak: 'break-word' }}>{runtimeError}</div>
         <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>

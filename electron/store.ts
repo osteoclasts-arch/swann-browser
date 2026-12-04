@@ -58,6 +58,7 @@ const DEFAULT_MODELS: Record<LLMProvider, string> = {
   gemini: 'auto',
   anthropic: 'auto',
   openai: 'auto',
+  deepseek: 'auto',
   ollama: 'auto',
   demo: 'built-in-demo',
 };
@@ -558,7 +559,16 @@ export function getResolvedApiKey(cfg?: PersistedConfig): string {
   }
   if (conf.encryptedApiKey && safeStorage.isEncryptionAvailable()) {
     try {
-      return safeStorage.decryptString(Buffer.from(conf.encryptedApiKey, 'base64'));
+      const legacy = safeStorage.decryptString(Buffer.from(conf.encryptedApiKey, 'base64'));
+      // Move the legacy keychain-only key into the vault so unsigned rebuilds keep working.
+      try {
+        const next: PersistedConfig = { ...conf, vaultApiKeys: { ...(conf.vaultApiKeys || {}), [conf.provider]: encryptVaultSecret(legacy) } };
+        delete next.encryptedApiKey;
+        fs.writeFileSync(CONFIG_PATH, JSON.stringify(next, null, 2), { encoding: 'utf8', mode: 0o600 });
+      } catch {
+        // migration is best-effort
+      }
+      return legacy;
     } catch {
       // ignore (ad-hoc signed macOS rebuilds change CDHash)
     }
@@ -567,6 +577,7 @@ export function getResolvedApiKey(cfg?: PersistedConfig): string {
   if (conf.provider === 'gemini') return process.env.GEMINI_API_KEY || '';
   if (conf.provider === 'anthropic') return process.env.ANTHROPIC_API_KEY || '';
   if (conf.provider === 'openai') return process.env.OPENAI_API_KEY || '';
+  if (conf.provider === 'deepseek') return process.env.DEEPSEEK_API_KEY || '';
   return '';
 }
 
@@ -1054,6 +1065,7 @@ function getModelRatesPerMillion(provider: LLMProvider, model: string): { input:
     if (m.includes('pro')) return { input: 1.25, output: 10 };
     return { input: 0.3, output: 2.5 };
   }
+  if (provider === 'deepseek') return m.includes('pro') ? { input: 1.32, output: 3.96 } : { input: 0.3, output: 1.2 };
   if (provider === 'openai') {
     if (m.includes('mini') || m.includes('nano')) return { input: 0.4, output: 1.6 };
     return { input: 2.5, output: 10 };

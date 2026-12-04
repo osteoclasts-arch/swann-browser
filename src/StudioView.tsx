@@ -30,6 +30,7 @@ const PROVIDER_DEFAULTS: Record<LLMProvider, { label: string; defaultModel: stri
   gemini: { label: 'Google Gemini (BYOK)', defaultModel: 'auto', needsKey: true },
   anthropic: { label: 'Anthropic Claude (BYOK)', defaultModel: 'auto', needsKey: true },
   openai: { label: 'OpenAI (BYOK)', defaultModel: 'auto', needsKey: true },
+  deepseek: { label: 'DeepSeek (BYOK)', defaultModel: 'auto', needsKey: true },
   ollama: { label: 'Ollama 로컬 모델', defaultModel: 'auto', needsKey: false },
 };
 
@@ -197,7 +198,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
       const status = await window.emergent.mcp.connectServer(id);
       await loadMcp();
       if (status.connected) {
-        showToast(`🔌 ${status.config.name} 연결 완료 (도구 ${status.tools.length}개)`);
+        showToast(`${status.config.name} 연결 완료 (도구 ${status.tools.length}개)`);
       } else {
         showToast(`연결 실패: ${status.error || '알 수 없는 오류'}`);
       }
@@ -573,7 +574,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
                           >
                             {migratingId === gene.manifest.id
                               ? '자동 업그레이드 중...'
-                              : '✦ 새 버전에 맞게 자동 업그레이드'}
+                              : '새 버전에 맞게 자동 업그레이드'}
                           </button>
                         </div>
                       )}
@@ -597,7 +598,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
                         className="pill-btn quiet"
                         onClick={() => onOpenEvolution(gene.manifest.id)}
                       >
-                        <span style={{ color: 'var(--accent)' }}>✦</span> 말로 개선
+                        말로 개선
                       </button>
                       <button
                         className="pill-btn quiet"
@@ -901,7 +902,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
                   <div className="chip-row" style={{ marginBottom: 8 }}>
                     {liveCaps.map((cap) => (
                       <span key={cap} className="badge accent">
-                        ⚡ {cap}
+                        {cap}
                       </span>
                     ))}
                   </div>
@@ -926,7 +927,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
             <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <div>
-                  <strong style={{ fontSize: 14.5 }}>⚡ 백그라운드 병렬 에이전트 ({bgJobs.filter((j) => j.status === 'running').length} 실행 중)</strong>
+                  <strong style={{ fontSize: 14.5 }}>백그라운드 병렬 에이전트 ({bgJobs.filter((j) => j.status === 'running').length} 실행 중)</strong>
                   <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>
                     현재 탭을 방해하지 않고 숨겨진 샌드박스 탭에서 여러 에이전트가 병렬 리서치·자동화를 수행합니다.
                   </div>
@@ -935,7 +936,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
               </div>
               {bgJobs.length === 0 ? (
                 <div style={{ fontSize: 12, color: 'var(--muted)' }}>
-                  Ask agents → 자율 웹 조작 에이전트에서 <strong>⚡ 백그라운드 실행</strong>을 눌러 병렬 작업을 시작할 수 있습니다.
+                  Ask agents → 자율 웹 조작 에이전트에서 <strong>백그라운드 실행</strong>을 눌러 병렬 작업을 시작할 수 있습니다.
                 </div>
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
@@ -985,7 +986,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
             <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <div>
-                  <strong style={{ fontSize: 14.5 }}>🧠 로컬 장기 메모리 ({memories.length})</strong>
+                  <strong style={{ fontSize: 14.5 }}>로컬 장기 메모리 ({memories.length})</strong>
                   <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>
                     사용자 선호·성공 워크플로우·웹 리서치 결과가 자동 축적되어 다음 시안·코딩·에이전트에 자동 반영됩니다.
                   </div>
@@ -1074,7 +1075,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
             {/* Detected Emergent Habit Routines */}
             {habitSuggestions.length > 0 && (
               <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-                <strong style={{ fontSize: 14.5 }}>✦ 감지된 반복 루틴 ({habitSuggestions.length})</strong>
+                <strong style={{ fontSize: 14.5 }}>감지된 반복 루틴 ({habitSuggestions.length})</strong>
                 {habitSuggestions.map((h) => (
                   <div
                     key={h.id}
@@ -1098,7 +1099,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
                       style={{ height: 26, fontSize: 11 }}
                       onClick={() => onOpenEvolution(undefined, h.suggestedPrompt)}
                     >
-                      ✦ 워크플로우 합성
+                      워크플로우 합성
                     </button>
                   </div>
                 ))}
@@ -1113,7 +1114,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
             <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                 <div>
-                  <strong style={{ fontSize: 15 }}>🔌 내장 & 외부 MCP 서버 (stdio JSON-RPC 2.0)</strong>
+                  <strong style={{ fontSize: 15 }}>내장 & 외부 MCP 서버 (stdio JSON-RPC 2.0)</strong>
                   <p style={{ margin: '4px 0 0', fontSize: 12.5, color: 'var(--muted)' }}>
                     연결된 MCP 도구는 웹 에이전트와 모든 커스텀 Gene(`sdk.mcp.callTool`)에서 Level 2 승인 후 즉시 호출할 수 있습니다.
                   </p>
@@ -1262,7 +1263,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
 
             {/* Sprint A: Always-Allowed Permission Revocation */}
             <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <strong style={{ fontSize: 14 }}>🛡 항상 허용된 고위험 권한 (Revoke 관리)</strong>
+              <strong style={{ fontSize: 14 }}>항상 허용된 고위험 권한 (Revoke 관리)</strong>
               {allowedScopes.length === 0 ? (
                 <div style={{ fontSize: 12.5, color: 'var(--muted)' }}>
                   항상 허용으로 저장된 권한이 없습니다. 모든 Level 2 작업은 실행 전 승인 팝업을 거칩니다.
@@ -1300,7 +1301,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
 
             {/* Privacy Excluded Domains (PRD 8.3) */}
             <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
-              <strong style={{ fontSize: 14 }}>🔒 프라이버시 제외 도메인 (Web Gene · 웹 에이전트 · REA 차단)</strong>
+              <strong style={{ fontSize: 14 }}>프라이버시 제외 도메인 (Web Gene · 웹 에이전트 · REA 차단)</strong>
               <p style={{ margin: 0, fontSize: 12, color: 'var(--muted)' }}>
                 주요 금융·인증 도메인은 기본 차단됩니다. 사내망이나 민감한 사이트를 추가하면 모든 자동화 및 스크립트 주입에서 즉시 보호됩니다.
               </p>
@@ -1472,7 +1473,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
                   onChange={(e) => setModel(e.target.value)}
                 >
                   <option value="auto">
-                    ✨ 최신 모델 자동 선택{recommendedModel ? ` (현재 추천: ${recommendedModel})` : ''}
+                    최신 모델 자동 선택{recommendedModel ? ` (현재 추천: ${recommendedModel})` : ''}
                   </option>
                   {availableModels.map((m) => (
                     <option key={m} value={m}>

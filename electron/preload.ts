@@ -131,6 +131,7 @@ const api: EmergentBridge = {
     findInPage: (text: string, forward = true) => ipcRenderer.invoke('web:findInPage', text, forward),
     stopFindInPage: () => ipcRenderer.invoke('web:stopFindInPage'),
     runAgent: (goal: string, maxSteps?: number) => ipcRenderer.invoke('web:runAgent', goal, maxSteps),
+    runAgentBackground: (goal: string, maxSteps?: number) => ipcRenderer.invoke('web:runAgentBackground', goal, maxSteps),
     stopAgent: () => ipcRenderer.invoke('web:stopAgent'),
     startBackgroundAgent: (goal: string, startUrl?: string, maxSteps?: number) =>
       ipcRenderer.invoke('web:startBackgroundAgent', goal, startUrl, maxSteps),

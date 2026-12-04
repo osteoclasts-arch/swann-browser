@@ -231,7 +231,7 @@ export async function deconstructSiteWithRea(
   }
   onProgress?.({
     stage: 'planning',
-    message: '🔬 사이트 구조·스크립트·API 엔드포인트를 캡처하는 중...',
+    message: '사이트 구조·스크립트·API 엔드포인트를 캡처하는 중...',
   });
 
   const captured = (await wc.executeJavaScript(CAPTURE_SITE_SCRIPT, true)) as RawPageCapture;
@@ -264,14 +264,14 @@ export async function deconstructSiteWithRea(
       if (!reaServer?.connected) {
         onProgress?.({
           stage: 'planning',
-          message: '🔬 REA MCP 서버 연결 중 (npx rea-agents)...',
+          message: 'REA MCP 서버 연결 중 (npx rea-agents)...',
         });
         await connectMcpServer(REA_MCP_SERVER_ID);
       }
 
       onProgress?.({
         stage: 'planning',
-        message: `🔬 REA가 캡처된 스크립트 ${captured.scripts.length}개를 정적 역공학 분석 중...`,
+        message: `REA가 캡처된 스크립트 ${captured.scripts.length}개를 정적 역공학 분석 중...`,
       });
 
       const reaRes = await callMcpTool(REA_MCP_SERVER_ID, 'analyze_javascript_application', {

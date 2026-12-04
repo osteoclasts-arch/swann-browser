@@ -64,16 +64,32 @@ const QUICK_PROVIDER_LABELS: Record<Exclude<LLMProvider, 'demo'>, string> = {
   gemini: 'Gemini',
   anthropic: 'Claude',
   openai: 'OpenAI',
+  deepseek: 'DeepSeek',
   ollama: 'Ollama (로컬)',
+};
+
+// 에이전트 답의 ##제목·**굵게**·목록을 표시한다. 먼저 HTML을 이스케이프하므로 페이지 글이 태그로 해석되지 않는다
+const Md: React.FC<{ text: string }> = ({ text }) => {
+  const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const html = esc(text)
+    .split('\n')
+    .map((l) =>
+      l
+        .replace(/^#{1,4}\s+(.*)$/, '<b class="md-h">$1</b>')
+        .replace(/^\s*[-*]\s+(.*)$/, '• $1')
+        .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
+    )
+    .join('<br>');
+  return <div className="md" dangerouslySetInnerHTML={{ __html: html }} />;
 };
 
 const SparkleIcon: React.FC<{ size?: number }> = ({ size = 16 }) => (
   <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
     <defs>
       <linearGradient id="liquid-sparkle-grad" x1="3" y1="3" x2="21" y2="21" gradientUnits="userSpaceOnUse">
-        <stop offset="0%" stopColor="#007aff" />
-        <stop offset="52%" stopColor="#5856d6" />
-        <stop offset="100%" stopColor="#32ade6" />
+        <stop offset="0%" stopColor="#22c55e" />
+        <stop offset="52%" stopColor="#4ade80" />
+        <stop offset="100%" stopColor="#a3e635" />
       </linearGradient>
     </defs>
     <path
@@ -210,10 +226,19 @@ export const App: React.FC = () => {
   // Site Agent: persistent side panel (Aside-style) that works on the current page
   const [siteAgentOpen, setSiteAgentOpen] = useState(false);
   const [siteAgentGoal, setSiteAgentGoal] = useState('');
+  const [siteAgentNeedsKey, setSiteAgentNeedsKey] = useState(false);
+  const [sideMode, setSideMode] = useState<'search' | 'ask'>('ask');
+  const [sideIdea, setSideIdea] = useState<AskResult | null>(null);
+  const [sideIdeaBusy, setSideIdeaBusy] = useState(false);
+  const [sideAsked, setSideAsked] = useState('');
+  const [sideStatus, setSideStatus] = useState('');
+  // 어디서 작업할지: 뒤에서(보이지 않는 페이지, 화면 그대로) / 이 페이지(보고 있는 탭을 대신 조작) / 자동
+  const [runWhere, setRunWhere] = useState<'auto' | 'background' | 'here'>('auto');
+  const [bgResultUrl, setBgResultUrl] = useState('');
 
   // Inline 1-Step BYOK Connect (Auto Latest Model by default!)
   const [showKeyConnect, setShowKeyConnect] = useState(false);
-  const [quickProvider, setQuickProvider] = useState<Exclude<LLMProvider, 'demo'>>('gemini');
+  const [quickProvider, setQuickProvider] = useState<Exclude<LLMProvider, 'demo'>>('deepseek');
   const [quickModel, setQuickModel] = useState('auto');
   const [quickModels, setQuickModels] = useState<string[]>([]);
   const [quickRecommended, setQuickRecommended] = useState('');
@@ -302,7 +327,7 @@ export const App: React.FC = () => {
     setInspectMode(false);
     setVibeModal((p) => ({ ...p, open: false }));
     setDomPicking(true);
-    showToast('🎯 웹페이지에서 개조할 요소를 클릭하세요 (ESC 취소)');
+    showToast('웹페이지에서 개조할 요소를 클릭하세요 (ESC 취소)');
     const picked = await window.emergent.web.pickElement();
     setDomPicking(false);
     if (picked) {
@@ -350,9 +375,9 @@ export const App: React.FC = () => {
       showToast(msg);
     });
     const offDownload = window.emergent.system.onDownloadNotice((d) => {
-      if (d.state === 'started') showToast(`⬇ Downloading: ${d.filename}`);
-      else if (d.state === 'completed') showToast(`✓ Downloaded: ${d.filename}`);
-      else showToast(`⚠ Download failed: ${d.filename}`);
+      if (d.state === 'started') showToast(`Downloading: ${d.filename}`);
+      else if (d.state === 'completed') showToast(`Downloaded: ${d.filename}`);
+      else showToast(`Download failed: ${d.filename}`);
     });
     const offUpgrade = window.emergent.system.onUpgradeNotice((report) => {
       if (report.conflictGenes.length > 0) {
@@ -384,9 +409,9 @@ export const App: React.FC = () => {
       for (const j of jobs) {
         const prevStatus = prevBgStatusRef.current.get(j.id);
         if (prevStatus === 'running' && j.status === 'done') {
-          showToast(`⚡ 백그라운드 에이전트 완료: ${j.goal.slice(0, 32)} — ${(j.summary || '').slice(0, 60)}`);
+          showToast(`백그라운드 에이전트 완료: ${j.goal.slice(0, 32)} — ${(j.summary || '').slice(0, 60)}`);
         } else if (prevStatus === 'running' && j.status === 'error') {
-          showToast(`⚠ 백그라운드 에이전트 오류: ${j.goal.slice(0, 28)}`);
+          showToast(`백그라운드 에이전트 오류: ${j.goal.slice(0, 28)}`);
         }
         prevBgStatusRef.current.set(j.id, j.status);
       }
@@ -810,16 +835,16 @@ export const App: React.FC = () => {
       setVibeModal((p) => ({ ...p, open: false, prompt: '', pickedElement: undefined }));
       if (res.action === 'shell') {
         showToast(
-          `🎨 Tier 2 코어 셸 변이 완료: ${res.shellOverride?.themeName || '기본 셸 복원'}`,
+          `Tier 2 코어 셸 변이 완료: ${res.shellOverride?.themeName || '기본 셸 복원'}`,
           { showRollback: true }
         );
       } else if (res.action === 'delete') {
-        showToast(`✦ 삭제 완료: ${(res.deletedNames || []).join(', ') || '대상 Gene'}`, {
+        showToast(`삭제 완료: ${(res.deletedNames || []).join(', ') || '대상 Gene'}`, {
           showRollback: true,
         });
       } else if (res.gene) {
         showToast(
-          `✦ "${res.gene.manifest.name}" 실시간 적용 완료${res.usedDemo ? ' (내장 모드)' : ''}`,
+          `"${res.gene.manifest.name}" 실시간 적용 완료${res.usedDemo ? ' (내장 모드)' : ''}`,
           { geneId: res.gene.manifest.id, showRollback: true }
         );
       }
@@ -839,7 +864,7 @@ export const App: React.FC = () => {
     );
     if (res.ok && res.gene) {
       setVibeModal((p) => ({ ...p, open: false, prompt: '' }));
-      showToast(`🤖 재사용 Agent Gene "${res.gene.manifest.name}" 저장 완료!`, {
+      showToast(`재사용 Agent Gene "${res.gene.manifest.name}" 저장 완료!`, {
         geneId: res.gene.manifest.id,
         showRollback: true,
       });
@@ -860,11 +885,18 @@ export const App: React.FC = () => {
     setAgentRunning(false);
     if (res.ok) {
       setAgentSummary(res.summary);
-      showToast('🤖 웹 에이전트 작업이 완료되었습니다.');
+      showToast('웹 에이전트 작업이 완료되었습니다.');
     } else {
       if (res.needsApiKey) setShowKeyConnect(true);
       setAgentSummary(res.error || res.summary || '에이전트 실행이 중단되었습니다.');
     }
+  };
+
+  const classifyAsk = async (text: string): Promise<'task' | 'idea' | 'evolve'> => {
+    const out = await window.emergent.ai.complete(
+      `다음 요청을 분류해 글자 하나만 답하세요.\nA: 브라우저에서 클릭·입력·이동·정리·요약처럼 실제 작업을 해 달라는 요청\nB: 페이지나 웹에서 사실·정보를 찾아 달라는 질문\nC: 아이디어·전략·해결책·의견처럼 생각을 발전시켜 달라는 질문\nD: 브라우저나 이 사이트의 화면·기능을 바꾸거나 새로 만들어 달라는 요청(예: 세로 탭 바 만들어줘, 광고 숨겨줘)\n요청: ${text}`
+    );
+    return /^\s*C/i.test(out) ? 'idea' : /^\s*D/i.test(out) ? 'evolve' : 'task';
   };
 
   const runSiteAgent = async () => {
@@ -873,11 +905,63 @@ export const App: React.FC = () => {
     setAgentRunning(true);
     setAgentSteps([]);
     setAgentSummary('');
-    const res = await window.emergent.web.runAgent(goal, 8);
+    setSiteAgentNeedsKey(false);
+    setSideIdea(null);
+    // 누르는 즉시 보낸 글을 대화창에 올리고 입력칸을 비운다(실패하면 되돌려 다시 보낼 수 있게)
+    setSideAsked(goal);
+    setSiteAgentGoal('');
+    setSideStatus(sideMode === 'search' ? '검색하는 중' : '요청을 파악하는 중');
+    // ask는 "질문"과 "작업 요청" 두 뜻을 모두 받는다: 아이디어·전략 질문이면 창발 엔진, 그 밖(작업·사실 확인)은 에이전트
+    const kind = sideMode === 'search' ? 'search' : await classifyAsk(goal);
+    setSideStatus(kind === 'idea' ? '' : kind === 'evolve' ? '' : '에이전트가 작업하는 중');
+    if (kind === 'evolve') {
+      setAgentRunning(false);
+      openEvolution(undefined, goal, undefined, 'evolve');
+      return;
+    }
+    if (kind === 'idea') {
+      setSideIdeaBusy(true);
+      const r = await window.emergent.ask.run(goal);
+      setSideIdeaBusy(false);
+      setAgentRunning(false);
+      if (r.ok) {
+        setSideIdea(r.result);
+      } else {
+        setSiteAgentGoal(goal);
+        if (/AI 연결|API 키/.test(r.error)) setSiteAgentNeedsKey(true);
+        setAgentSummary(r.error);
+      }
+      return;
+    }
+    // 자동: 지금 보는 페이지를 가리키는 말이 있으면 이 페이지에서, 아니면 화면을 건드리지 않게 뒤에서
+    const here =
+      runWhere === 'here' ||
+      (runWhere === 'auto' && /(이\s*페이지|이\s*화면|여기|지금\s*(보는|화면|페이지)|현재\s*(페이지|화면)|이\s*(글|사이트|탭)|this page|current page|here)/i.test(goal));
+    setBgResultUrl('');
+    setSideStatus(here ? '이 페이지에서 작업하는 중' : '뒤에서 작업하는 중 · 화면은 그대로');
+    const task =
+      kind === 'search'
+        ? `[검색 모드] 페이지에서 클릭·입력·제출 같은 변경은 하지 말고, 지금 페이지와 필요하면 웹 검색으로 정보를 찾아 출처와 함께 답하세요.\n요청: ${goal}`
+        : goal;
+    const steps = kind === 'search' ? 8 : 15;
+    let res;
+    if (here) {
+      res = await window.emergent.web.runAgent(task, steps);
+    } else {
+      res = await window.emergent.web.runAgentBackground(task, steps);
+      if (res.finalUrl && /^https?:/i.test(res.finalUrl)) setBgResultUrl(res.finalUrl);
+    }
     setAgentRunning(false);
-    if (res.ok) setSiteAgentGoal('');
-    else if (res.needsApiKey) setShowKeyConnect(true);
+    setSideStatus('');
+    if (!res.ok) setSiteAgentGoal(goal);
+    if (res.needsApiKey) setSiteAgentNeedsKey(true);
     setAgentSummary(res.ok ? res.summary : res.error || res.summary || '에이전트 실행이 중단되었습니다.');
+  };
+
+  // Opens the Ask agents window with the API key form forced visible (also when provider is 'demo').
+  const openKeyConnect = () => {
+    openEvolution(undefined, '', undefined, 'agent');
+    setShowKeyConnect(true);
   };
 
   const handleQuickConnectKey = async (e: React.FormEvent) => {
@@ -892,7 +976,7 @@ export const App: React.FC = () => {
     setShowKeyConnect(false);
     await refreshConfig();
     showToast(
-      `✦ ${QUICK_PROVIDER_LABELS[quickProvider]} (${quickModel === 'auto' ? '최신 모델 자동' : quickModel}) 연결 완료!`
+      `${QUICK_PROVIDER_LABELS[quickProvider]} (${quickModel === 'auto' ? '최신 모델 자동' : quickModel}) 연결 완료!`
     );
     if (vibeModal.mode === 'evolve' && vibeModal.prompt.trim()) {
       runEvolution();
@@ -946,14 +1030,14 @@ export const App: React.FC = () => {
       if (autoHealedVersionsRef.current.has(key)) return;
       autoHealedVersionsRef.current.add(key);
 
-      showToast(`🩹 Auto Self-Heal: repairing "${target.manifest.name}"...`);
+      showToast(`Auto Self-Heal: repairing "${target.manifest.name}"...`);
       const res = await window.emergent.genes.evolve({
         existingGeneId: geneId,
         prompt: `Fix this runtime error cleanly without changing features: ${errorMessage}`,
         activeTabUrl: activeTab?.url,
       });
       if (res.ok) {
-        showToast(`✓ Auto Self-Heal succeeded for "${target.manifest.name}"!`, { showRollback: true });
+        showToast(`Auto Self-Heal succeeded for "${target.manifest.name}"!`, { showRollback: true });
       }
     },
     [llmConfig, genes, activeTab?.url, showToast]
@@ -1039,7 +1123,7 @@ export const App: React.FC = () => {
                 title={`${tab.title || tab.url}\n(드래그로 순서 변경 · 우클릭으로 탭 고정)`}
               >
                 {tab.pinned ? (
-                  <span style={{ fontSize: 10 }}>📌</span>
+                  <span style={{ fontSize: 10 }}>고정</span>
                 ) : (
                   <span className="tab-pill-dot" />
                 )}
@@ -1058,7 +1142,7 @@ export const App: React.FC = () => {
                       window.emergent.tabs.toggleMute(tab.id);
                     }}
                   >
-                    {tab.muted ? '🔇' : '🔊'}
+                    {tab.muted ? '음소거됨' : '소리'}
                   </button>
                 )}
                 {!tab.pinned && (
@@ -1187,7 +1271,7 @@ export const App: React.FC = () => {
                   e.stopPropagation();
                   const res = await window.emergent.bookmarks.toggle(activeTab.url, activeTab.title);
                   setBookmarks(res.bookmarks);
-                  showToast(res.bookmarked ? `★ Bookmarked: ${activeTab.title}` : '☆ Bookmark removed');
+                  showToast(res.bookmarked ? `Bookmarked: ${activeTab.title}` : 'Bookmark removed');
                 }}
               >
                 {bookmarks.some((b) => b.url === activeTab.url) ? (
@@ -1208,33 +1292,19 @@ export const App: React.FC = () => {
           <GeneHost key={g.manifest.id} gene={g} ctx={hostCtx} />
         ))}
 
+        {/* 사이트 채팅: 검색·질문·작업·화면 바꾸기를 한 창에서 (예전 "사이트 에이전트" + "에이전트에게 요청") */}
         <button
           className={`ask-agents-pill ${siteAgentOpen ? 'active-mode' : ''}`}
           onClick={(e) => {
             e.stopPropagation();
             setSiteAgentOpen((o) => !o);
           }}
-          title="사이트 에이전트 패널"
-        >
-          <span>사이트 에이전트</span>
-        </button>
-
-        {/* Apple Intelligence-inspired Liquid Glass "Ask agents" Capsule */}
-        <button
-          className={`ask-agents-pill ${vibeModal.open ? 'active-mode' : ''}`}
-          onClick={(e) => {
-            e.stopPropagation();
-            openEvolution(undefined, '', undefined, 'evolve');
-          }}
-          title="Ask agents (Cmd+Shift+A)"
+          title="사이트 채팅"
         >
           <span className="glass-orb">
             <SparkleIcon size={14} />
           </span>
-          <span>{t(locale, 'askAgents')}</span>
-          <IconSvg size={12}>
-            <path d="M6 9l6 6 6-6" />
-          </IconSvg>
+          <span>사이트 채팅</span>
         </button>
 
         {/* Unified Utility Capsule */}
@@ -1324,11 +1394,11 @@ export const App: React.FC = () => {
               e.stopPropagation();
               const next = await window.emergent.adblock.setEnabled(!adBlock.enabled);
               setAdBlock(next);
-              showToast(next.enabled ? '🛡 내장 광고·트래커 차단 켜짐' : '내장 광고·트래커 차단 꺼짐');
+              showToast(next.enabled ? '내장 광고·트래커 차단 켜짐' : '내장 광고·트래커 차단 꺼짐');
             }}
             title={`내장 광고·트래커 차단 (${adBlock.enabled ? '켜짐' : '꺼짐'} · ${adBlock.blockedCount}건 차단)`}
           >
-            🛡 {adBlock.blockedCount > 0 ? adBlock.blockedCount : ''}
+            차단 {adBlock.blockedCount > 0 ? adBlock.blockedCount : ''}
           </button>
 
           {downloads.length > 0 && (
@@ -1341,7 +1411,7 @@ export const App: React.FC = () => {
               }}
               title="다운로드 목록"
             >
-              ⬇ {downloads.length}
+              다운로드 {downloads.length}
             </button>
           )}
 
@@ -1379,7 +1449,7 @@ export const App: React.FC = () => {
               onClick={() => activeTab && window.emergent.tabs.navigate(activeTab.id, bm.url)}
               title={bm.url}
             >
-              ★ {bm.title.slice(0, 22)}
+              {bm.title.slice(0, 22)}
             </button>
           ))}
           <button
@@ -1397,7 +1467,7 @@ export const App: React.FC = () => {
       {downloadsOpen && downloads.length > 0 && (
         <div className="proactive-ribbon" style={{ gap: 8 }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, overflowX: 'auto', flex: 1 }}>
-            <strong style={{ fontSize: 12, whiteSpace: 'nowrap' }}>⬇ 다운로드</strong>
+            <strong style={{ fontSize: 12, whiteSpace: 'nowrap' }}>다운로드</strong>
             {downloads.slice(0, 5).map((dl) => {
               const pct = dl.totalBytes > 0 ? Math.round((dl.receivedBytes / dl.totalBytes) * 100) : 0;
               return (
@@ -1464,7 +1534,14 @@ export const App: React.FC = () => {
               {askProgress.consensus.map((c, i) => <li key={i}>{c.text}</li>)}
             </ul>
           )}
-          {askError && <div className="ask-err">{askError}</div>}
+          {askError && (
+            <div className="ask-err">
+              {askError}
+              {askError.includes('AI 연결') && (
+                <button type="button" className="btn" style={{ marginTop: 8 }} onClick={openKeyConnect}>API 키 연결하기</button>
+              )}
+            </div>
+          )}
           {askResult && (
             <>
               <div className="ask-meta">
@@ -1550,7 +1627,7 @@ export const App: React.FC = () => {
               onClick={async () => {
                 const next = await window.emergent.system.exitSafeMode();
                 setSafeMode(next);
-                showToast('✓ Safe Mode를 해제하고 Gene을 다시 활성화했습니다.');
+                showToast('Safe Mode를 해제하고 Gene을 다시 활성화했습니다.');
               }}
             >
               Safe Mode 해제
@@ -1667,7 +1744,7 @@ export const App: React.FC = () => {
         <div
           className="proactive-ribbon"
           style={{
-            borderColor: 'rgba(0, 122, 255, 0.35)',
+            borderColor: 'rgba(34, 197, 94, 0.35)',
             background: 'rgba(255, 255, 255, 0.78)',
           }}
         >
@@ -1703,7 +1780,7 @@ export const App: React.FC = () => {
                 showToast(res.message, { showRollback: true });
               }}
             >
-              {applyingUpdate ? '백업 · 자기 개선 중...' : '✦ 업데이트 · 자기 개선 진행'}
+              {applyingUpdate ? '백업 · 자기 개선 중...' : '업데이트 · 자기 개선 진행'}
             </button>
             <button
               className="pill-btn"
@@ -1724,7 +1801,7 @@ export const App: React.FC = () => {
           style={{ borderColor: 'rgba(88, 86, 214, 0.32)' }}
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-            <span className="badge accent">✦ 창발 루틴</span>
+            <span className="badge accent">창발 루틴</span>
             <strong style={{ fontSize: 13, whiteSpace: 'nowrap' }}>{habitSuggestion.title}</strong>
             <span
               style={{
@@ -1748,7 +1825,7 @@ export const App: React.FC = () => {
                 openEvolution(undefined, s.suggestedPrompt, 'right-rail', 'evolve');
               }}
             >
-              ✦ 워크플로우 합성
+              워크플로우 합성
             </button>
             <button
               className="pill-btn"
@@ -1792,7 +1869,7 @@ export const App: React.FC = () => {
                 runEvolution({ prompt: card.prompt, targetSlot: card.targetSlot });
               }}
             >
-              ✦ 바로 적용
+              바로 적용
             </button>
             <button
               className="pill-btn"
@@ -1824,7 +1901,7 @@ export const App: React.FC = () => {
                     }}
                     title="이 섹션 개선"
                   >
-                    ✦
+                    개선
                   </button>
                   <button
                     className="gene-mini-btn del"
@@ -1876,12 +1953,12 @@ export const App: React.FC = () => {
                       {t(locale, 'heroTitle')}
                     </h1>
                     <p style={{ margin: 0, color: 'var(--muted)', fontSize: 13.5 }}>
-                      Model:{' '}
+                      {t(locale, 'modelLabel')}:{' '}
                       <strong>
                         {llmConfig.provider}
                         {llmConfig.model === 'auto' ? ` (${t(locale, 'autoLatest')})` : ` · ${llmConfig.model}`}
                       </strong>{' '}
-                      · Tabs {tabs.length} · Active Genes {activeGenes.length}
+                      · {t(locale, 'tabsLabel')} {tabs.length} · {t(locale, 'activeGenesLabel')} {activeGenes.length}
                     </p>
 
                     <div style={{ marginTop: 6 }}>
@@ -1955,7 +2032,7 @@ export const App: React.FC = () => {
                   {bookmarks.length > 0 && (
                     <div className="card">
                       <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 10, color: 'var(--muted)' }}>
-                        ★ Bookmarks ({bookmarks.length})
+                        Bookmarks ({bookmarks.length})
                       </div>
                       <div className="chip-row">
                         {bookmarks.map((bm) => (
@@ -1964,7 +2041,7 @@ export const App: React.FC = () => {
                             className="chip"
                             onClick={() => activeTab && window.emergent.tabs.navigate(activeTab.id, bm.url)}
                           >
-                            ★ {bm.title.slice(0, 28)}
+                            {bm.title.slice(0, 28)}
                           </button>
                         ))}
                       </div>
@@ -2034,25 +2111,87 @@ export const App: React.FC = () => {
         {siteAgentOpen && (
           <aside className="site-agent">
             <div className="site-agent-head">
-              <strong>사이트 에이전트</strong>
+              <strong>사이트 채팅</strong>
               <button className="gene-mini-btn" onClick={() => setSiteAgentOpen(false)} title="닫기">
                 ×
               </button>
+              <div className="site-agent-modes">
+              <span className="mode-switch" role="tablist" aria-label="에이전트 모드">
+                <button type="button" role="tab" aria-selected={sideMode === 'search'} className={sideMode === 'search' ? 'on' : ''} onClick={() => setSideMode('search')}>
+                  검색
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={sideMode === 'ask'}
+                  className={sideMode === 'ask' ? 'on' : ''}
+                  title="질문이면 창발적 아이디어, 작업 요청이면 대신 수행"
+                  onClick={() => setSideMode('ask')}
+                >
+                  ask
+                </button>
+              </span>
+              <span className="mode-switch" role="tablist" aria-label="작업 위치">
+                {([
+                  ['auto', '자동', '이 페이지를 가리키는 요청이면 이 페이지에서, 아니면 뒤에서'],
+                  ['background', '뒤에서', '보고 있는 화면은 그대로 두고 보이지 않는 페이지에서 작업'],
+                  ['here', '이 페이지', '보고 있는 페이지를 대신 클릭·입력 (직접 누르면 멈춤)'],
+                ] as const).map(([k, label, tip]) => (
+                  <button
+                    key={k}
+                    type="button"
+                    role="tab"
+                    aria-selected={runWhere === k}
+                    className={runWhere === k ? 'on' : ''}
+                    title={tip}
+                    disabled={agentRunning}
+                    onClick={() => setRunWhere(k)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </span>
+              </div>
             </div>
             <div className="site-agent-log">
-              {agentSteps.length === 0 && !agentSummary && (
-                <p className="site-agent-empty">지금 보고 있는 사이트에서 시킬 일을 적어 보세요. 예: "이 페이지 핵심만 요약해줘"</p>
+              {sideAsked && <div className="site-chat-me">{sideAsked}</div>}
+              {agentRunning && sideStatus && agentSteps.length === 0 && (
+                <div className="site-chat-status"><span className="site-chat-dots" />{sideStatus}…</div>
+              )}
+              {!sideAsked && agentSteps.length === 0 && !agentSummary && !sideIdea && !sideIdeaBusy && (
+                <p className="site-agent-empty">
+                  {sideMode === 'search'
+                    ? '찾을 정보를 적어 보세요. 페이지는 건드리지 않고 읽고 검색만 합니다. 예: "이 제품 최저가가 얼마야?"'
+                    : '질문하면 뻔한 답 바깥의 아이디어를, 일을 시키면 대신 해내고, 화면을 바꿔 달라면 바로 고칩니다. 예: "이 서비스로 돈 버는 방법은?", "이 페이지 핵심만 요약해줘", "이 사이트 광고 숨겨줘"'}
+                </p>
+              )}
+              {sideIdeaBusy && <div className="site-chat-status"><span className="site-chat-dots" />{askProgress?.message ?? '창발적 아이디어를 만드는 중'}…</div>}
+              {sideIdea && (
+                <div className="site-agent-summary">
+                  <div className="site-agent-detail">
+                    창발적 아이디어 · {sideIdea.best.strategy} · 새로움 {sideIdea.best.N.toFixed(2)} · 품질 {sideIdea.best.Q.toFixed(2)} · {sideIdea.seconds}초
+                  </div>
+                  <Md text={sideIdea.best.body} />
+                </div>
               )}
               {agentSteps.map((s) => (
                 <div key={s.step} className="site-agent-step">
                   <span className="badge accent">#{s.step}</span>
                   <div>
                     <strong>{s.thought}</strong>
-                    {s.detail && <div className="site-agent-detail">{s.detail}</div>}
+                    {s.detail && <div className="site-agent-detail"><Md text={s.detail} /></div>}
                   </div>
                 </div>
               ))}
-              {agentSummary && <div className="site-agent-summary">{agentSummary}</div>}
+              {agentSummary && <div className="site-agent-summary"><Md text={agentSummary} /></div>}
+              {bgResultUrl && !agentRunning && (
+                <button type="button" className="btn" onClick={() => window.emergent.tabs.create(bgResultUrl)}>
+                  작업한 페이지를 탭으로 열기
+                </button>
+              )}
+              {siteAgentNeedsKey && (
+                <button type="button" className="btn" onClick={openKeyConnect}>API 키 연결하기</button>
+              )}
             </div>
             <form
               className="site-agent-form"
@@ -2070,7 +2209,7 @@ export const App: React.FC = () => {
                     runSiteAgent();
                   }
                 }}
-                placeholder="이 사이트에서 할 일을 입력"
+                placeholder={sideMode === 'search' ? '찾을 정보를 입력' : '질문이나 할 일을 입력'}
                 rows={3}
                 disabled={agentRunning}
               />
@@ -2104,7 +2243,7 @@ export const App: React.FC = () => {
                     }}
                     title="이 섹션 개선"
                   >
-                    ✦
+                    개선
                   </button>
                   <button
                     className="gene-mini-btn del"
@@ -2141,7 +2280,7 @@ export const App: React.FC = () => {
                     openEvolution(g.manifest.id);
                   }}
                 >
-                  ✦
+                  개선
                 </button>
                 <button
                   className="gene-mini-btn del"
@@ -2187,7 +2326,7 @@ export const App: React.FC = () => {
                 <span className="glass-orb">
                   <SparkleIcon size={15} />
                 </span>
-                <strong style={{ fontSize: 16 }}>Ask agents</strong>
+                <strong style={{ fontSize: 16 }}>{t(locale, 'askAgents')}</strong>
                 {vibeModal.targetSlot && !vibeModal.pickedElement && (
                   <span className="badge accent">슬롯: {vibeModal.targetSlot}</span>
                 )}
@@ -2196,7 +2335,7 @@ export const App: React.FC = () => {
                 )}
                 {vibeModal.pickedElement && (
                   <span className="badge accent">
-                    🎯 {vibeModal.pickedElement.hostname} · {vibeModal.pickedElement.selector.slice(0, 32)}
+                    {vibeModal.pickedElement.hostname} · {vibeModal.pickedElement.selector.slice(0, 32)}
                   </span>
                 )}
               </div>
@@ -2219,7 +2358,7 @@ export const App: React.FC = () => {
                   {llmConfig.provider === 'demo'
                     ? t(locale, 'demoBadge')
                     : !llmConfig.hasApiKey
-                      ? `⚠ ${llmConfig.provider} API 키 재입력 필요`
+                      ? `${llmConfig.provider} API 키 재입력 필요`
                       : `● ${llmConfig.provider} · ${llmConfig.model === 'auto' ? t(locale, 'autoLatest') : llmConfig.model}`}
                 </button>
               </div>
@@ -2300,7 +2439,7 @@ export const App: React.FC = () => {
                 }}
               >
                 <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0 }}>
-                  <span style={{ fontWeight: 650, whiteSpace: 'nowrap' }}>🔬 REA 사이트 기능 분해</span>
+                  <span style={{ fontWeight: 650, whiteSpace: 'nowrap' }}>REA 사이트 기능 분해</span>
                   <span
                     style={{
                       color: 'var(--muted)',
@@ -2384,7 +2523,7 @@ export const App: React.FC = () => {
                     className="pill-btn quiet"
                     style={{ height: 26, fontSize: 11.5, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 4 }}
                   >
-                    <span>📎 스크린샷 · 파일 첨부</span>
+                    <span>스크린샷 · 파일 첨부</span>
                     <input
                       type="file"
                       multiple
@@ -2404,7 +2543,7 @@ export const App: React.FC = () => {
                     disabled={evolving || planning || !(activeTab?.url && /^https?:\/\//i.test(activeTab.url))}
                     onClick={handleCapturePageScreenshot}
                   >
-                    📷 현재 화면 캡처 첨부
+                    현재 화면 캡처 첨부
                   </button>
                   <span style={{ fontSize: 11, color: 'var(--muted)' }}>
                     Cmd+V 붙여넣기 · 드래그 앤 드롭 지원 (최대 6개)
@@ -2435,7 +2574,7 @@ export const App: React.FC = () => {
                             style={{ width: 28, height: 28, objectFit: 'cover', borderRadius: 6 }}
                           />
                         ) : (
-                          <span>📄</span>
+                          <span>파일</span>
                         )}
                         <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                           {att.name}
@@ -2493,7 +2632,7 @@ export const App: React.FC = () => {
                 }}
               >
                 <div style={{ fontSize: 13, fontWeight: 650 }}>
-                  🔑 1단계 AI 연결 — 최신 모델 자동 탐색 · OS 키체인 암호화 저장
+                  1단계 AI 연결 — 최신 모델 자동 탐색 · OS 키체인 암호화 저장
                 </div>
                 <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
                   {(Object.keys(QUICK_PROVIDER_LABELS) as Array<Exclude<LLMProvider, 'demo'>>).map((p) => (
@@ -2528,7 +2667,7 @@ export const App: React.FC = () => {
                     }}
                   >
                     <option value="auto">
-                      ✨ 최신 모델 자동{quickRecommended ? ` (${quickRecommended})` : ''}
+                      최신 모델 자동{quickRecommended ? ` (${quickRecommended})` : ''}
                     </option>
                     {quickModels.map((m) => (
                       <option key={m} value={m}>
@@ -2569,7 +2708,7 @@ export const App: React.FC = () => {
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
-                    <strong style={{ fontSize: 14 }}>📋 미니 PRD · {draftPlan.title}</strong>
+                    <strong style={{ fontSize: 14 }}>미니 PRD · {draftPlan.title}</strong>
                     <span className="badge accent">slot: {draftPlan.targetSlot}</span>
                     {draftPlan.permissions.map((perm) => (
                       <span key={perm} className="badge">{perm}</span>
@@ -2601,7 +2740,7 @@ export const App: React.FC = () => {
                       alignItems: 'center',
                     }}
                   >
-                    <strong>🔬 REA 사이트 분해 반영</strong>
+                    <strong>REA 사이트 분해 반영</strong>
                     <span>UI 요소 {draftPlan.reaBlueprint.uiFeatures.length}개</span>
                     <span>API {draftPlan.reaBlueprint.apiEndpoints.length}개</span>
                     <span>스크립트 {draftPlan.reaBlueprint.scriptCount}개</span>
@@ -2622,7 +2761,7 @@ export const App: React.FC = () => {
                 {draftPlan.mockupHtml && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                     <div style={{ fontSize: 11.5, fontWeight: 650, color: 'var(--muted)' }}>
-                      🎨 시각 시안 프리뷰 (스크립트 차단 미리보기)
+                      시각 시안 프리뷰 (스크립트 차단 미리보기)
                     </div>
                     <iframe
                       title="Visual Mockup Preview"
@@ -2765,7 +2904,7 @@ export const App: React.FC = () => {
                       disabled={evolving || planning}
                       onClick={() => runEvolution({ prompt: vibeModal.prompt, approvedPlan: draftPlan })}
                     >
-                      {evolving ? t(locale, 'evolving') : '✦ 이 시안대로 구현하기'}
+                      {evolving ? t(locale, 'evolving') : '이 시안대로 구현하기'}
                     </button>
                   ) : (
                     <>
@@ -2774,14 +2913,14 @@ export const App: React.FC = () => {
                         disabled={evolving || planning || !vibeModal.prompt.trim()}
                         onClick={() => runEvolution()}
                       >
-                        {evolving ? t(locale, 'evolving') : '⚡ 바로 구현'}
+                        {evolving ? t(locale, 'evolving') : '바로 구현'}
                       </button>
                       <button
                         className="pill-btn primary"
                         disabled={evolving || planning || !vibeModal.prompt.trim()}
                         onClick={() => runPlan()}
                       >
-                        {planning ? '시안 · PRD 생성 중...' : '🎨 시안 · PRD 먼저 보기'}
+                        {planning ? '시안 · PRD 생성 중...' : '시안 · PRD 먼저 보기'}
                       </button>
                     </>
                   )
@@ -2822,11 +2961,11 @@ export const App: React.FC = () => {
                         if (!goal) return;
                         await window.emergent.web.startBackgroundAgent(goal, activeTab?.url, 8);
                         setVibeModal((p) => ({ ...p, open: false, prompt: '' }));
-                        showToast(`⚡ 백그라운드 에이전트 시작: "${goal.slice(0, 32)}" (다른 탭에서 계속 작업 가능)`);
+                        showToast(`백그라운드 에이전트 시작: "${goal.slice(0, 32)}" (다른 탭에서 계속 작업 가능)`);
                       }}
                       title="현재 탭을 점유하지 않고 백그라운드에서 병렬 실행합니다"
                     >
-                      ⚡ 백그라운드 실행{bgJobs.filter((j) => j.status === 'running').length > 0 ? ` (${bgJobs.filter((j) => j.status === 'running').length})` : ''}
+                      백그라운드 실행{bgJobs.filter((j) => j.status === 'running').length > 0 ? ` (${bgJobs.filter((j) => j.status === 'running').length})` : ''}
                     </button>
                     <button
                       className="pill-btn primary"
@@ -2957,7 +3096,7 @@ export const App: React.FC = () => {
         <div className="vibe-modal-backdrop" style={{ zIndex: 1200 }}>
           <div className="vibe-modal" style={{ maxWidth: 540 }}>
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <strong style={{ fontSize: 16 }}>🛡 {permissionReq.title}</strong>
+              <strong style={{ fontSize: 16 }}>{permissionReq.title}</strong>
               <span className="badge danger">Risk Level {permissionReq.riskLevel}</span>
             </div>
             <p style={{ margin: 0, fontSize: 13.5, color: 'var(--text)' }}>

@@ -63,7 +63,7 @@ class SandboxErrorBoundary extends React.Component<
             fontSize: 12,
           },
         },
-        React.createElement('strong', null, `⚠ 샌드박스 격리됨: ${this.props.geneName}`),
+        React.createElement('strong', null, `샌드박스 격리됨: ${this.props.geneName}`),
         React.createElement('div', { style: { marginTop: 4 } }, this.state.error.message)
       );
     }

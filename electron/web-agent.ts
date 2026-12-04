@@ -132,7 +132,7 @@ export async function pickDomElementOnWebContents(
 
     const tip = document.createElement('div');
     tip.style.cssText = 'position:fixed;z-index:2147483647;pointer-events:none;padding:5px 11px;border-radius:999px;background:rgba(20,26,44,0.88);backdrop-filter:blur(12px);color:#fff;font:600 12px -apple-system,sans-serif;box-shadow:0 6px 18px rgba(0,0,0,0.28);max-width:420px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;';
-    tip.textContent = '✦ 개조할 요소를 클릭하세요 (ESC 취소)';
+    tip.textContent = '개조할 요소를 클릭하세요 (ESC 취소)';
 
     document.documentElement.appendChild(box);
     document.documentElement.appendChild(tip);
@@ -149,7 +149,7 @@ export async function pickDomElementOnWebContents(
       box.style.width = r.width + 'px';
       box.style.height = r.height + 'px';
       const sel = getUniqueSelector(el);
-      tip.textContent = '✦ ' + sel + ' · 클릭해 AI로 개조';
+      tip.textContent = '' + sel + ' · 클릭해 AI로 개조';
       tip.style.left = Math.min(window.innerWidth - 260, Math.max(8, r.left)) + 'px';
       tip.style.top = (r.top > 36 ? r.top - 32 : Math.min(window.innerHeight - 36, r.bottom + 8)) + 'px';
     };
@@ -264,6 +264,30 @@ export interface WebAgentController {
   createTab: (url: string) => Promise<TabInfo>;
   activateTab: (id: string) => Promise<void>;
   requestPermission: (req: Omit<PermissionRequest, 'id'>) => Promise<PermissionDecision>;
+  // 사람 확인 페이지를 사용자에게 보여 줄 곳. 없으면 현재 탭(이미 사용자가 보고 있음)에서 푼다.
+  // 백그라운드 모드는 같은 세션의 보이는 탭을 열어 주고, done()에서 원래 화면으로 돌려놓는다.
+  showHumanCheck?: (url: string) => Promise<{ wc: WebContents; done: () => Promise<string> } | null>;
+}
+
+// CAPTCHA·봇 확인 페이지. 자동으로 풀지 않는다: 사용자에게 넘기고, 풀리면 이어서 한다(Aside와 같은 방식).
+const HUMAN_CHECK_URL_RE = /(google\.[a-z.]+\/sorry\/|\/recaptcha\/|challenges\.cloudflare\.com|hcaptcha\.com|captcha)/i;
+const HUMAN_CHECK_TEXT_RE =
+  /(unusual traffic|비정상적인 트래픽|로봇이 아닙니다|i'?m not a robot|verify (that )?you are (a )?human|사람인지 확인|checking your browser|just a moment\.\.\.|attention required|자동 입력 방지)/i;
+
+export function isHumanCheckPage(url: string, title: string, text: string): boolean {
+  return HUMAN_CHECK_URL_RE.test(url) || HUMAN_CHECK_TEXT_RE.test(`${title} ${text.slice(0, 600)}`);
+}
+
+async function waitForHuman(wc: WebContents, isAborted: () => boolean, timeoutMs = 180_000): Promise<boolean> {
+  const end = Date.now() + timeoutMs;
+  while (Date.now() < end && !isAborted() && !wc.isDestroyed()) {
+    await new Promise((r) => setTimeout(r, 1500));
+    const page = (await wc
+      .executeJavaScript('({ t: document.title, x: (document.body?.innerText || "").slice(0, 600) })', true)
+      .catch(() => null)) as { t: string; x: string } | null;
+    if (page && !isHumanCheckPage(wc.getURL(), page.t, page.x)) return true;
+  }
+  return false;
 }
 
 interface PlannedAgentAction {
@@ -345,7 +369,8 @@ Rules:
 - Use "pressKey" ("Escape" to close popups/modals, "Enter" to submit) or "wait" if a dynamic SPA page is still loading.
 - If the goal can already be answered from the screenshot or page text, return action="done" with a crisp Korean summary immediately.
 - Never enter passwords or fake credentials.
-- Avoid repeating a failed action verbatim; try an alternative ref, scroll, or visual clickPoint.`;
+- Avoid repeating a failed action verbatim; try an alternative ref, scroll, or visual clickPoint.
+- Act like a careful human user: go straight to the site that has the answer (official site, Wikipedia, the service itself) instead of firing many search-engine queries in a row; one search query, then open results. Never try to solve or bypass CAPTCHAs or bot checks (the browser hands those to the user).`;
 
 let abortRequested = false;
 
@@ -353,12 +378,79 @@ export function stopWebAgent(): void {
   abortRequested = true;
 }
 
+// --- 현재 페이지 대행 모드: 사용자가 보는 탭을 직접 조작할 때 표시를 띄우고, 사용자가 직접 누르거나 타이핑하면 멈춘다 ---
+// 에이전트의 el.click()·dispatchEvent는 isTrusted=false라 사용자 입력(isTrusted=true)과 구분된다.
+const VISIBLE_GUARD_JS = `(() => {
+  if (!window.__swannAgent) {
+    const bar = document.createElement('div');
+    bar.textContent = 'Swann이 이 페이지를 대신 조작하는 중 · 직접 클릭하거나 키를 누르면 멈춥니다';
+    bar.style.cssText = 'position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:2147483647;pointer-events:none;padding:7px 14px;border-radius:999px;background:rgba(10,10,10,.86);color:#fff;font:600 12px -apple-system,system-ui,sans-serif;box-shadow:0 6px 20px rgba(0,0,0,.25)';
+    document.documentElement.appendChild(bar);
+    const state = { took: false };
+    const onUser = (e) => { if (e.isTrusted) state.took = true; };
+    addEventListener('pointerdown', onUser, true);
+    addEventListener('keydown', onUser, true);
+    state.off = () => {
+      removeEventListener('pointerdown', onUser, true);
+      removeEventListener('keydown', onUser, true);
+      bar.remove();
+      document.getElementById('__swann_mark')?.remove();
+      delete window.__swannAgent;
+    };
+    window.__swannAgent = state;
+  }
+  return window.__swannAgent.took;
+})()`;
+
+async function userTookOver(wc: WebContents): Promise<boolean> {
+  try {
+    return Boolean(await wc.executeJavaScript(VISIBLE_GUARD_JS, true));
+  } catch {
+    return false;
+  }
+}
+
+// 조작할 위치를 0.35초 먼저 보여준다(사용자가 무엇을 누르는지 볼 수 있게). rectExpr는 페이지 안에서 DOMRect를 돌려주는 식.
+async function markTarget(wc: WebContents, rectExpr: string): Promise<void> {
+  await wc
+    .executeJavaScript(
+      `(() => {
+        const r = ${rectExpr};
+        if (!r) return;
+        let m = document.getElementById('__swann_mark');
+        if (!m) { m = document.createElement('div'); m.id = '__swann_mark'; document.documentElement.appendChild(m); }
+        m.style.cssText = 'position:fixed;z-index:2147483646;pointer-events:none;border:2px solid #22c55e;border-radius:8px;background:rgba(34,197,94,.14);box-shadow:0 0 0 4px rgba(34,197,94,.22);transition:all 120ms ease;left:' + (r.left - 3) + 'px;top:' + (r.top - 3) + 'px;width:' + (r.width + 6) + 'px;height:' + (r.height + 6) + 'px';
+      })()`,
+      true
+    )
+    .catch(() => {});
+  await new Promise((r) => setTimeout(r, 350));
+}
+
 export async function runWebAgentLoop(
   goal: string,
   maxSteps: number,
   controller: WebAgentController,
   onStep: (step: WebAgentStep) => void,
-  opts?: { shouldAbort?: () => boolean }
+  opts?: { shouldAbort?: () => boolean; visible?: boolean }
+): Promise<WebAgentResult> {
+  if (!opts?.visible) return runLoop(goal, maxSteps, controller, onStep, opts);
+  try {
+    return await runLoop(goal, maxSteps, controller, onStep, opts);
+  } finally {
+    const wc = controller.getActiveTab()?.wc;
+    await wc?.executeJavaScript('window.__swannAgent && window.__swannAgent.off()', true).catch(() => {});
+  }
+}
+
+const TAKEOVER_SUMMARY = '사용자가 페이지를 직접 조작해서 에이전트를 멈췄습니다. 이어서 시키려면 다시 실행하세요.';
+
+async function runLoop(
+  goal: string,
+  maxSteps: number,
+  controller: WebAgentController,
+  onStep: (step: WebAgentStep) => void,
+  opts?: { shouldAbort?: () => boolean; visible?: boolean }
 ): Promise<WebAgentResult> {
   if (!opts?.shouldAbort) abortRequested = false;
   const isAborted = () => (opts?.shouldAbort ? opts.shouldAbort() : abortRequested);
@@ -400,6 +492,9 @@ export async function runWebAgentLoop(
     }
 
     const active = controller.getActiveTab();
+    if (opts?.visible && active?.wc && (await userTookOver(active.wc))) {
+      return { ok: false, summary: TAKEOVER_SUMMARY, steps };
+    }
     if (active?.info.url && isSensitiveDomain(active.info.url, getBlockedDomains())) {
       const blockedStep: WebAgentStep = {
         step: stepNum,
@@ -420,6 +515,34 @@ export async function runWebAgentLoop(
     const snapshot = active?.wc
       ? await inspectWebContents(active.info.id, active.wc)
       : null;
+
+    if (active?.wc && snapshot && isHumanCheckPage(snapshot.url, snapshot.title, snapshot.textExcerpt)) {
+      const shown = controller.showHumanCheck ? await controller.showHumanCheck(snapshot.url) : null;
+      const waitStep: WebAgentStep = {
+        step: stepNum,
+        thought: '사람 확인(CAPTCHA)이 나왔습니다. 자동으로 풀지 않고 사용자에게 넘깁니다.',
+        action: 'human-check',
+        detail: shown
+          ? '새로 열린 탭에서 확인을 직접 완료해 주세요. 끝나면 자동으로 이어서 작업합니다 (최대 3분 대기).'
+          : '이 페이지의 확인을 직접 완료해 주세요. 끝나면 자동으로 이어서 작업합니다 (최대 3분 대기).',
+        status: 'awaiting-permission',
+      };
+      onStep(waitStep);
+      const solved = await waitForHuman(shown?.wc || active.wc, isAborted);
+      const resumeUrl = shown ? await shown.done() : '';
+      if (!solved) {
+        const s: WebAgentStep = { ...waitStep, detail: '사람 확인이 완료되지 않아 작업을 멈췄습니다.', status: 'error' };
+        steps.push(s);
+        onStep(s);
+        return { ok: false, summary: '사람 확인(CAPTCHA)이 3분 안에 완료되지 않아 멈췄습니다. 확인 후 다시 실행해 주세요.', steps, error: '사람 확인 대기 시간 초과' };
+      }
+      if (resumeUrl) await controller.navigateActive(resumeUrl);   // 사용자가 푼 뒤의 페이지(같은 세션 쿠키)를 이어받는다
+      const okStep: WebAgentStep = { ...waitStep, detail: '사용자가 확인을 완료해 이어서 작업합니다.', status: 'done' };
+      steps.push(okStep);
+      onStep(okStep);
+      historyLog.push(`Step ${stepNum}: 사람 확인을 사용자가 완료함`);
+      continue;
+    }
     const visionCapture = active?.wc && snapshot ? await captureViewportJpeg(active.wc) : null;
     const allTabs = controller.listTabs();
     const mcpTools = listAllMcpTools();
@@ -563,9 +686,23 @@ export async function runWebAgentLoop(
       }
     }
 
+    // 모델이 생각하는 동안 사용자가 끼어들었으면 실행하지 않는다
+    if (opts?.visible && active?.wc && (await userTookOver(active.wc))) {
+      return { ok: false, summary: TAKEOVER_SUMMARY, steps };
+    }
+
     // Execute the planned action
     let detail = '';
     try {
+      if (opts?.visible && active?.wc) {
+        if ((plan.action === 'click' || plan.action === 'type') && plan.ref && /^e\d+$/.test(plan.ref)) {
+          await markTarget(active.wc, `(() => { const el = document.querySelector('[data-emergent-ref="${plan.ref}"]'); if (!el) return null; el.scrollIntoView({ block: 'center' }); return el.getBoundingClientRect(); })()`);
+        } else if (plan.action === 'clickPoint' && typeof plan.x === 'number' && typeof plan.y === 'number' && visionCapture) {
+          const px = Math.max(0, Math.min(1, plan.x / visionCapture.width));
+          const py = Math.max(0, Math.min(1, plan.y / visionCapture.height));
+          await markTarget(active.wc, `({ left: innerWidth * ${px} - 12, top: innerHeight * ${py} - 12, width: 24, height: 24 })`);
+        }
+      }
       if (plan.action === 'navigate' && plan.url) {
         await controller.navigateActive(plan.url);
         detail = `이동: ${plan.url}`;
@@ -644,6 +781,10 @@ export async function runWebAgentLoop(
           await active.wc.executeJavaScript(`window.scrollBy({ top: ${delta}, behavior: 'smooth' })`, true);
           detail = `스크롤 ${plan.direction === 'up' ? '위로' : '아래로'}`;
         }
+      }
+
+      if (opts?.visible && active?.wc) {
+        await active.wc.executeJavaScript("document.getElementById('__swann_mark')?.remove()", true).catch(() => {});
       }
 
       // Let page settle briefly & verify post-action URL/title change

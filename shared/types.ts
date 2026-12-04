@@ -96,7 +96,7 @@ export interface TimeMachineEntry {
   date: string;
 }
 
-export type LLMProvider = 'gemini' | 'anthropic' | 'openai' | 'ollama' | 'demo';
+export type LLMProvider = 'gemini' | 'anthropic' | 'openai' | 'deepseek' | 'ollama' | 'demo';
 
 export interface LLMConfig {
   provider: LLMProvider;
@@ -271,6 +271,7 @@ export interface BackgroundAgentJob {
   id: string;
   goal: string;
   startUrl: string;
+  currentUrl?: string;
   status: 'running' | 'done' | 'error' | 'cancelled';
   steps: WebAgentStep[];
   summary?: string;
@@ -549,6 +550,7 @@ export interface EmergentBridge {
     findInPage: (text: string, forward?: boolean) => Promise<void>;
     stopFindInPage: () => Promise<void>;
     runAgent: (goal: string, maxSteps?: number) => Promise<WebAgentResult>;
+    runAgentBackground: (goal: string, maxSteps?: number) => Promise<WebAgentResult & { jobId?: string; finalUrl?: string }>;
     stopAgent: () => Promise<void>;
     startBackgroundAgent: (goal: string, startUrl?: string, maxSteps?: number) => Promise<BackgroundAgentJob>;
     listBackgroundAgents: () => Promise<BackgroundAgentJob[]>;

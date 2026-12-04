@@ -1,49 +1,33 @@
+@import url("https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap");
+
 :root {
-  /* Apple Liquid Glass (macOS Tahoe / visionOS) Optical Tokens */
-  --bg: rgba(244, 246, 251, 0.72);
-  --surface: rgba(255, 255, 255, 0.56);
-  --surface-2: rgba(255, 255, 255, 0.76);
+  /* shortcut: 글꼴은 Google Fonts 에서 받아옴(오프라인이면 시스템 글꼴). 오프라인 일관성이 필요해지면 폰트 파일 번들 */
+  /* swann.kr 과 같은 토큰: 회색 바탕 위 흰 카드, 가는 선, 초록 포인트 */
+  --bg: #f6f6f6;
+  --surface: #ffffff;
+  --surface-2: #ffffff;
+  --glass-bg: #ffffff;
+  --glass-bg-hover: #fafafa;
+  --glass-blur: none;
+  --glass-shadow: 0 12px 30px rgba(0, 0, 0, 0.06);
+  --glass-shadow-sm: none;
 
-  /* Translucent curved lens material — pure directional light, zero muddy edge tint */
-  --glass-bg: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.76) 0%,
-    rgba(255, 255, 255, 0.52) 100%
-  );
-  --glass-bg-hover: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.90) 0%,
-    rgba(255, 255, 255, 0.68) 100%
-  );
-  --glass-blur: blur(32px) saturate(190%);
+  --border: #ececec;
+  --border-subtle: #f2f2f2;
+  --well-bg: #f6f6f6;
 
-  /* Razor-sharp macOS optical edge: 0.5px outer keyline + 1px inner top specular highlight */
-  --glass-shadow:
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.94),
-    inset 0 -0.5px 0 0 rgba(255, 255, 255, 0.45),
-    0 0 0 0.5px rgba(15, 23, 42, 0.06),
-    0 10px 28px -6px rgba(15, 23, 42, 0.08),
-    0 2px 6px -1px rgba(15, 23, 42, 0.04);
+  --text: #0a0a0a;
+  --muted: #8a8a8a;
+  --muted-light: #9b9b9b;
 
-  --glass-shadow-sm:
-    inset 0 1px 0 0 rgba(255, 255, 255, 0.90),
-    0 0 0 0.5px rgba(15, 23, 42, 0.055),
-    0 3px 10px -2px rgba(15, 23, 42, 0.06),
-    0 1px 2px rgba(15, 23, 42, 0.03);
-
-  --border: rgba(255, 255, 255, 0.76);
-  --border-subtle: rgba(15, 23, 42, 0.065);
-  --well-bg: rgba(15, 23, 42, 0.045);
-
-  --text: #1d1d1f;
-  --muted: #6e6e73;
-  --muted-light: #86868b;
-
-  /* Apple System Blue & Semantic Accents */
-  --accent: #007aff;
-  --accent-hover: #0066d6;
-  --accent-soft: rgba(0, 122, 255, 0.11);
-  --success: #34c759;
+  --g1: #22c55e;
+  --g2: #a3e635;
+  --violet: #7c6cf6;
+  /* 흰 바탕 위 글자로도 읽히도록 g1 보다 한 단계 짙은 초록 */
+  --accent: #16a34a;
+  --accent-hover: #15803d;
+  --accent-soft: rgba(34, 197, 94, 0.12);
+  --success: #22c55e;
   --danger: #ff3b30;
   --warning: #ff9500;
 
@@ -64,7 +48,7 @@ body,
   overflow: hidden;
   background: transparent;
   color: var(--text);
-  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'SF Pro Display', 'Pretendard', sans-serif;
+  font-family: Geist, 'Pretendard Variable', Pretendard, -apple-system, BlinkMacSystemFont, sans-serif;
   letter-spacing: -0.011em;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
@@ -80,7 +64,7 @@ select {
 
 code,
 pre {
-  font-family: 'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-family: 'Geist Mono', 'SF Mono', ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 }
 
 /* Luminous Frosted Pearl Canvas over macOS under-window vibrancy */
@@ -295,7 +279,7 @@ pre {
 }
 
 .capsule-action-btn.active {
-  background: rgba(0, 122, 255, 0.12);
+  background: rgba(34, 197, 94, 0.12);
   color: var(--accent);
   font-weight: 600;
 }
@@ -380,10 +364,10 @@ pre {
 
 .url-capsule:focus-within {
   background: rgba(255, 255, 255, 0.92);
-  border-color: rgba(0, 122, 255, 0.45);
+  border-color: rgba(34, 197, 94, 0.45);
   box-shadow:
     inset 0 1px 0 #ffffff,
-    0 0 0 3.5px rgba(0, 122, 255, 0.18),
+    0 0 0 3.5px rgba(34, 197, 94, 0.18),
     0 8px 22px -4px rgba(15, 23, 42, 0.08);
 }
 
@@ -432,8 +416,8 @@ pre {
 
 .url-input:focus {
   background: rgba(255, 255, 255, 0.96);
-  border-color: rgba(0, 122, 255, 0.55);
-  box-shadow: 0 0 0 3px rgba(0, 122, 255, 0.18);
+  border-color: rgba(34, 197, 94, 0.55);
+  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.18);
 }
 
 .glass-select {
@@ -449,8 +433,8 @@ pre {
 }
 
 .glass-select:focus {
-  border-color: rgba(0, 122, 255, 0.55);
-  box-shadow: 0 0 0 3px rgba(0, 122, 255, 0.18);
+  border-color: rgba(34, 197, 94, 0.55);
+  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.18);
 }
 
 /* Apple Intelligence-inspired Liquid Glass "Ask agents" Capsule */
@@ -477,8 +461,8 @@ pre {
   white-space: nowrap;
   box-shadow:
     inset 0 1px 0 #ffffff,
-    0 0 0 0.5px rgba(0, 122, 255, 0.16),
-    0 4px 14px -2px rgba(0, 122, 255, 0.12),
+    0 0 0 0.5px rgba(34, 197, 94, 0.16),
+    0 4px 14px -2px rgba(34, 197, 94, 0.12),
     0 1px 3px rgba(15, 23, 42, 0.05);
   transition: transform 0.18s var(--ease-spring), box-shadow 0.18s ease, background 0.18s ease;
   flex-shrink: 0;
@@ -493,8 +477,8 @@ pre {
   );
   box-shadow:
     inset 0 1px 0 #ffffff,
-    0 0 0 0.5px rgba(0, 122, 255, 0.28),
-    0 8px 20px -4px rgba(0, 122, 255, 0.18),
+    0 0 0 0.5px rgba(34, 197, 94, 0.28),
+    0 8px 20px -4px rgba(34, 197, 94, 0.18),
     0 2px 5px rgba(15, 23, 42, 0.06);
 }
 
@@ -505,8 +489,8 @@ pre {
 .ask-agents-pill.active-mode {
   box-shadow:
     inset 0 1px 0 #ffffff,
-    0 0 0 3px rgba(0, 122, 255, 0.22),
-    0 8px 20px rgba(0, 122, 255, 0.18);
+    0 0 0 3px rgba(34, 197, 94, 0.22),
+    0 8px 20px rgba(34, 197, 94, 0.18);
 }
 
 .ask-agents-pill.hero-lg {
@@ -532,7 +516,7 @@ pre {
   );
   box-shadow:
     inset 0 1px 1.5px #ffffff,
-    0 1px 4px rgba(0, 122, 255, 0.18);
+    0 1px 4px rgba(34, 197, 94, 0.18);
 }
 
 .hero-lg .glass-orb {
@@ -583,7 +567,7 @@ pre {
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.38),
     0 1px 2px rgba(0, 85, 204, 0.22),
-    0 6px 16px -3px rgba(0, 122, 255, 0.30);
+    0 6px 16px -3px rgba(34, 197, 94, 0.30);
 }
 
 .pill-btn.primary:hover:not(:disabled) {
@@ -592,12 +576,12 @@ pre {
 
 .pill-btn.active-mode {
   background: rgba(255, 255, 255, 0.92);
-  border-color: rgba(0, 122, 255, 0.35);
+  border-color: rgba(34, 197, 94, 0.35);
   color: var(--accent);
   font-weight: 600;
   box-shadow:
     inset 0 1px 0 #ffffff,
-    0 0 0 2.5px rgba(0, 122, 255, 0.15);
+    0 0 0 2.5px rgba(34, 197, 94, 0.15);
 }
 
 .pill-btn.quiet {
@@ -938,8 +922,8 @@ pre {
 
 .vibe-textarea:focus {
   background: rgba(255, 255, 255, 0.96);
-  border-color: rgba(0, 122, 255, 0.50);
-  box-shadow: 0 0 0 3px rgba(0, 122, 255, 0.16);
+  border-color: rgba(34, 197, 94, 0.50);
+  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.16);
 }
 
 .chip-row {
@@ -1132,7 +1116,7 @@ pre {
 
 .code-editor:focus {
   border-color: var(--accent);
-  box-shadow: 0 0 0 3px rgba(0, 122, 255, 0.20);
+  box-shadow: 0 0 0 3px rgba(34, 197, 94, 0.20);
 }
 
 .app-shell[data-shell-layout='bottom-nav'] .top-bar {
@@ -1188,3 +1172,81 @@ pre {
 .site-agent-summary{padding-top:8px;border-top:1px solid var(--border-subtle);white-space:pre-wrap;line-height:1.5}
 .site-agent-form{display:flex;flex-direction:column;gap:8px;padding:12px 14px;border-top:1px solid var(--border-subtle)}
 .site-agent-form textarea{resize:none;border:1px solid var(--border);border-radius:10px;padding:8px 10px;font:inherit;font-size:13px;background:rgba(255,255,255,.8)}
+
+/* ── swann.kr 디자인 시스템 (플로팅 프레임): 위 규칙의 유리 효과를 걷어내고 모양만 덮어쓴다 ── */
+.app-shell { background: var(--bg); }
+.internal-page { background: var(--surface); }
+.viewport-container, .rail-gene-card, .site-agent, .card, .gene-card:hover, .bottom-gene-bar,
+.omnibox-dropdown, .ask-panel, .proactive-ribbon, .toast-ribbon, .slot-pick-card, .vibe-modal {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+}
+.viewport-container, .rail-gene-card, .site-agent, .card { border-radius: 16px; box-shadow: none; }
+.site-agent { box-shadow: var(--glass-shadow); }
+.vibe-modal-backdrop, .slot-pick-grid { backdrop-filter: none; -webkit-backdrop-filter: none; }
+.slot-pick-grid { background: rgba(246, 246, 246, 0.94); }
+
+/* 탭: 활성 탭이 아래 흰 툴바 카드로 이어진다 */
+.tab-strip { height: 44px; padding-bottom: 0; align-items: flex-end; }
+.tab-strip-items { padding: 0; align-items: flex-end; gap: 2px; }
+.tab-pill { height: 34px; border-radius: 10px 10px 0 0; background: transparent; border: 1px solid transparent; border-bottom: 0; }
+.tab-pill:hover { background: rgba(0, 0, 0, 0.04); }
+.tab-pill.active { background: var(--surface); border-color: var(--border); font-weight: 500; }
+.tab-pill.active .tab-pill-dot { background: var(--g1); }
+.tab-strip .icon-btn { border: 0; background: transparent; margin-bottom: 3px; }
+.tab-strip + .top-bar {
+  height: 54px;
+  margin: 0 10px 8px;
+  padding: 0 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 14px;
+}
+/* 툴바가 아래로 가는 레이아웃에서는 탭이 붙을 카드가 없으므로 알약형으로 */
+.app-shell[data-shell-layout='bottom-nav'] .tab-pill { border-radius: 999px; border-bottom: 1px solid transparent; height: 30px; margin-bottom: 6px; }
+.app-shell[data-shell-layout='bottom-nav'] .tab-pill.active { border-color: var(--border); }
+.app-shell[data-shell-layout='bottom-nav'] .tab-strip + .top-bar { margin: 8px 10px 10px; }
+
+/* 툴바 컨트롤 */
+.toolbar-capsule { background: transparent; border: 0; }
+.capsule-action-btn.active { color: var(--accent); }
+.icon-btn { border: 1px solid var(--border); }
+.url-capsule, .url-capsule:hover { height: 36px; padding-left: 5px; background: var(--bg); border: 1px solid transparent; box-shadow: none; }
+.url-capsule:focus-within { background: var(--surface); border-color: var(--g1); box-shadow: 0 0 0 3px var(--accent-soft); }
+.url-capsule.ask-on { box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.35); }
+.mode-switch { background: var(--surface); box-shadow: 0 0 0 1px var(--border); }
+.mode-switch button { font-weight: 500; padding: 3px 10px; }
+.mode-switch button.on { background: var(--g1); color: #fff; }
+
+/* 버튼: 보조는 회색 알약, 주요 동작은 사이트와 같은 검정 */
+.ask-agents-pill, .ask-agents-pill:hover { padding: 0 13px; background: var(--bg); border: 0; box-shadow: none; font-weight: 500; }
+.ask-agents-pill:hover { background: #ededed; transform: none; }
+.ask-agents-pill.active-mode { box-shadow: 0 0 0 2px rgba(34, 197, 94, 0.35); }
+.ask-agents-pill:has(.glass-orb), .ask-agents-pill:has(.glass-orb):hover { padding-left: 4px; background: var(--text); color: #fff; }
+.ask-agents-pill:has(.glass-orb):hover { opacity: 0.85; }
+.ask-agents-pill.hero-lg, .ask-agents-pill.hero-lg:hover { padding: 5px 22px 5px 6px; }
+.glass-orb { background: #fff; box-shadow: none; }
+.pill-btn.primary, .pill-btn.primary:hover:not(:disabled) { background: var(--text); border-color: transparent; box-shadow: none; font-weight: 500; }
+.pill-btn.primary:hover:not(:disabled) { opacity: 0.85; }
+.pill-btn.active-mode { background: var(--surface); }
+.seg-btn.active { background: var(--surface); box-shadow: 0 0 0 1px var(--border); }
+.apple-switch[aria-checked='true'] { background: var(--g1); }
+.url-input, .glass-select, .vibe-textarea { background: var(--surface); border: 1px solid var(--border); box-shadow: none; }
+.site-agent-form textarea { background: var(--bg); border-color: transparent; border-radius: 14px; }
+.badge.shield { background: var(--accent-soft); color: var(--accent); }
+.btn { display: inline-flex; align-items: center; justify-content: center; height: 34px; padding: 0 16px; border: 0; border-radius: 999px; background: var(--text); color: #fff; font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
+.btn:hover { opacity: 0.85; }
+.btn:disabled { opacity: 0.35; cursor: default; }
+
+.site-agent-head{flex-wrap:wrap;row-gap:10px}
+.site-agent-head strong{white-space:nowrap;font-size:15px}
+.site-agent-modes{flex-basis:100%;display:flex;justify-content:space-between;align-items:center;gap:8px}
+.site-agent-modes .mode-switch{margin:0}
+.md .md-h{display:block;margin-top:8px}
+.site-chat-me{align-self:flex-end;max-width:85%;padding:7px 11px;border-radius:14px 14px 4px 14px;background:var(--g1,#22c55e);color:#fff;white-space:pre-wrap;line-height:1.45;animation:chatIn .18s ease-out}
+.site-chat-status{display:flex;align-items:center;gap:8px;color:var(--muted)}
+.site-chat-dots{width:8px;height:8px;border-radius:50%;background:var(--g1,#22c55e);animation:chatPulse 1s ease-in-out infinite}
+@keyframes chatIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
+@keyframes chatPulse{0%,100%{opacity:.25;transform:scale(.8)}50%{opacity:1;transform:scale(1)}}

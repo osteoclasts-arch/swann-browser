@@ -105,7 +105,7 @@ export async function askResearch(question: string, send: Send): Promise<AskResu
   const q = question.trim();
   if (q.length < 3 || q.length > 500) throw new Error('질문은 3~500자로 써 주세요.');
   const cfg = getLLMConfig();
-  if (cfg.provider === 'demo' || !cfg.hasApiKey) throw new Error('ask 모드는 AI 연결이 필요합니다. 설정에서 API 키를 등록해 주세요.');
+  if (cfg.provider === 'demo' || !cfg.hasApiKey) throw new Error('ask 모드는 AI 연결이 필요합니다. 아래 버튼으로 API 키를 연결해 주세요.');
   const t0 = Date.now();
 
   send({ stage: 'probe', message: '여러 관점의 뻔한 답을 모으는 중' });

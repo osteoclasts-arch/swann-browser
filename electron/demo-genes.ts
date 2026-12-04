@@ -143,7 +143,7 @@ export function buildDemoGene(
   if (/(닫으면|종료하면|창발|합성|auto.*disconnect|when.*youtube.*close|자동으로.*(헤드폰|블루투스|음소거))/i.test(p)) {
     return {
       id: 'emergent-media-exit-guard',
-      name: '🕸 창발 자동화: 미디어 탭 종료 시 헤드폰 자동 해제',
+      name: '창발 자동화: 미디어 탭 종료 시 헤드폰 자동 해제',
       description: 'browser:tabClosed 이벤트를 구독해 유튜브/회의 탭이 닫히면 맥북 블루투스 헤드폰 연결을 자동 해제합니다.',
       kind: ['ui', 'agent'],
       slots: { mount: 'bottom-bar' },
@@ -171,14 +171,14 @@ export default function EmergentMediaExitGuard({ sdk }: { sdk: any }) {
 
       if (headphone) {
         const res = await sdk.mcp.callTool('emergent-macos', 'bt_disconnect', { device: headphone.address || headphone.name });
-        const msg = res?.ok ? ('🎧 Disconnected ' + headphone.name) : 'Audio mute fallback';
+        const msg = res?.ok ? ('Disconnected ' + headphone.name) : 'Audio mute fallback';
         setLastTrigger(msg);
-        sdk.ui.showToast('🕸 창발 자동화: ' + msg);
+        sdk.ui.showToast('창발 자동화: ' + msg);
         sdk.bus.emit('emergent:btAutoDisconnected', { device: headphone.name });
       } else {
         await sdk.mcp.callTool('emergent-macos', 'audio_set', { muted: true });
         setLastTrigger('No headphones -> muted MacBook audio');
-        sdk.ui.showToast('🕸 창발 자동화: 미디어 탭 종료로 음소거했습니다.');
+        sdk.ui.showToast('창발 자동화: 미디어 탭 종료로 음소거했습니다.');
       }
     });
     return off;
@@ -187,7 +187,7 @@ export default function EmergentMediaExitGuard({ sdk }: { sdk: any }) {
   return (
     <div style={{ height: 36, padding: '0 14px', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, fontSize: 12, color: 'var(--text)' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8, overflow: 'hidden' }}>
-        <strong style={{ whiteSpace: 'nowrap' }}>🕸 창발 자동화 (YouTube → Bluetooth)</strong>
+        <strong style={{ whiteSpace: 'nowrap' }}>창발 자동화 (YouTube → Bluetooth)</strong>
         <span style={{ color: 'var(--muted)', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{lastTrigger}</span>
       </div>
       <button onClick={() => setArmed((v) => !v)} style={{ background: armed ? 'rgba(16,185,129,0.16)' : 'rgba(255,255,255,0.5)', border: '1px solid rgba(255,255,255,0.85)', color: armed ? '#047857' : 'var(--muted)', borderRadius: 999, padding: '3px 10px', fontSize: 11, fontWeight: 650, cursor: 'pointer', flexShrink: 0 }}>
@@ -231,7 +231,7 @@ export default function EmergentMediaExitGuard({ sdk }: { sdk: any }) {
     const mountSlot: SlotName = req.targetSlot && req.targetSlot !== 'tab-strip' ? req.targetSlot : 'right-rail';
     return {
       id: 'macos-bluetooth-audio',
-      name: '🎧 맥북 헤드폰 · 블루투스 컨트롤',
+      name: '맥북 헤드폰 · 블루투스 컨트롤',
       description: 'Control connected MacBook Bluetooth headphones & system audio via emergent-macos MCP.',
       kind: ['ui'],
       slots: { mount: mountSlot },
@@ -291,7 +291,7 @@ export default function MacBluetoothAudioGene({ sdk }: { sdk: any }) {
   return (
     <section style={{ width: '100%', padding: 13, display: 'flex', flexDirection: 'column', gap: 11, color: 'var(--text)', fontSize: 12.5 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-        <strong style={{ fontSize: 13.5 }}>🎧 헤드폰 · Bluetooth</strong>
+        <strong style={{ fontSize: 13.5 }}>헤드폰 · Bluetooth</strong>
         <button onClick={refresh} style={{ background: 'var(--glass-bg)', border: '1px solid rgba(255,255,255,0.88)', borderRadius: 999, padding: '3px 9px', fontSize: 11, cursor: 'pointer', color: 'var(--text)' }}>
           {loading ? '...' : '↻'}
         </button>
@@ -300,7 +300,7 @@ export default function MacBluetoothAudioGene({ sdk }: { sdk: any }) {
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
           <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--muted)' }}>Audio · {audio.outputMuted ? 'Muted' : audio.outputVolume + '%'}</span>
           <button onClick={toggleMute} style={{ background: audio.outputMuted ? 'rgba(225,29,72,0.16)' : 'rgba(255,255,255,0.72)', border: '1px solid rgba(255,255,255,0.9)', borderRadius: 999, padding: '2px 9px', fontSize: 11, fontWeight: 600, cursor: 'pointer', color: audio.outputMuted ? '#be123c' : 'var(--text)' }}>
-            {audio.outputMuted ? '🔇 Unmute' : '🔊 Mute'}
+            {audio.outputMuted ? 'Unmute' : 'Mute'}
           </button>
         </div>
         <input type="range" min={0} max={100} value={audio.outputVolume} onChange={(e) => setVolume(Number(e.target.value))} style={{ width: '100%', accentColor: 'var(--accent)', cursor: 'pointer' }} />
@@ -439,7 +439,6 @@ export default function VerticalProjectTabs({ sdk }: { sdk: any }) {
     <aside style={{ width: '100%', flex: 1, display: 'flex', flexDirection: 'column', background: 'transparent', color: 'var(--text)', fontSize: 12.5, userSelect: 'none', minHeight: 0 }}>
       <div style={{ padding: '12px 12px 8px', display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 650, fontSize: 13 }}>
-          <span style={{ color: 'var(--accent)', fontSize: 12 }}>✦</span>
           <span>프로젝트 탭</span>
           <span style={{ fontSize: 11, padding: '1px 6px', borderRadius: 6, background: 'var(--accent-soft, rgba(0,122,255,0.1))', color: 'var(--accent)', fontWeight: 600 }}>{tabs.length}</span>
         </div>
@@ -543,7 +542,7 @@ export default function ScheduledAgentGene({ sdk }: { sdk: any }) {
       setLastRun(new Date().toLocaleTimeString());
       setSummary(res?.summary || res?.error || 'Done');
       sdk.bus.emit('agent:completed', { name: ${safeName}, ok: Boolean(res?.ok) });
-      sdk.ui.showToast('🤖 ' + ${safeName} + ' completed');
+      sdk.ui.showToast('' + ${safeName} + ' completed');
     } catch (e: any) {
       setSummary(e?.message || 'Error');
     } finally {
@@ -560,7 +559,7 @@ export default function ScheduledAgentGene({ sdk }: { sdk: any }) {
   return (
     <section style={{ width: '100%', padding: 13, display: 'flex', flexDirection: 'column', gap: 9, color: 'var(--text)', fontSize: 12.5 }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 6 }}>
-        <strong style={{ fontSize: 13 }}>🤖 {${safeName}}</strong>
+        <strong style={{ fontSize: 13 }}>{${safeName}}</strong>
         <button disabled={running} onClick={execute} style={{ background: 'linear-gradient(135deg,#6366f1,#38bdf8)', border: '1px solid rgba(255,255,255,0.75)', color: '#fff', borderRadius: 999, padding: '4px 10px', fontSize: 11, fontWeight: 650, cursor: 'pointer' }}>
           {running ? '...' : '▶ Run'}
         </button>

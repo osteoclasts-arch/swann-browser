@@ -91,6 +91,8 @@ import type {
   SaveLLMConfigInput,
   TabInfo,
   ViewportBounds,
+  WebAgentResult,
+  WebAgentStep,
 } from '../shared/types';
 
 // Official brand name in macOS Menu Bar
@@ -825,7 +827,7 @@ function attachViewEvents(id: string, view: WebContentsView) {
   wc.on('context-menu', (_e, params) => {
     const items: Electron.MenuItemConstructorOptions[] = [
       {
-        label: '✦ 이 요소 AI로 개조하기 (Ask agents)',
+        label: '이 요소 AI로 개조하기 (Ask agents)',
         click: async () => {
           const picked = await describeElementAtPoint(wc, params.x, params.y);
           if (picked) {
@@ -1132,7 +1134,7 @@ function createWindow() {
     titleBarStyle: 'hiddenInset',
     trafficLightPosition: { x: 18, y: 17 },
     // Opaque native window avoids macOS WindowServer 60fps desktop-blur recompositing behind video playback
-    backgroundColor: '#e8edf7',
+    backgroundColor: '#f6f6f6',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -1618,6 +1620,7 @@ function registerIpcHandlers() {
     tabs.get(activeTabId)?.view?.webContents.stopFindInPage('clearSelection');
   });
 
+  // 현재 페이지 대행: 사용자가 보는 탭을 직접 조작한다(조작 위치 표시, 사용자가 직접 입력하면 중단)
   ipcMain.handle('web:runAgent', async (_e, goal: string, maxSteps = 8) => {
     return runWebAgentLoop(
       goal,
@@ -1643,17 +1646,20 @@ function registerIpcHandlers() {
       },
       (step) => {
         mainWindow?.webContents.send('web:agentStep', step);
-      }
+      },
+      { visible: true }
     );
   });
 
-  ipcMain.handle('web:stopAgent', () => stopWebAgent());
-
-  // --- Background Parallel Web Agent Pool (offscreen sandboxed WebContentsView per job) ---
+  // --- Background Web Agent (Aside처럼: 사용자가 보는 화면은 그대로 두고 보이지 않는 뷰에서 작업) ---
+  // 오프스크린 렌더링 뷰를 숨은 창에 붙여야 capturePage가 비지 않는다(창에 안 붙인 뷰는 스크린샷이 빈 이미지라 비전 클릭이 불가).
+  // 기본 세션을 쓰므로 사용자의 로그인 상태를 그대로 쓴다.
   const backgroundJobs = new Map<
     string,
     { job: BackgroundAgentJob; view: WebContentsView | null; cancelled: boolean }
   >();
+  let agentHostWin: BrowserWindow | null = null;
+  let panelBgJobId: string | null = null;
 
   const broadcastBackgroundJobs = () => {
     const list = Array.from(backgroundJobs.values())
@@ -1663,14 +1669,14 @@ function registerIpcHandlers() {
     mainWindow?.webContents.send('web:backgroundJobsUpdated', list);
   };
 
-  ipcMain.handle('web:listBackgroundAgents', () =>
-    Array.from(backgroundJobs.values())
-      .map((e) => e.job)
-      .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
-      .slice(0, 20)
-  );
+  const releaseHostIfIdle = () => {
+    // 숨은 창이 남아 있으면 window-all-closed가 안 불려 앱이 안 끝나므로, 돌고 있는 작업이 없으면 닫는다
+    if ([...backgroundJobs.values()].some((e) => e.view)) return;
+    if (agentHostWin && !agentHostWin.isDestroyed()) agentHostWin.destroy();
+    agentHostWin = null;
+  };
 
-  ipcMain.handle('web:cancelBackgroundAgent', (_e, jobId: string) => {
+  const cancelBackgroundJob = (jobId: string) => {
     const entry = backgroundJobs.get(jobId);
     if (!entry) return;
     entry.cancelled = true;
@@ -1687,118 +1693,173 @@ function registerIpcHandlers() {
       // ignore
     }
     entry.view = null;
+    releaseHostIfIdle();
     broadcastBackgroundJobs();
+  };
+
+  const startBackgroundJob = (
+    goal: string,
+    startUrl: string | undefined,
+    maxSteps: number,
+    onStep?: (step: WebAgentStep) => void
+  ): { job: BackgroundAgentJob; done: Promise<WebAgentResult> } => {
+    const id = `bg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+    const active = tabs.get(activeTabId);
+    const resolvedStart =
+      startUrl?.trim() ||
+      (active?.info.url && /^https?:\/\//i.test(active.info.url)
+        ? active.info.url
+        : 'https://www.google.com');
+
+    if (!agentHostWin || agentHostWin.isDestroyed()) {
+      agentHostWin = new BrowserWindow({ show: false, width: 1280, height: 800, skipTaskbar: true });
+    }
+    const bgView = new WebContentsView({
+      webPreferences: {
+        sandbox: true,
+        contextIsolation: true,
+        backgroundThrottling: false,
+        spellcheck: false,
+        offscreen: true,
+      },
+    });
+    agentHostWin.contentView.addChildView(bgView);
+    bgView.setBounds({ x: 0, y: 0, width: 1280, height: 800 });
+
+    const job: BackgroundAgentJob = {
+      id,
+      goal,
+      startUrl: resolvedStart,
+      currentUrl: resolvedStart,
+      status: 'running',
+      steps: [],
+      startedAt: new Date().toISOString(),
+    };
+    const entry = { job, view: bgView as WebContentsView | null, cancelled: false };
+    backgroundJobs.set(id, entry);
+    broadcastBackgroundJobs();
+    const wcAlive = () => !bgView.webContents.isDestroyed();
+
+    const done = (async (): Promise<WebAgentResult> => {
+      try {
+        await bgView.webContents.loadURL(normalizeUrl(resolvedStart)).catch(() => {});
+        await new Promise((r) => setTimeout(r, 900));
+
+        const res = await runWebAgentLoop(
+          goal,
+          maxSteps,
+          {
+            getActiveTab: () => ({
+              info: {
+                id,
+                url: wcAlive() ? bgView.webContents.getURL() : resolvedStart,
+                title: wcAlive() ? bgView.webContents.getTitle() : 'Background Agent',
+                loading: false,
+                canGoBack: false,
+                canGoForward: false,
+              },
+              wc: wcAlive() ? bgView.webContents : null,
+            }),
+            listTabs: () => tabOrder.map((tid) => tabs.get(tid)!.info),
+            navigateActive: async (url: string) => {
+              if (wcAlive()) await bgView.webContents.loadURL(normalizeUrl(url)).catch(() => {});
+            },
+            // 새 탭도 사용자 탭을 늘리지 않고 같은 숨은 뷰에서 연다
+            createTab: async (url: string) => {
+              if (wcAlive()) await bgView.webContents.loadURL(normalizeUrl(url)).catch(() => {});
+              return { id, url: normalizeUrl(url), title: url, loading: false, canGoBack: false, canGoForward: false };
+            },
+            activateTab: async () => {},
+            requestPermission: requestUserPermission,
+            showHumanCheck: async (url: string) => {
+              const prevActive = activeTabId;
+              const helper = createTab(url);
+              const view = tabs.get(helper.id)?.view;
+              if (!view) return null;
+              return {
+                wc: view.webContents,
+                done: async () => {
+                  const solvedUrl = view.webContents.isDestroyed() ? '' : view.webContents.getURL();
+                  closeTab(helper.id);
+                  if (tabs.has(prevActive)) {
+                    activeTabId = prevActive;
+                    syncActiveView();
+                    scheduleBroadcastTabs(true);
+                  }
+                  return solvedUrl;
+                },
+              };
+            },
+          },
+          (step) => {
+            if (wcAlive()) job.currentUrl = bgView.webContents.getURL();
+            job.steps = [...job.steps.filter((s) => s.step !== step.step), step];
+            onStep?.(step);
+            broadcastBackgroundJobs();
+          },
+          { shouldAbort: () => entry.cancelled }
+        );
+
+        if (wcAlive()) job.currentUrl = bgView.webContents.getURL();
+        if (!entry.cancelled) {
+          job.status = res.ok ? 'done' : 'error';
+          job.summary = res.summary || res.error;
+          job.error = res.error;
+          job.finishedAt = new Date().toISOString();
+        }
+        return res;
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : String(err);
+        if (!entry.cancelled) {
+          job.status = 'error';
+          job.error = msg;
+          job.summary = msg;
+          job.finishedAt = new Date().toISOString();
+        }
+        return { ok: false, summary: '', steps: job.steps, error: msg };
+      } finally {
+        try {
+          if (wcAlive()) bgView.webContents.close();
+        } catch {
+          // ignore
+        }
+        entry.view = null;
+        releaseHostIfIdle();
+        broadcastBackgroundJobs();
+      }
+    })();
+
+    return { job, done };
+  };
+
+  // 사이트 채팅 패널의 백그라운드 실행: 결과를 기다려 돌려주고, 단계는 현재 페이지 모드와 같은 채널로 보낸다
+  ipcMain.handle('web:runAgentBackground', async (_e, goal: string, maxSteps = 8) => {
+    const { job, done } = startBackgroundJob(goal, undefined, maxSteps, (step) =>
+      mainWindow?.webContents.send('web:agentStep', step)
+    );
+    panelBgJobId = job.id;
+    const res = await done;
+    if (panelBgJobId === job.id) panelBgJobId = null;
+    return { ...res, jobId: job.id, finalUrl: job.currentUrl };
   });
+
+  ipcMain.handle('web:stopAgent', () => {
+    stopWebAgent();
+    if (panelBgJobId) cancelBackgroundJob(panelBgJobId);
+  });
+
+  ipcMain.handle('web:listBackgroundAgents', () =>
+    Array.from(backgroundJobs.values())
+      .map((e) => e.job)
+      .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
+      .slice(0, 20)
+  );
+
+  ipcMain.handle('web:cancelBackgroundAgent', (_e, jobId: string) => cancelBackgroundJob(jobId));
 
   ipcMain.handle(
     'web:startBackgroundAgent',
-    async (_e, goal: string, startUrl?: string, maxSteps = 8) => {
-      const id = `bg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
-      const active = tabs.get(activeTabId);
-      const resolvedStart =
-        startUrl?.trim() ||
-        (active?.info.url && /^https?:\/\//i.test(active.info.url)
-          ? active.info.url
-          : 'https://www.google.com');
-
-      const bgView = new WebContentsView({
-        webPreferences: {
-          sandbox: true,
-          contextIsolation: true,
-          backgroundThrottling: false,
-          spellcheck: false,
-        },
-      });
-      bgView.setBounds({ x: 0, y: 0, width: 1280, height: 800 });
-
-      const job: BackgroundAgentJob = {
-        id,
-        goal,
-        startUrl: resolvedStart,
-        status: 'running',
-        steps: [],
-        startedAt: new Date().toISOString(),
-      };
-      const entry = { job, view: bgView as WebContentsView | null, cancelled: false };
-      backgroundJobs.set(id, entry);
-      broadcastBackgroundJobs();
-
-      // Run completely asynchronously in background without touching the user's active tab!
-      void (async () => {
-        try {
-          await bgView.webContents.loadURL(normalizeUrl(resolvedStart)).catch(() => {});
-          await new Promise((r) => setTimeout(r, 900));
-
-          const res = await runWebAgentLoop(
-            goal,
-            maxSteps,
-            {
-              getActiveTab: () => ({
-                info: {
-                  id,
-                  url: bgView.webContents.isDestroyed() ? resolvedStart : bgView.webContents.getURL(),
-                  title: bgView.webContents.isDestroyed() ? 'Background Agent' : bgView.webContents.getTitle(),
-                  loading: false,
-                  canGoBack: false,
-                  canGoForward: false,
-                },
-                wc: bgView.webContents.isDestroyed() ? null : bgView.webContents,
-              }),
-              listTabs: () => tabOrder.map((tid) => tabs.get(tid)!.info),
-              navigateActive: async (url: string) => {
-                if (!bgView.webContents.isDestroyed()) {
-                  await bgView.webContents.loadURL(normalizeUrl(url)).catch(() => {});
-                }
-              },
-              createTab: async (url: string) => {
-                if (!bgView.webContents.isDestroyed()) {
-                  await bgView.webContents.loadURL(normalizeUrl(url)).catch(() => {});
-                }
-                return {
-                  id,
-                  url: normalizeUrl(url),
-                  title: url,
-                  loading: false,
-                  canGoBack: false,
-                  canGoForward: false,
-                };
-              },
-              activateTab: async () => {},
-              requestPermission: requestUserPermission,
-            },
-            (step) => {
-              job.steps = [...job.steps.filter((s) => s.step !== step.step), step];
-              broadcastBackgroundJobs();
-            },
-            { shouldAbort: () => entry.cancelled }
-          );
-
-          if (!entry.cancelled) {
-            job.status = res.ok ? 'done' : 'error';
-            job.summary = res.summary || res.error;
-            job.error = res.error;
-            job.finishedAt = new Date().toISOString();
-          }
-        } catch (err) {
-          if (!entry.cancelled) {
-            job.status = 'error';
-            job.error = err instanceof Error ? err.message : String(err);
-            job.summary = job.error;
-            job.finishedAt = new Date().toISOString();
-          }
-        } finally {
-          try {
-            if (!bgView.webContents.isDestroyed()) bgView.webContents.close();
-          } catch {
-            // ignore
-          }
-          entry.view = null;
-          broadcastBackgroundJobs();
-        }
-      })();
-
-      return job;
-    }
+    async (_e, goal: string, startUrl?: string, maxSteps = 8) => startBackgroundJob(goal, startUrl, maxSteps).job
   );
 
   // --- Live Webpage <-> UI Gene Bidirectional Bridge (sensitive-domain guarded) ---
@@ -2099,7 +2160,7 @@ function setupSessionHandlers() {
   // Strip Electron / custom app tokens from User-Agent so YouTube, Google, and Cloudflare serve full Chrome pages without throttling
   const cleanChromeUA = session.defaultSession
     .getUserAgent()
-    .replace(/\s*Swann Browser\/[^\s]+/gi, '')
+    .replace(/\s*Swann\s?Browser\/[^\s]+/gi, '')
     .replace(/\s*Emergent\/[^\s]+/gi, '')
     .replace(/\s*Electron\/[^\s]+/gi, '');
   session.defaultSession.setUserAgent(cleanChromeUA);

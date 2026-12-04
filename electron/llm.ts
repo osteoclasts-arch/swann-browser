@@ -125,10 +125,13 @@ SANDBOX & LAYOUT RULES (CRITICAL):
 const FALLBACK_LATEST_MODELS: Record<LLMProvider, string[]> = {
   gemini: ['gemini-4-neon', 'gemini-4-carbon', 'gemini-3.8-flash', 'gemini-2.5-flash'],
   anthropic: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5', 'claude-sonnet-4-5'],
+  deepseek: ['deepseek-flash', 'deepseek-v4-pro'],
   openai: ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-terra', 'gpt-5', 'gpt-4.1'],
   ollama: ['qwen2.5-coder:7b', 'llama3.3'],
   demo: ['built-in-demo'],
 };
+
+const chatUrl = (p: LLMProvider) => (p === 'deepseek' ? 'https://api.deepseek.com/chat/completions' : 'https://api.openai.com/v1/chat/completions');
 
 const resolvedAutoModelCache = new Map<string, { model: string; expiresAt: number }>();
 
@@ -173,6 +176,8 @@ export async function fetchAvailableModels(
       const best = list.find((id) => /neon|flash|pro/i.test(id) && !/lite|exp/i.test(id)) || list[0] || fallback[0];
       return { models: list.length ? list.slice(0, 20) : fallback, recommended: best };
     }
+
+    if (provider === 'deepseek') return { models: fallback, recommended: fallback[0] };
 
     if (provider === 'openai') {
       if (!apiKey) return { models: fallback, recommended: fallback[0] };
@@ -405,8 +410,8 @@ async function invokeProviderStream(
     return { text, usage };
   }
 
-  if (provider === 'openai') {
-    if (!apiKey) throw new Error('OpenAI API key is not configured.');
+  if (provider === 'openai' || provider === 'deepseek') { // DeepSeek은 OpenAI 형식 API
+    if (!apiKey) throw new Error(`${provider} API key is not configured.`);
     const userContent =
       imgs.length > 0
         ? [
@@ -417,12 +422,13 @@ async function invokeProviderStream(
             { type: 'text', text: userPrompt },
           ]
         : userPrompt;
-    const res = await fetch('https://api.openai.com/v1/chat/completions', {
+    const res = await fetch(chatUrl(provider), {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
       body: JSON.stringify({
         model,
         temperature: 0.2,
+        ...(provider === 'deepseek' && { reasoning_effort: 'low' }), // 딥시크는 기본으로 길게 생각해 느리다
         stream: true,
         stream_options: { include_usage: true },
         messages: [
@@ -658,14 +664,15 @@ export async function callLLMVision(
       return text;
     }
 
-    if (cfg.provider === 'openai') {
-      if (!apiKey) throw new Error('OpenAI API key is not configured.');
-      const res = await fetch('https://api.openai.com/v1/chat/completions', {
+    if (cfg.provider === 'openai' || cfg.provider === 'deepseek') {
+      if (!apiKey) throw new Error(`${cfg.provider} API key is not configured.`);
+      const res = await fetch(chatUrl(cfg.provider), {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
         body: JSON.stringify({
           model,
           temperature: 0.2,
+          ...(cfg.provider === 'deepseek' && { reasoning_effort: 'low' }),
           messages: [
             { role: 'system', content: systemPrompt },
             {
@@ -909,7 +916,7 @@ export async function planEvolution(
       ],
       permissions: existing?.manifest.permissions || ['tabs:read', 'tabs:write', 'system:metrics'],
       mockupHtml: `<div style="padding:12px 16px;border-radius:16px;background:rgba(255,255,255,0.68);border:1px solid rgba(255,255,255,0.92);font-family:-apple-system,sans-serif;color:#141c2e;display:flex;align-items:center;justify-content:space-between;gap:12px;">
-        <div><strong style="font-size:13px;">✦ ${req.prompt.replace(/[<>&]/g, '').slice(0, 42)}</strong><div style="font-size:11.5px;color:#4b5874;margin-top:3px;">대상 슬롯: ${slot} (AI 키 연결 시 맞춤형 시안 생성)</div></div>
+        <div><strong style="font-size:13px;">${req.prompt.replace(/[<>&]/g, '').slice(0, 42)}</strong><div style="font-size:11.5px;color:#4b5874;margin-top:3px;">대상 슬롯: ${slot} (AI 키 연결 시 맞춤형 시안 생성)</div></div>
         <span style="padding:5px 12px;border-radius:999px;background:#6366f1;color:#fff;font-size:11.5px;font-weight:600;">실행 버튼</span>
       </div>`,
       reaBlueprint: req.reaBlueprint,
