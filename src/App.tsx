@@ -26,6 +26,8 @@ import type {
   UpdateInfo,
   ViewportBounds,
   WebAgentStep,
+  AskProgress,
+  AskResult,
 } from '../shared/types';
 
 const SLOT_LABELS: Record<SlotName, { title: string; desc: string }> = {
@@ -125,6 +127,12 @@ export const App: React.FC = () => {
   const [showBookmarksBar, setShowBookmarksBar] = useState(true);
   const [addressInput, setAddressInput] = useState('');
   const [urlFocused, setUrlFocused] = useState(false);
+  const [askMode, setAskMode] = useState(false);
+  const [askBusy, setAskBusy] = useState(false);
+  const [askProgress, setAskProgress] = useState<AskProgress | null>(null);
+  const [askResult, setAskResult] = useState<AskResult | null>(null);
+  const [askError, setAskError] = useState('');
+  useEffect(() => window.emergent.ask.onProgress(setAskProgress), []);
   const [historySuggestions, setHistorySuggestions] = useState<HistoryEntry[]>([]);
   const [bookmarks, setBookmarks] = useState<BookmarkEntry[]>([]);
   const [genes, setGenes] = useState<CompiledGene[]>([]);
@@ -893,6 +901,21 @@ export const App: React.FC = () => {
 
   const handleAddressSubmit = (e: React.FormEvent) => {
     e.preventDefault();
+    if (askMode) {
+      const q = addressInput.trim();
+      if (!q || askBusy) return;
+      setAskBusy(true);
+      setAskResult(null);
+      setAskError('');
+      setAskProgress({ stage: 'probe', message: '여러 관점의 뻔한 답을 모으는 중' });
+      window.emergent.ask.run(q).then((res) => {
+        if (res.ok) setAskResult(res.result);
+        else setAskError(res.error);
+        setAskBusy(false);
+        setAskProgress(null);
+      });
+      return;
+    }
     if (!activeTab) return;
     window.emergent.tabs.navigate(activeTab.id, addressInput);
   };
@@ -1094,7 +1117,25 @@ export const App: React.FC = () => {
         </div>
 
         <form className="url-form" onSubmit={handleAddressSubmit}>
-          <div className="url-capsule">
+          <div className={`url-capsule ${askMode ? 'ask-on' : ''}`}>
+            <span className="mode-switch" role="tablist" aria-label="검색 모드">
+              <button type="button" role="tab" aria-selected={!askMode} className={!askMode ? 'on' : ''} onClick={() => setAskMode(false)}>
+                탐색
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={askMode}
+                className={askMode ? 'on' : ''}
+                title="컨센서스 임베딩 거리 기반 창발적 아이디어 리서치"
+                onClick={() => {
+                  setAskMode(true);
+                  urlInputRef.current?.focus();
+                }}
+              >
+                ask
+              </button>
+            </span>
             <span className="url-leading-icon">
               {activeTab?.url.startsWith('emergent://') ? (
                 <SparkleIcon size={13} />
@@ -1112,7 +1153,7 @@ export const App: React.FC = () => {
               onFocus={() => setUrlFocused(true)}
               onBlur={() => setTimeout(() => setUrlFocused(false), 160)}
               onChange={(e) => setAddressInput(e.target.value)}
-              placeholder={t(locale, 'urlPlaceholder')}
+              placeholder={t(locale, askMode ? 'askPlaceholder' : 'urlPlaceholder')}
             />
             {activeWebGenesCount > 0 && (
               <span className="badge accent" title="Active Web Genes">
@@ -1380,6 +1421,44 @@ export const App: React.FC = () => {
               ×
             </button>
           </div>
+        </div>
+      )}
+
+      {/* ask 모드 결과 패널: 문서 흐름 안에 두어 WebContentsView에 가려지지 않는다 */}
+      {askMode && (askBusy || askResult || askError) && (
+        <div className="ask-panel">
+          <div className="ask-head">
+            <b>ask · 창발적 아이디어 리서치</b>
+            <button type="button" className="ask-close" onClick={() => { setAskResult(null); setAskError(''); }} aria-label="닫기">×</button>
+          </div>
+          {askBusy && <div className="ask-status">{askProgress?.message ?? '분석 중'}…</div>}
+          {askBusy && askProgress?.consensus && (
+            <ul className="ask-cons">
+              {askProgress.consensus.map((c, i) => <li key={i}>{c.text}</li>)}
+            </ul>
+          )}
+          {askError && <div className="ask-err">{askError}</div>}
+          {askResult && (
+            <>
+              <div className="ask-meta">
+                <span>새로움 N <b>{askResult.best.N.toFixed(2)}</b></span>
+                <span>품질 Q <b>{askResult.best.Q.toFixed(2)}</b></span>
+                <span>점수 S <b>{askResult.best.S.toFixed(2)}</b></span>
+                <span>전략 <b>{askResult.best.strategy}</b></span>
+                <span>{askResult.seconds}초</span>
+              </div>
+              <pre className="ask-body">{askResult.best.body}</pre>
+              <details className="ask-cons-box">
+                <summary>피한 뻔한 답 {askResult.consensus.length}개 · 컨센서스에서 벗어난 거리</summary>
+                <ul>
+                  {askResult.consensus.map((c, i) => <li key={i}>{c.text} <i>d={c.distance.toFixed(2)}</i></li>)}
+                  <li><i>선택안 d={askResult.best.distance.toFixed(2)} · 평범한 답 평균 d={askResult.radius.toFixed(2)}</i></li>
+                </ul>
+                {askResult.premises.length > 0 && <p>깬 전제 후보: {askResult.premises.join(' / ')}</p>}
+                <p><i>임베딩: {askResult.embedder}</i></p>
+              </details>
+            </>
+          )}
         </div>
       )}
 

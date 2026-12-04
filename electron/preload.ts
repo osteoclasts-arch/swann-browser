@@ -7,6 +7,7 @@ import type {
   DownloadNotice,
   EmergentBridge,
   EmergentHabitSuggestion,
+  AskProgress,
   EvolutionProgress,
   EvolutionRequest,
   GeneExportBundle,
@@ -203,6 +204,14 @@ const api: EmergentBridge = {
   timemachine: {
     history: () => ipcRenderer.invoke('timemachine:history'),
     rollback: (hash?: string) => ipcRenderer.invoke('timemachine:rollback', hash),
+  },
+  ask: {
+    run: (question: string) => ipcRenderer.invoke('ask:run', question),
+    onProgress: (cb: (progress: AskProgress) => void) => {
+      const listener = (_: Electron.IpcRendererEvent, progress: AskProgress) => cb(progress);
+      ipcRenderer.on('ask:progress', listener);
+      return () => ipcRenderer.removeListener('ask:progress', listener);
+    },
   },
   ai: {
     getConfig: () => ipcRenderer.invoke('ai:getConfig'),

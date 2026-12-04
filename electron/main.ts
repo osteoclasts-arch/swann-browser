@@ -37,6 +37,7 @@ import {
   setUpdateRepo,
   toggleGene,
 } from './store';
+import { askResearch } from './ask-engine';
 import {
   callLLM,
   classifyItems,
@@ -1968,6 +1969,14 @@ function registerIpcHandlers() {
     (_e, provider: LLMProvider, apiKey?: string, ollamaUrl?: string) =>
       fetchAvailableModels(provider, apiKey, ollamaUrl)
   );
+  ipcMain.handle('ask:run', async (_e, question: string) => {
+    try {
+      const result = await askResearch(String(question ?? ''), (p) => mainWindow?.webContents.send('ask:progress', p));
+      return { ok: true, result };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  });
   ipcMain.handle('ai:classify', (_e, items, instruction) => classifyItems(items, instruction));
   ipcMain.handle('ai:complete', async (_e, prompt: string) => {
     try {

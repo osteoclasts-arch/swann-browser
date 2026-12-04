@@ -113,7 +113,7 @@ export interface SaveLLMConfigInput {
   ollamaUrl?: string;
 }
 
-export type ApiUsageOperation = 'plan' | 'evolve' | 'migrate' | 'agent' | 'classify' | 'complete';
+export type ApiUsageOperation = 'plan' | 'evolve' | 'migrate' | 'agent' | 'classify' | 'complete' | 'ask';
 
 export interface ApiUsageEntry {
   id: string;
@@ -142,6 +142,39 @@ export interface ApiUsageSummary {
     { calls: number; inputTokens: number; outputTokens: number; costUsd: number }
   >;
   recent: ApiUsageEntry[];
+}
+
+export interface AskProgress {
+  stage: 'probe' | 'embed' | 'generate' | 'judge';
+  message: string;
+  consensus?: Array<{ text: string; distance: number }>;
+  premises?: string[];
+}
+
+export interface AskCandidate {
+  key: string;
+  strategy: string;
+  body: string;
+  /** 컨센서스 중심과의 코사인 거리 */
+  distance: number;
+  /** 새로움: 평범한 답들의 평균 거리와 견준 값(0~1) */
+  N: number;
+  /** 품질(0~1) */
+  Q: number;
+  /** 종합 점수 Q^0.6 · N^0.4 (Q<0.6이면 0) */
+  S: number;
+}
+
+export interface AskResult {
+  question: string;
+  best: AskCandidate;
+  candidates: AskCandidate[];
+  consensus: Array<{ text: string; distance: number }>;
+  premises: string[];
+  /** 평범한 답들이 컨센서스 중심에서 떨어진 평균 거리 */
+  radius: number;
+  embedder: string;
+  seconds: number;
 }
 
 export interface EvolutionProgress {
@@ -559,6 +592,10 @@ export interface EmergentBridge {
   timemachine: {
     history: () => Promise<TimeMachineEntry[]>;
     rollback: (hash?: string) => Promise<{ ok: boolean; genes: CompiledGene[]; error?: string }>;
+  };
+  ask: {
+    run: (question: string) => Promise<{ ok: true; result: AskResult } | { ok: false; error: string }>;
+    onProgress: (cb: (progress: AskProgress) => void) => () => void;
   };
   ai: {
     getConfig: () => Promise<LLMConfig>;
