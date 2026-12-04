@@ -2,7 +2,7 @@ export type Locale = 'en' | 'ko';
 
 const DICT = {
   en: {
-    brandBadge: 'Immanuel Browser · Self-Evolving Physical-Sandbox Super-Agentic Browser',
+    brandBadge: 'Swann Browser · Self-Evolving Physical-Sandbox Super-Agentic Browser',
     heroTitle: 'Vibe-code your browser, websites, and Mac hardware live.',
     askAgents: 'Ask agents',
     domPicker: 'Pick Web',
@@ -36,7 +36,7 @@ const DICT = {
     autoLatest: 'Auto Latest',
   },
   ko: {
-    brandBadge: '임마누엘 브라우저 · 완전 물리 샌드박스 슈퍼에이전틱 브라우저',
+    brandBadge: '스완 브라우저 · 완전 물리 샌드박스 슈퍼에이전틱 브라우저',
     heroTitle: '브라우저부터 맥북 하드웨어까지, 말로 실시간 진화시키세요.',
     askAgents: 'Ask agents',
     domPicker: '웹 찍기',

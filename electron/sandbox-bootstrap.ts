@@ -134,6 +134,17 @@ function mountGene(init: InitPayload) {
         inspectActive: () => rpc('web.inspectActive'),
         runAgent: (goal: string, maxSteps?: number) => rpc('web.runAgent', [goal, maxSteps]),
       },
+      page: {
+        getSelection: () => rpc('page.getSelection'),
+        querySelectorText: (selector: string) => rpc('page.querySelectorText', [selector]),
+        highlightText: (text: string) => rpc('page.highlightText', [text]),
+        scrollTo: (y: number) => rpc('page.scrollTo', [y]),
+      },
+      memory: {
+        search: (query: string, domain?: string, limit?: number) =>
+          rpc('memory.search', [query, domain, limit]),
+        save: (item: Record<string, unknown>) => rpc('memory.save', [item]),
+      },
       mcp: {
         listTools: () => rpc('mcp.listTools'),
         callTool: (serverId: string, toolName: string, args: Record<string, unknown>) =>

@@ -3,10 +3,13 @@ import {
   getLLMConfig,
   getResolvedApiKey,
   loadAllGenes,
+  recordApiUsage,
   removeGene,
   resetShellOverride,
   saveGene,
+  saveMemory,
   saveShellOverride,
+  searchMemory,
 } from './store';
 import {
   buildDemoGene,
@@ -16,7 +19,9 @@ import {
 } from './demo-genes';
 import { listAllMcpTools } from './mcp-host';
 import type {
+  ApiUsageOperation,
   CompiledGene,
+  EvolutionAttachment,
   EvolutionPlan,
   EvolutionPlanResult,
   EvolutionProgress,
@@ -43,7 +48,7 @@ function formatReaBlueprintPrompt(bp?: SiteReaBlueprint): string {
     bp.reaUsed && bp.reaSummary
       ? `- REA Static JS Analysis Evidence (analyze_javascript_application on ${bp.scriptCount} captured scripts):\n${bp.reaSummary}`
       : `- Static Analysis Note: ${bp.reaNote || 'DOM/resource structural deconstruction used.'}`,
-    'GOAL: Reconstruct the core functional experience and workflow of this website natively inside Immanuel Browser as a clean, self-contained Tier 1 UI Gene (or UI+Web Gene) using ONLY the strict sdk contract and Apple Liquid Glass styling, persisting state with sdk.storage and interacting with tabs/active page where useful.',
+    'GOAL: Reconstruct the core functional experience and workflow of this website natively inside Swann Browser as a clean, self-contained Tier 1 UI Gene (or UI+Web Gene) using ONLY the strict sdk contract and Apple Liquid Glass styling, persisting state with sdk.storage and interacting with tabs/active page where useful.',
   ]
     .filter(Boolean)
     .join('\n');
@@ -93,6 +98,8 @@ STRICT SDK CONTRACT (ONLY these exact members exist on props.sdk; invalid member
   * activeTabId: string
   * create(url?), activate(id), close(id), navigate(id, url)
 - sdk.web: inspectActive(), runAgent(goal, maxSteps?)
+- sdk.page: getSelection(), querySelectorText(selector), highlightText(text), scrollTo(y) (live bidirectional bridge to the active webpage; emits "page:selection" on sdk.bus whenever the user highlights text!)
+- sdk.memory: search(query, domain?, limit?), save({ kind, title, content, domain?, tags? }) (persistent local long-term memory shared across Genes and Agents)
 - sdk.mcp: listTools(), callTool(serverId, toolName, args)
   * Built-in serverId="emergent-macos": bt_list_devices, bt_disconnect, bt_connect, bt_power, audio_get, audio_set, run_shortcut
   * Built-in serverId="emergent-local": save_note, list_notes, read_note
@@ -101,7 +108,7 @@ STRICT SDK CONTRACT (ONLY these exact members exist on props.sdk; invalid member
 - sdk.ai: classify(items, instruction?), complete(prompt)
 - sdk.storage: get(key), set(key, value)
 - sdk.bus: emit(event, payload?), on(event, cb), registerCapability(name, fn), invoke(name, args?)
-  * Built-in browser events: "browser:tabCreated", "browser:tabClosed", "browser:tabActivated", "browser:navigated"
+  * Built-in browser events: "browser:tabCreated", "browser:tabClosed", "browser:tabActivated", "browser:navigated", "page:selection"
 - sdk.ui: showToast(msg), openEvolution(existingGeneId?), registerCommand(id, label, fn) (exposes command in Cmd+K Command Palette)
 
 EDITING RULE: When modifying an existing Gene, PRESERVE all of its existing features, slot, and layout unless the user explicitly asks to remove or move them. Only add or refine what the user asked for.
@@ -246,6 +253,61 @@ async function readStreamChunks(
   return full;
 }
 
+interface StreamUsage {
+  inputTokens: number;
+  outputTokens: number;
+  estimated?: boolean;
+}
+
+export interface LLMImageAttachment {
+  mimeType: string;
+  base64: string;
+}
+
+export interface LLMCallMeta {
+  operation?: ApiUsageOperation;
+  label?: string;
+  images?: LLMImageAttachment[];
+}
+
+function formatRelevantMemories(query: string, activeUrl?: string): string {
+  let domain: string | undefined;
+  try {
+    if (activeUrl && /^https?:\/\//i.test(activeUrl)) {
+      domain = new URL(activeUrl).hostname;
+    }
+  } catch {
+    // ignore
+  }
+  const hits = searchMemory(query, domain, 5);
+  if (hits.length === 0) return '';
+  return [
+    'USER LONG-TERM MEMORY (preferences, past workflows, and site notes — honor these automatically):',
+    ...hits.map((m) => `- [${m.kind}${m.domain ? ` · ${m.domain}` : ''}] ${m.title}: ${m.content.slice(0, 260)}`),
+  ].join('\n');
+}
+
+function formatTextAttachments(attachments?: EvolutionAttachment[]): string {
+  const texts = (attachments || []).filter((a) => a.kind === 'text' && a.data.trim());
+  if (texts.length === 0) return '';
+  return [
+    'ATTACHED REFERENCE FILES (provided by the user — inspect and follow these closely):',
+    ...texts.slice(0, 6).map(
+      (f) => `--- FILE: ${f.name} (${f.mimeType || 'text/plain'}) ---\n${f.data.slice(0, 24000)}`
+    ),
+  ].join('\n\n');
+}
+
+function extractImageAttachments(attachments?: EvolutionAttachment[]): LLMImageAttachment[] {
+  return (attachments || [])
+    .filter((a) => a.kind === 'image' && a.data)
+    .slice(0, 4)
+    .map((a) => ({
+      mimeType: /^image\/(png|jpeg|webp|gif)$/i.test(a.mimeType) ? a.mimeType : 'image/jpeg',
+      base64: a.data,
+    }));
+}
+
 async function invokeProviderStream(
   provider: LLMProvider,
   model: string,
@@ -253,26 +315,39 @@ async function invokeProviderStream(
   ollamaUrl: string | undefined,
   systemPrompt: string,
   userPrompt: string,
-  onToken?: (accumulated: string) => void
-): Promise<string> {
+  onToken?: (accumulated: string) => void,
+  images?: LLMImageAttachment[]
+): Promise<{ text: string; usage: StreamUsage }> {
+  const usage: StreamUsage = { inputTokens: 0, outputTokens: 0 };
+  const imgs = images && images.length > 0 ? images : [];
+
   if (provider === 'gemini') {
     if (!apiKey) throw new Error('Gemini API key is not configured.');
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(apiKey)}`;
+    const parts: Array<Record<string, unknown>> = [
+      ...imgs.map((img) => ({ inlineData: { mimeType: img.mimeType, data: img.base64 } })),
+      { text: userPrompt },
+    ];
     const res = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: systemPrompt }] },
-        contents: [{ role: 'user', parts: [{ text: userPrompt }] }],
+        contents: [{ role: 'user', parts }],
         generationConfig: { temperature: 0.2 },
       }),
     });
     if (!res.ok) throw new Error(`Gemini API (${res.status}): ${await res.text()}`);
-    return readStreamChunks(
+    const text = await readStreamChunks(
       res,
       (line) => {
         try {
-          const j = JSON.parse(line) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
+          const j = JSON.parse(line) as {
+            candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+            usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
+          };
+          if (j.usageMetadata?.promptTokenCount) usage.inputTokens = j.usageMetadata.promptTokenCount;
+          if (j.usageMetadata?.candidatesTokenCount) usage.outputTokens = j.usageMetadata.candidatesTokenCount;
           return j.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
         } catch {
           return '';
@@ -280,10 +355,21 @@ async function invokeProviderStream(
       },
       onToken
     );
+    return { text, usage };
   }
 
   if (provider === 'anthropic') {
     if (!apiKey) throw new Error('Anthropic API key is not configured.');
+    const userContent =
+      imgs.length > 0
+        ? [
+            ...imgs.map((img) => ({
+              type: 'image',
+              source: { type: 'base64', media_type: img.mimeType, data: img.base64 },
+            })),
+            { type: 'text', text: userPrompt },
+          ]
+        : userPrompt;
     const res = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
@@ -292,15 +378,23 @@ async function invokeProviderStream(
         max_tokens: 8192,
         stream: true,
         system: systemPrompt,
-        messages: [{ role: 'user', content: userPrompt }],
+        messages: [{ role: 'user', content: userContent }],
       }),
     });
     if (!res.ok) throw new Error(`Anthropic API (${res.status}): ${await res.text()}`);
-    return readStreamChunks(
+    const text = await readStreamChunks(
       res,
       (line) => {
         try {
-          const j = JSON.parse(line) as { type?: string; delta?: { text?: string } };
+          const j = JSON.parse(line) as {
+            type?: string;
+            delta?: { text?: string };
+            message?: { usage?: { input_tokens?: number; output_tokens?: number } };
+            usage?: { input_tokens?: number; output_tokens?: number };
+          };
+          if (j.message?.usage?.input_tokens) usage.inputTokens = j.message.usage.input_tokens;
+          if (j.usage?.input_tokens) usage.inputTokens = j.usage.input_tokens;
+          if (j.usage?.output_tokens) usage.outputTokens = j.usage.output_tokens;
           return j.type === 'content_block_delta' ? j.delta?.text || '' : '';
         } catch {
           return '';
@@ -308,10 +402,21 @@ async function invokeProviderStream(
       },
       onToken
     );
+    return { text, usage };
   }
 
   if (provider === 'openai') {
     if (!apiKey) throw new Error('OpenAI API key is not configured.');
+    const userContent =
+      imgs.length > 0
+        ? [
+            ...imgs.map((img) => ({
+              type: 'image_url',
+              image_url: { url: `data:${img.mimeType};base64,${img.base64}` },
+            })),
+            { type: 'text', text: userPrompt },
+          ]
+        : userPrompt;
     const res = await fetch('https://api.openai.com/v1/chat/completions', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
@@ -319,18 +424,24 @@ async function invokeProviderStream(
         model,
         temperature: 0.2,
         stream: true,
+        stream_options: { include_usage: true },
         messages: [
           { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
+          { role: 'user', content: userContent },
         ],
       }),
     });
     if (!res.ok) throw new Error(`OpenAI API (${res.status}): ${await res.text()}`);
-    return readStreamChunks(
+    const text = await readStreamChunks(
       res,
       (line) => {
         try {
-          const j = JSON.parse(line) as { choices?: Array<{ delta?: { content?: string } }> };
+          const j = JSON.parse(line) as {
+            choices?: Array<{ delta?: { content?: string } }>;
+            usage?: { prompt_tokens?: number; completion_tokens?: number };
+          };
+          if (j.usage?.prompt_tokens) usage.inputTokens = j.usage.prompt_tokens;
+          if (j.usage?.completion_tokens) usage.outputTokens = j.usage.completion_tokens;
           return j.choices?.[0]?.delta?.content || '';
         } catch {
           return '';
@@ -338,10 +449,13 @@ async function invokeProviderStream(
       },
       onToken
     );
+    return { text, usage };
   }
 
   if (provider === 'ollama') {
     const base = (ollamaUrl || 'http://localhost:11434').replace(/\/$/, '');
+    const userMsg: Record<string, unknown> = { role: 'user', content: userPrompt };
+    if (imgs.length > 0) userMsg.images = imgs.map((i) => i.base64);
     const res = await fetch(`${base}/api/chat`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
@@ -350,16 +464,22 @@ async function invokeProviderStream(
         stream: true,
         messages: [
           { role: 'system', content: systemPrompt },
-          { role: 'user', content: userPrompt },
+          userMsg,
         ],
       }),
     });
     if (!res.ok) throw new Error(`Ollama (${res.status}): ${await res.text()}`);
-    return readStreamChunks(
+    const text = await readStreamChunks(
       res,
       (line) => {
         try {
-          const j = JSON.parse(line) as { message?: { content?: string } };
+          const j = JSON.parse(line) as {
+            message?: { content?: string };
+            prompt_eval_count?: number;
+            eval_count?: number;
+          };
+          if (j.prompt_eval_count) usage.inputTokens = j.prompt_eval_count;
+          if (j.eval_count) usage.outputTokens = j.eval_count;
           return j.message?.content || '';
         } catch {
           return '';
@@ -367,15 +487,40 @@ async function invokeProviderStream(
       },
       onToken
     );
+    return { text, usage };
   }
 
   throw new Error(`Unsupported provider: ${provider}`);
 }
 
+function finalizeAndRecordUsage(
+  provider: LLMProvider,
+  model: string,
+  systemPrompt: string,
+  userPrompt: string,
+  outputText: string,
+  usage: StreamUsage,
+  meta?: LLMCallMeta
+) {
+  const hasReal = usage.inputTokens > 0 || usage.outputTokens > 0;
+  const inputTokens = hasReal ? usage.inputTokens : Math.ceil((systemPrompt.length + userPrompt.length) / 4);
+  const outputTokens = hasReal ? usage.outputTokens : Math.ceil(outputText.length / 4);
+  recordApiUsage({
+    provider,
+    model,
+    operation: meta?.operation || 'complete',
+    inputTokens,
+    outputTokens,
+    estimated: !hasReal,
+    label: meta?.label,
+  });
+}
+
 export async function callLLMStream(
   systemPrompt: string,
   userPrompt: string,
-  onToken?: (accumulated: string) => void
+  onToken?: (accumulated: string) => void,
+  meta?: LLMCallMeta
 ): Promise<string> {
   const cfg = getLLMConfig();
   const apiKey = getResolvedApiKey();
@@ -383,30 +528,35 @@ export async function callLLMStream(
 
   const effectiveModel = await resolveModelName(cfg.provider, cfg.model, apiKey, cfg.ollamaUrl);
   try {
-    return await invokeProviderStream(cfg.provider, effectiveModel, apiKey, cfg.ollamaUrl, systemPrompt, userPrompt, onToken);
+    const out = await invokeProviderStream(cfg.provider, effectiveModel, apiKey, cfg.ollamaUrl, systemPrompt, userPrompt, onToken, meta?.images);
+    finalizeAndRecordUsage(cfg.provider, effectiveModel, systemPrompt, userPrompt, out.text, out.usage, meta);
+    return out.text;
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
     // Auto-recover if a saved model ID returns 404 (not enabled on this API key): discover live & retry once!
     if (/\(404\)|not_found_error|model.*not found/i.test(msg)) {
       const discovered = await fetchAvailableModels(cfg.provider, apiKey, cfg.ollamaUrl);
       if (discovered.recommended && discovered.recommended !== effectiveModel) {
-        return invokeProviderStream(
+        const out = await invokeProviderStream(
           cfg.provider,
           discovered.recommended,
           apiKey,
           cfg.ollamaUrl,
           systemPrompt,
           userPrompt,
-          onToken
+          onToken,
+          meta?.images
         );
+        finalizeAndRecordUsage(cfg.provider, discovered.recommended, systemPrompt, userPrompt, out.text, out.usage, meta);
+        return out.text;
       }
     }
     throw err;
   }
 }
 
-export async function callLLM(systemPrompt: string, userPrompt: string): Promise<string> {
-  return callLLMStream(systemPrompt, userPrompt);
+export async function callLLM(systemPrompt: string, userPrompt: string, meta?: LLMCallMeta): Promise<string> {
+  return callLLMStream(systemPrompt, userPrompt, undefined, meta);
 }
 
 /**
@@ -450,8 +600,21 @@ export async function callLLMVision(
         }),
       });
       if (!res.ok) throw new Error(`Anthropic Vision (${res.status}): ${await res.text()}`);
-      const data = (await res.json()) as { content?: Array<{ type?: string; text?: string }> };
-      return (data.content || []).map((c) => c.text || '').join('');
+      const data = (await res.json()) as {
+        content?: Array<{ type?: string; text?: string }>;
+        usage?: { input_tokens?: number; output_tokens?: number };
+      };
+      const text = (data.content || []).map((c) => c.text || '').join('');
+      finalizeAndRecordUsage(
+        cfg.provider,
+        model,
+        systemPrompt,
+        userPrompt,
+        text,
+        { inputTokens: data.usage?.input_tokens || 0, outputTokens: data.usage?.output_tokens || 0 },
+        { operation: 'agent', label: 'vision-step' }
+      );
+      return text;
     }
 
     if (cfg.provider === 'gemini') {
@@ -475,8 +638,24 @@ export async function callLLMVision(
         }),
       });
       if (!res.ok) throw new Error(`Gemini Vision (${res.status}): ${await res.text()}`);
-      const data = (await res.json()) as { candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }> };
-      return data.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
+      const data = (await res.json()) as {
+        candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+        usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
+      };
+      const text = data.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
+      finalizeAndRecordUsage(
+        cfg.provider,
+        model,
+        systemPrompt,
+        userPrompt,
+        text,
+        {
+          inputTokens: data.usageMetadata?.promptTokenCount || 0,
+          outputTokens: data.usageMetadata?.candidatesTokenCount || 0,
+        },
+        { operation: 'agent', label: 'vision-step' }
+      );
+      return text;
     }
 
     if (cfg.provider === 'openai') {
@@ -500,8 +679,21 @@ export async function callLLMVision(
         }),
       });
       if (!res.ok) throw new Error(`OpenAI Vision (${res.status}): ${await res.text()}`);
-      const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
-      return data.choices?.[0]?.message?.content || '';
+      const data = (await res.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+        usage?: { prompt_tokens?: number; completion_tokens?: number };
+      };
+      const text = data.choices?.[0]?.message?.content || '';
+      finalizeAndRecordUsage(
+        cfg.provider,
+        model,
+        systemPrompt,
+        userPrompt,
+        text,
+        { inputTokens: data.usage?.prompt_tokens || 0, outputTokens: data.usage?.completion_tokens || 0 },
+        { operation: 'agent', label: 'vision-step' }
+      );
+      return text;
     }
 
     if (cfg.provider === 'ollama') {
@@ -519,8 +711,22 @@ export async function callLLMVision(
         }),
       });
       if (!res.ok) throw new Error(`Ollama Vision (${res.status}): ${await res.text()}`);
-      const data = (await res.json()) as { message?: { content?: string } };
-      return data.message?.content || '';
+      const data = (await res.json()) as {
+        message?: { content?: string };
+        prompt_eval_count?: number;
+        eval_count?: number;
+      };
+      const text = data.message?.content || '';
+      finalizeAndRecordUsage(
+        cfg.provider,
+        model,
+        systemPrompt,
+        userPrompt,
+        text,
+        { inputTokens: data.prompt_eval_count || 0, outputTokens: data.eval_count || 0 },
+        { operation: 'agent', label: 'vision-step' }
+      );
+      return text;
     }
   } catch {
     // Graceful fallback to text-only DOM snapshot if model does not support vision
@@ -532,7 +738,9 @@ export async function callLLMVision(
 
 export function parseEvolutionResponse(raw: string): GeneratedGenePayload {
   const jsonMatch = raw.match(/```json\b\s*([\s\S]*?)```/i);
-  const codeMatch = raw.match(/```(?:tsx|typescript|ts|jsx|javascript|js)\b\s*([\s\S]*?)```/i);
+  const codeMatch =
+    raw.match(/```(?:tsx|typescript|ts|jsx|javascript|js)\b\s*([\s\S]*?)```/i) ||
+    raw.match(/```(?:tsx|typescript|ts|jsx|javascript|js)\b\s*([\s\S]+)$/i);
 
   let payload: GeneratedGenePayload;
   if (jsonMatch) {
@@ -547,7 +755,26 @@ export function parseEvolutionResponse(raw: string): GeneratedGenePayload {
 
   if (codeMatch && codeMatch[1].trim()) {
     payload.code = codeMatch[1].trim();
+  } else if (!payload.code?.trim()) {
+    // Fallback 1: untagged ``` code fence after the JSON block
+    const afterJson = jsonMatch ? raw.slice((jsonMatch.index || 0) + jsonMatch[0].length) : raw;
+    const genericFence = afterJson.match(/```\s*\n([\s\S]*?)(?:```|$)/);
+    if (genericFence && /export\s+default|import\s+React/.test(genericFence[1])) {
+      payload.code = genericFence[1].trim();
+    } else {
+      // Fallback 2: raw TSX outside code fences
+      const rawIdx = afterJson.search(/^\s*(?:import\s+React|export\s+default\s+function)/m);
+      if (rawIdx !== -1) {
+        payload.code = afterJson.slice(rawIdx).replace(/```\s*$/, '').trim();
+      }
+    }
   }
+
+  // Fallback 3: Pure Web Gene (CSS/JS only) doesn't need UI JSX — provide a valid no-op React component
+  if (!payload.code?.trim() && payload.web && (payload.web.css || payload.web.js)) {
+    payload.code = "import React from 'react';\nexport default function WebGene() { return null; }\n";
+  }
+
   return payload;
 }
 
@@ -704,18 +931,25 @@ export async function planEvolution(
     req.approvedPlan
       ? `Previous Draft Plan (user wants to revise it):\n${JSON.stringify({ ...req.approvedPlan, mockupHtml: undefined })}`
       : '',
+    formatRelevantMemories(req.prompt, req.activeTabUrl),
+    formatTextAttachments(req.attachments),
   ]
     .filter(Boolean)
     .join('\n\n');
 
   try {
-    const raw = await callLLMStream(PLANNER_SYSTEM_PROMPT, userPrompt, (acc) => {
-      onProgress?.({
-        stage: 'planning',
-        message: `미니 PRD · 시각 시안 스트리밍 중... (${acc.length} chars)`,
-        streamPreview: acc.slice(-320),
-      });
-    });
+    const raw = await callLLMStream(
+      PLANNER_SYSTEM_PROMPT,
+      userPrompt,
+      (acc) => {
+        onProgress?.({
+          stage: 'planning',
+          message: `미니 PRD · 시각 시안 스트리밍 중... (${acc.length} chars)`,
+          streamPreview: acc.slice(-320),
+        });
+      },
+      { operation: 'plan', label: req.prompt.slice(0, 60), images: extractImageAttachments(req.attachments) }
+    );
 
     const jsonMatch = raw.match(/```json\b\s*([\s\S]*?)```/i);
     const htmlMatch = raw.match(/```html\b\s*([\s\S]*?)```/i);
@@ -859,6 +1093,8 @@ export async function evolveGene(
       req.pickedElement
         ? `Picked DOM Element:\n${JSON.stringify(req.pickedElement, null, 2)}`
         : '',
+      formatRelevantMemories(req.prompt, req.activeTabUrl),
+      formatTextAttachments(req.attachments),
       req.contextTabs?.length ? `Open Tabs: ${JSON.stringify(req.contextTabs.slice(0, 15))}` : '',
       existing
         ? `Modify existing Gene:\nManifest: ${JSON.stringify(existing.manifest)}\nCode:\n${existing.code}`
@@ -875,14 +1111,19 @@ export async function evolveGene(
       .join('\n\n');
 
     try {
-      const raw = await callLLMStream(META_AGENT_SYSTEM_PROMPT, userPrompt, (acc) => {
-        onProgress({
-          stage: 'coding',
-          attempt,
-          message: `Live streaming from ${cfg.provider}... (${acc.length} chars)`,
-          streamPreview: acc.slice(-420),
-        });
-      });
+      const raw = await callLLMStream(
+        META_AGENT_SYSTEM_PROMPT,
+        userPrompt,
+        (acc) => {
+          onProgress({
+            stage: 'coding',
+            attempt,
+            message: `Live streaming from ${cfg.provider}... (${acc.length} chars)`,
+            streamPreview: acc.slice(-420),
+          });
+        },
+        { operation: 'evolve', label: req.prompt.slice(0, 60), images: extractImageAttachments(req.attachments) }
+      );
 
       const payload = parseEvolutionResponse(raw);
 
@@ -917,8 +1158,13 @@ export async function evolveGene(
         return { ok: true, action: 'delete', deletedNames, usedDemo: false };
       }
 
-      const code = payload.code || '';
+      const code = (payload.code || '').trim();
       lastBadCode = code;
+      if (!code) {
+        lastError =
+          'Missing TSX component code. Output a complete ```tsx code block containing "import React from \'react\'; export default function Gene({ sdk }: { sdk: any }) { ... }" immediately after the ```json block.';
+        continue;
+      }
 
       onProgress({ stage: 'verifying', attempt, message: 'Validating SDK contract & compiling with esbuild...' });
       const targetId = existing?.manifest.id || payload.id || `gene-${Date.now().toString(36)}`;
@@ -957,6 +1203,21 @@ export async function evolveGene(
         continue;
       }
 
+      saveMemory({
+        kind: 'workflow',
+        title: manifest.name,
+        content: `Slot: ${manifest.slots.mount}. ${manifest.description} (Prompt: ${req.prompt.slice(0, 140)})`,
+        domain: (() => {
+          try {
+            return req.activeTabUrl && /^https?:\/\//i.test(req.activeTabUrl)
+              ? new URL(req.activeTabUrl).hostname
+              : undefined;
+          } catch {
+            return undefined;
+          }
+        })(),
+        tags: [manifest.id, manifest.slots.mount, ...manifest.kind],
+      });
       onProgress({ stage: 'done', message: `Applied "${manifest.name}"` });
       return { ok: true, action: 'upsert', gene: saved.gene, usedDemo: false };
     } catch (err) {

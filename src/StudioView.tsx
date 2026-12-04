@@ -1,11 +1,16 @@
 import React, { useEffect, useState } from 'react';
 import { getRecentEmergentEvents, listLiveCapabilities } from './GeneHost';
 import type {
+  ApiUsageSummary,
+  BackgroundAgentJob,
   CompiledGene,
+  EmergentHabitSuggestion,
   GeneExportBundle,
   LLMConfig,
   LLMProvider,
   McpServerStatus,
+  MemoryItem,
+  MemoryKind,
   ShellOverrideConfig,
   TimeMachineEntry,
 } from '../shared/types';
@@ -215,11 +220,32 @@ export const StudioView: React.FC<StudioViewProps> = ({
   const [checkingUpdate, setCheckingUpdate] = useState(false);
   const [galleryGenes, setGalleryGenes] = useState<GeneExportBundle[]>([]);
   const [installingGalleryId, setInstallingGalleryId] = useState<string | null>(null);
+  const [usageSummary, setUsageSummary] = useState<ApiUsageSummary | null>(null);
+  const [memories, setMemories] = useState<MemoryItem[]>([]);
+  const [newMemTitle, setNewMemTitle] = useState('');
+  const [newMemContent, setNewMemContent] = useState('');
+  const [newMemKind, setNewMemKind] = useState<MemoryKind>('preference');
+  const [bgJobs, setBgJobs] = useState<BackgroundAgentJob[]>([]);
+  const [habitSuggestions, setHabitSuggestions] = useState<EmergentHabitSuggestion[]>([]);
+
+  const loadUsage = () => {
+    window.emergent.ai.getUsage().then(setUsageSummary).catch(() => {});
+  };
+
+  const loadEmergentState = () => {
+    window.emergent.memory.list().then(setMemories).catch(() => {});
+    window.emergent.web.listBackgroundAgents().then(setBgJobs).catch(() => {});
+    window.emergent.habits.listSuggestions().then(setHabitSuggestions).catch(() => {});
+  };
 
   useEffect(() => {
     window.emergent.system.getUpdateRepo().then(setUpdateRepo).catch(() => {});
     window.emergent.genes.listGallery().then(setGalleryGenes).catch(() => {});
-  }, []);
+    loadUsage();
+    loadEmergentState();
+    const offBg = window.emergent.web.onBackgroundJobsUpdate(setBgJobs);
+    return () => offBg();
+  }, [genes.length]);
 
   const handleInstallGallery = async (bundle: GeneExportBundle) => {
     setInstallingGalleryId(bundle.manifest.id);
@@ -895,6 +921,189 @@ export const StudioView: React.FC<StudioViewProps> = ({
                 </div>
               </div>
             </div>
+
+            {/* Background Parallel Web Agents Pool */}
+            <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <div>
+                  <strong style={{ fontSize: 14.5 }}>⚡ 백그라운드 병렬 에이전트 ({bgJobs.filter((j) => j.status === 'running').length} 실행 중)</strong>
+                  <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>
+                    현재 탭을 방해하지 않고 숨겨진 샌드박스 탭에서 여러 에이전트가 병렬 리서치·자동화를 수행합니다.
+                  </div>
+                </div>
+                <button className="pill-btn quiet" onClick={loadEmergentState}>새로고침</button>
+              </div>
+              {bgJobs.length === 0 ? (
+                <div style={{ fontSize: 12, color: 'var(--muted)' }}>
+                  Ask agents → 자율 웹 조작 에이전트에서 <strong>⚡ 백그라운드 실행</strong>을 눌러 병렬 작업을 시작할 수 있습니다.
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                  {bgJobs.slice(0, 8).map((job) => (
+                    <div
+                      key={job.id}
+                      style={{
+                        padding: '8px 12px',
+                        borderRadius: 12,
+                        background: 'var(--well-bg)',
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'flex-start',
+                        gap: 10,
+                      }}
+                    >
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                          <span className={`badge ${job.status === 'running' ? 'accent' : job.status === 'error' ? 'danger' : ''}`}>
+                            {job.status}
+                          </span>
+                          <strong style={{ fontSize: 12.5 }}>{job.goal}</strong>
+                          <span style={{ fontSize: 11, color: 'var(--muted)' }}>({job.steps.length} steps)</span>
+                        </div>
+                        {job.summary && (
+                          <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 4, whiteSpace: 'pre-wrap' }}>
+                            {job.summary.slice(0, 260)}
+                          </div>
+                        )}
+                      </div>
+                      {job.status === 'running' && (
+                        <button
+                          className="pill-btn danger"
+                          style={{ height: 24, fontSize: 11 }}
+                          onClick={() => window.emergent.web.cancelBackgroundAgent(job.id)}
+                        >
+                          중지
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Persistent Local Long-Term Memory */}
+            <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+                <div>
+                  <strong style={{ fontSize: 14.5 }}>🧠 로컬 장기 메모리 ({memories.length})</strong>
+                  <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>
+                    사용자 선호·성공 워크플로우·웹 리서치 결과가 자동 축적되어 다음 시안·코딩·에이전트에 자동 반영됩니다.
+                  </div>
+                </div>
+              </div>
+              <form
+                style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  if (!newMemTitle.trim() || !newMemContent.trim()) return;
+                  await window.emergent.memory.save({
+                    kind: newMemKind,
+                    title: newMemTitle.trim(),
+                    content: newMemContent.trim(),
+                  });
+                  setNewMemTitle('');
+                  setNewMemContent('');
+                  loadEmergentState();
+                  showToast('장기 메모리에 저장했습니다.');
+                }}
+              >
+                <select
+                  className="glass-select"
+                  style={{ width: 120 }}
+                  value={newMemKind}
+                  onChange={(e) => setNewMemKind(e.target.value as MemoryKind)}
+                >
+                  <option value="preference">선호/규칙</option>
+                  <option value="workflow">워크플로우</option>
+                  <option value="site-pattern">사이트 패턴</option>
+                  <option value="research">리서치</option>
+                </select>
+                <input
+                  className="url-input"
+                  style={{ flex: 1, minWidth: 140 }}
+                  value={newMemTitle}
+                  onChange={(e) => setNewMemTitle(e.target.value)}
+                  placeholder="제목 (예: 내 UI 취향)"
+                />
+                <input
+                  className="url-input"
+                  style={{ flex: 2, minWidth: 200 }}
+                  value={newMemContent}
+                  onChange={(e) => setNewMemContent(e.target.value)}
+                  placeholder="기억할 내용 (예: 사이드바는 우측에 콤팩트하게, 다크 글래스 선호)"
+                />
+                <button type="submit" className="pill-btn primary">기억 추가</button>
+              </form>
+              {memories.length > 0 && (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 5, maxHeight: 200, overflowY: 'auto' }}>
+                  {memories.slice(0, 20).map((m) => (
+                    <div
+                      key={m.id}
+                      style={{
+                        display: 'flex',
+                        justifyContent: 'space-between',
+                        alignItems: 'center',
+                        gap: 8,
+                        padding: '6px 10px',
+                        borderRadius: 10,
+                        background: 'var(--well-bg)',
+                        fontSize: 12,
+                      }}
+                    >
+                      <div style={{ minWidth: 0, flex: 1 }}>
+                        <span className="badge accent" style={{ fontSize: 10, marginRight: 6 }}>{m.kind}</span>
+                        <strong>{m.title}</strong>
+                        {m.domain && <span style={{ color: 'var(--muted)', marginLeft: 6 }}>({m.domain})</span>}
+                        <div style={{ fontSize: 11.5, color: 'var(--muted)', marginTop: 2 }}>{m.content}</div>
+                      </div>
+                      <button
+                        className="gene-mini-btn del"
+                        onClick={async () => {
+                          const next = await window.emergent.memory.remove(m.id);
+                          setMemories(next);
+                        }}
+                      >
+                        ×
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Detected Emergent Habit Routines */}
+            {habitSuggestions.length > 0 && (
+              <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <strong style={{ fontSize: 14.5 }}>✦ 감지된 반복 루틴 ({habitSuggestions.length})</strong>
+                {habitSuggestions.map((h) => (
+                  <div
+                    key={h.id}
+                    style={{
+                      display: 'flex',
+                      justifyContent: 'space-between',
+                      alignItems: 'center',
+                      gap: 10,
+                      padding: '8px 10px',
+                      borderRadius: 10,
+                      background: 'var(--well-bg)',
+                      fontSize: 12,
+                    }}
+                  >
+                    <div>
+                      <strong>{h.title}</strong>
+                      <div style={{ color: 'var(--muted)', fontSize: 11.5 }}>{h.description}</div>
+                    </div>
+                    <button
+                      className="pill-btn primary"
+                      style={{ height: 26, fontSize: 11 }}
+                      onClick={() => onOpenEvolution(undefined, h.suggestedPrompt)}
+                    >
+                      ✦ 워크플로우 합성
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
           </div>
         )}
 
@@ -1320,7 +1529,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
                 style={{ flex: 1, minWidth: 220 }}
                 value={updateRepo}
                 onChange={(e) => setUpdateRepo(e.target.value)}
-                placeholder="예: yourname/immanuel-browser"
+                placeholder="예: yourname/swann-browser"
               />
               <button type="submit" className="pill-btn">
                 저장소 저장
@@ -1335,6 +1544,106 @@ export const StudioView: React.FC<StudioViewProps> = ({
               </button>
             </div>
           </form>
+
+          {/* Coding & Agent API Usage Aggregation Card */}
+          <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+              <div>
+                <div style={{ fontWeight: 650, fontSize: 15 }}>코딩 · 에이전트 API 사용량 집계</div>
+                <div style={{ fontSize: 12, color: 'var(--muted)', marginTop: 2 }}>
+                  시안(plan), 코딩(evolve), 자율 웹 에이전트 호출의 실제 입·출력 토큰과 예상 비용(USD)을 로컬 집계합니다.
+                </div>
+              </div>
+              <div style={{ display: 'flex', gap: 6 }}>
+                <button type="button" className="pill-btn quiet" onClick={loadUsage}>
+                  새로고침
+                </button>
+                <button
+                  type="button"
+                  className="pill-btn danger"
+                  style={{ height: 28, fontSize: 11.5 }}
+                  onClick={async () => {
+                    const next = await window.emergent.ai.resetUsage();
+                    setUsageSummary(next);
+                    showToast('API 사용량 집계를 초기화했습니다.');
+                  }}
+                >
+                  초기화
+                </button>
+              </div>
+            </div>
+
+            {usageSummary && (
+              <>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: 8 }}>
+                  <div style={{ padding: '10px 12px', borderRadius: 12, background: 'var(--well-bg)' }}>
+                    <div style={{ fontSize: 11, color: 'var(--muted)' }}>오늘 사용량</div>
+                    <strong style={{ fontSize: 15, fontVariantNumeric: 'tabular-nums' }}>
+                      {usageSummary.todayCalls}회 · ${usageSummary.todayCostUsd.toFixed(4)}
+                    </strong>
+                    <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 2 }}>
+                      {(usageSummary.todayInputTokens + usageSummary.todayOutputTokens).toLocaleString()} tok
+                    </div>
+                  </div>
+                  <div style={{ padding: '10px 12px', borderRadius: 12, background: 'var(--well-bg)' }}>
+                    <div style={{ fontSize: 11, color: 'var(--muted)' }}>누적 호출 · 예상 비용</div>
+                    <strong style={{ fontSize: 15, fontVariantNumeric: 'tabular-nums' }}>
+                      {usageSummary.totalCalls}회 · ${usageSummary.totalCostUsd.toFixed(4)}
+                    </strong>
+                    <div style={{ fontSize: 11, color: 'var(--muted)', marginTop: 2 }}>
+                      입력 {usageSummary.totalInputTokens.toLocaleString()} / 출력 {usageSummary.totalOutputTokens.toLocaleString()}
+                    </div>
+                  </div>
+                </div>
+
+                {Object.keys(usageSummary.byProvider).length > 0 && (
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    {Object.entries(usageSummary.byProvider).map(([prov, stat]) => (
+                      <span key={prov} className="badge" style={{ fontVariantNumeric: 'tabular-nums' }}>
+                        {prov}: {stat.calls}회 · {(stat.inputTokens + stat.outputTokens).toLocaleString()} tok · ${stat.costUsd.toFixed(4)}
+                      </span>
+                    ))}
+                  </div>
+                )}
+
+                {usageSummary.recent.length > 0 ? (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 200, overflowY: 'auto' }}>
+                    {usageSummary.recent.slice(0, 15).map((item) => (
+                      <div
+                        key={item.id}
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          alignItems: 'center',
+                          gap: 8,
+                          padding: '6px 10px',
+                          borderRadius: 10,
+                          background: 'var(--well-bg)',
+                          fontSize: 11.5,
+                        }}
+                      >
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                          <span className="badge accent" style={{ fontSize: 10 }}>{item.operation}</span>
+                          <span style={{ color: 'var(--muted)', whiteSpace: 'nowrap' }}>{item.model}</span>
+                          {item.label && (
+                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {item.label}
+                            </span>
+                          )}
+                        </div>
+                        <span style={{ whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums', color: 'var(--muted)' }}>
+                          {item.inputTokens.toLocaleString()}→{item.outputTokens.toLocaleString()} tok · ${item.estimatedCostUsd.toFixed(4)}
+                          {item.estimated ? ' (추정)' : ''}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div style={{ fontSize: 12, color: 'var(--muted)' }}>아직 기록된 API 호출이 없습니다.</div>
+                )}
+              </>
+            )}
+          </div>
           </div>
         )}
       </div>

@@ -188,7 +188,7 @@ export async function getProactiveSuggestionsWithAI(
 
   try {
     const raw = await callLLM(
-      'You are the Proactive Observer Agent inside Immanuel Browser. Given open tab domains and installed Genes, suggest ONE concise, practical browser Gene (UI or Web Gene) that saves the user time. Return ONLY JSON: {"id":"proactive-ai-slug","title":"<=28 chars Korean title","description":"<=70 chars Korean description","prompt":"clear Korean prompt to build this Gene","targetSlot":"left-rail"|"right-rail"|"bottom-bar"|"overlay"}',
+      'You are the Proactive Observer Agent inside Swann Browser. Given open tab domains and installed Genes, suggest ONE concise, practical browser Gene (UI or Web Gene) that saves the user time. Return ONLY JSON: {"id":"proactive-ai-slug","title":"<=28 chars Korean title","description":"<=70 chars Korean description","prompt":"clear Korean prompt to build this Gene","targetSlot":"left-rail"|"right-rail"|"bottom-bar"|"overlay"}',
       `Open domains: ${JSON.stringify(domains.slice(0, 10))}\nInstalled Gene IDs: ${JSON.stringify(input.genes.map((g) => g.manifest.id))}`
     );
     const s = raw.indexOf('{');

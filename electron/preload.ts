@@ -1,14 +1,20 @@
 import { contextBridge, ipcRenderer } from 'electron';
 import type {
+  AdBlockStatus,
+  BackgroundAgentJob,
   CompiledGene,
+  DownloadItemInfo,
   DownloadNotice,
   EmergentBridge,
+  EmergentHabitSuggestion,
   EvolutionProgress,
   EvolutionRequest,
   GeneExportBundle,
   GeneManifest,
   LLMProvider,
   McpServerConfig,
+  MemoryKind,
+  PageSelectionEvent,
   PermissionDecision,
   PermissionRequest,
   PickedDomElement,
@@ -33,10 +39,35 @@ const api: EmergentBridge = {
     goForward: (id: string) => ipcRenderer.invoke('tabs:goForward', id),
     reload: (id: string) => ipcRenderer.invoke('tabs:reload', id),
     setZoom: (delta: 'in' | 'out' | 'reset') => ipcRenderer.invoke('tabs:setZoom', delta),
-    onUpdate: (cb: (state: { tabs: TabInfo[]; activeTabId: string }) => void) => {
-      const listener = (_: Electron.IpcRendererEvent, state: { tabs: TabInfo[]; activeTabId: string }) => cb(state);
+    reorder: (fromId: string, toId: string) => ipcRenderer.invoke('tabs:reorder', fromId, toId),
+    togglePin: (id: string) => ipcRenderer.invoke('tabs:togglePin', id),
+    toggleMute: (id: string) => ipcRenderer.invoke('tabs:toggleMute', id),
+    duplicate: (id: string) => ipcRenderer.invoke('tabs:duplicate', id),
+    setSplit: (tabId: string | null) => ipcRenderer.invoke('tabs:setSplit', tabId),
+    onUpdate: (cb: (state: { tabs: TabInfo[]; activeTabId: string; splitTabId?: string | null }) => void) => {
+      const listener = (_: Electron.IpcRendererEvent, state: { tabs: TabInfo[]; activeTabId: string; splitTabId?: string | null }) => cb(state);
       ipcRenderer.on('tabs:updated', listener);
       return () => ipcRenderer.removeListener('tabs:updated', listener);
+    },
+  },
+  downloads: {
+    list: () => ipcRenderer.invoke('downloads:list'),
+    open: (id: string) => ipcRenderer.invoke('downloads:open', id),
+    showInFolder: (id: string) => ipcRenderer.invoke('downloads:showInFolder', id),
+    clear: () => ipcRenderer.invoke('downloads:clear'),
+    onUpdate: (cb: (items: DownloadItemInfo[]) => void) => {
+      const listener = (_: Electron.IpcRendererEvent, items: DownloadItemInfo[]) => cb(items);
+      ipcRenderer.on('downloads:updated', listener);
+      return () => ipcRenderer.removeListener('downloads:updated', listener);
+    },
+  },
+  adblock: {
+    getStatus: () => ipcRenderer.invoke('adblock:getStatus'),
+    setEnabled: (enabled: boolean) => ipcRenderer.invoke('adblock:setEnabled', enabled),
+    onUpdate: (cb: (status: AdBlockStatus) => void) => {
+      const listener = (_: Electron.IpcRendererEvent, status: AdBlockStatus) => cb(status);
+      ipcRenderer.on('adblock:updated', listener);
+      return () => ipcRenderer.removeListener('adblock:updated', listener);
     },
   },
   history: {
@@ -93,21 +124,57 @@ const api: EmergentBridge = {
   },
   web: {
     inspectActive: () => ipcRenderer.invoke('web:inspectActive'),
+    captureScreenshot: () => ipcRenderer.invoke('web:captureScreenshot'),
     pickElement: () => ipcRenderer.invoke('web:pickElement'),
     cancelPickElement: () => ipcRenderer.invoke('web:cancelPickElement'),
     findInPage: (text: string, forward = true) => ipcRenderer.invoke('web:findInPage', text, forward),
     stopFindInPage: () => ipcRenderer.invoke('web:stopFindInPage'),
     runAgent: (goal: string, maxSteps?: number) => ipcRenderer.invoke('web:runAgent', goal, maxSteps),
     stopAgent: () => ipcRenderer.invoke('web:stopAgent'),
+    startBackgroundAgent: (goal: string, startUrl?: string, maxSteps?: number) =>
+      ipcRenderer.invoke('web:startBackgroundAgent', goal, startUrl, maxSteps),
+    listBackgroundAgents: () => ipcRenderer.invoke('web:listBackgroundAgents'),
+    cancelBackgroundAgent: (jobId: string) => ipcRenderer.invoke('web:cancelBackgroundAgent', jobId),
+    getSelection: () => ipcRenderer.invoke('web:getSelection'),
+    querySelectorText: (selector: string) => ipcRenderer.invoke('web:querySelectorText', selector),
+    highlightText: (text: string) => ipcRenderer.invoke('web:highlightText', text),
+    scrollTo: (y: number) => ipcRenderer.invoke('web:scrollTo', y),
     onAgentStep: (cb: (step: WebAgentStep) => void) => {
       const listener = (_: Electron.IpcRendererEvent, step: WebAgentStep) => cb(step);
       ipcRenderer.on('web:agentStep', listener);
       return () => ipcRenderer.removeListener('web:agentStep', listener);
     },
+    onBackgroundJobsUpdate: (cb: (jobs: BackgroundAgentJob[]) => void) => {
+      const listener = (_: Electron.IpcRendererEvent, jobs: BackgroundAgentJob[]) => cb(jobs);
+      ipcRenderer.on('web:backgroundJobsUpdated', listener);
+      return () => ipcRenderer.removeListener('web:backgroundJobsUpdated', listener);
+    },
+    onPageSelection: (cb: (sel: PageSelectionEvent) => void) => {
+      const listener = (_: Electron.IpcRendererEvent, sel: PageSelectionEvent) => cb(sel);
+      ipcRenderer.on('web:pageSelection', listener);
+      return () => ipcRenderer.removeListener('web:pageSelection', listener);
+    },
     onContextEvolve: (cb: (picked: PickedDomElement) => void) => {
       const listener = (_: Electron.IpcRendererEvent, picked: PickedDomElement) => cb(picked);
       ipcRenderer.on('web:contextEvolve', listener);
       return () => ipcRenderer.removeListener('web:contextEvolve', listener);
+    },
+  },
+  memory: {
+    list: () => ipcRenderer.invoke('memory:list'),
+    search: (query: string, domain?: string, limit?: number) =>
+      ipcRenderer.invoke('memory:search', query, domain, limit),
+    save: (item: { kind: MemoryKind; title: string; content: string; domain?: string; tags?: string[] }) =>
+      ipcRenderer.invoke('memory:save', item),
+    remove: (id: string) => ipcRenderer.invoke('memory:remove', id),
+  },
+  habits: {
+    listSuggestions: () => ipcRenderer.invoke('habits:listSuggestions'),
+    dismiss: (patternKey: string) => ipcRenderer.invoke('habits:dismiss', patternKey),
+    onSuggestion: (cb: (suggestion: EmergentHabitSuggestion) => void) => {
+      const listener = (_: Electron.IpcRendererEvent, suggestion: EmergentHabitSuggestion) => cb(suggestion);
+      ipcRenderer.on('habits:suggestion', listener);
+      return () => ipcRenderer.removeListener('habits:suggestion', listener);
     },
   },
   mcp: {
@@ -144,6 +211,8 @@ const api: EmergentBridge = {
       ipcRenderer.invoke('ai:listModels', provider, apiKey, ollamaUrl),
     classify: (items, instruction) => ipcRenderer.invoke('ai:classify', items, instruction),
     complete: (prompt: string) => ipcRenderer.invoke('ai:complete', prompt),
+    getUsage: () => ipcRenderer.invoke('ai:getUsage'),
+    resetUsage: () => ipcRenderer.invoke('ai:resetUsage'),
   },
   storage: {
     get: (geneId: string, key: string) => ipcRenderer.invoke('storage:get', geneId, key),

@@ -66,8 +66,14 @@ export function isMethodAllowedForGene(manifest: GeneManifest, method: string): 
   if (method === 'mcp.callTool') {
     return perms.has('mcp:call');
   }
-  if (method === 'web.inspectActive') {
-    return perms.has('web:read') || perms.has('web:modify') || perms.has('agent:run');
+  if (method === 'web.inspectActive' || method === 'page.getSelection' || method === 'page.querySelectorText') {
+    return perms.has('web:read') || perms.has('web:modify') || perms.has('agent:run') || perms.has('tabs:read');
+  }
+  if (method === 'page.highlightText' || method === 'page.scrollTo') {
+    return perms.has('web:modify') || perms.has('agent:run');
+  }
+  if (method === 'memory.search' || method === 'memory.save') {
+    return true;
   }
   if (method === 'web.runAgent') {
     return perms.has('agent:run');
@@ -354,6 +360,30 @@ export const GeneHost: React.FC<{
               result = await window.emergent.web.runAgent(
                 String(args[0]),
                 typeof args[1] === 'number' ? args[1] : undefined
+              );
+              break;
+            case 'page.getSelection':
+              result = await window.emergent.web.getSelection();
+              break;
+            case 'page.querySelectorText':
+              result = await window.emergent.web.querySelectorText(String(args[0] || ''));
+              break;
+            case 'page.highlightText':
+              result = await window.emergent.web.highlightText(String(args[0] || ''));
+              break;
+            case 'page.scrollTo':
+              result = await window.emergent.web.scrollTo(Number(args[0] || 0));
+              break;
+            case 'memory.search':
+              result = await window.emergent.memory.search(
+                String(args[0] || ''),
+                args[1] as string | undefined,
+                typeof args[2] === 'number' ? args[2] : undefined
+              );
+              break;
+            case 'memory.save':
+              result = await window.emergent.memory.save(
+                args[0] as { kind: 'preference' | 'site-pattern' | 'research' | 'workflow'; title: string; content: string; domain?: string; tags?: string[] }
               );
               break;
             case 'mcp.listTools':

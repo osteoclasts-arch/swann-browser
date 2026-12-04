@@ -3,8 +3,14 @@ import { emitEmergentEvent, GeneHost, listRegisteredCommands } from './GeneHost'
 import { getInitialLocale, t, type Locale } from './i18n';
 import { StudioView } from './StudioView';
 import type {
+  AdBlockStatus,
+  ApiUsageSummary,
+  BackgroundAgentJob,
   BookmarkEntry,
   CompiledGene,
+  DownloadItemInfo,
+  EmergentHabitSuggestion,
+  EvolutionAttachment,
   EvolutionPlan,
   EvolutionProgress,
   HistoryEntry,
@@ -111,6 +117,12 @@ export const App: React.FC = () => {
   const [locale, setLocale] = useState<Locale>(getInitialLocale);
   const [tabs, setTabs] = useState<TabInfo[]>([]);
   const [activeTabId, setActiveTabId] = useState('');
+  const [splitTabId, setSplitTabId] = useState<string | null>(null);
+  const [draggingTabId, setDraggingTabId] = useState<string | null>(null);
+  const [downloads, setDownloads] = useState<DownloadItemInfo[]>([]);
+  const [downloadsOpen, setDownloadsOpen] = useState(false);
+  const [adBlock, setAdBlock] = useState<AdBlockStatus>({ enabled: true, blockedCount: 0 });
+  const [showBookmarksBar, setShowBookmarksBar] = useState(true);
   const [addressInput, setAddressInput] = useState('');
   const [urlFocused, setUrlFocused] = useState(false);
   const [historySuggestions, setHistorySuggestions] = useState<HistoryEntry[]>([]);
@@ -146,6 +158,9 @@ export const App: React.FC = () => {
 
   // Phase 3: Proactive Observer suggestion card
   const [proactiveCard, setProactiveCard] = useState<ProactiveSuggestion | null>(null);
+  const [habitSuggestion, setHabitSuggestion] = useState<EmergentHabitSuggestion | null>(null);
+  const [bgJobs, setBgJobs] = useState<BackgroundAgentJob[]>([]);
+  const prevBgStatusRef = useRef<Map<string, string>>(new Map());
   const [availableUpdate, setAvailableUpdate] = useState<UpdateInfo | null>(null);
   const [applyingUpdate, setApplyingUpdate] = useState(false);
   const [dismissedSuggestions, setDismissedSuggestions] = useState<string[]>(() => {
@@ -166,11 +181,21 @@ export const App: React.FC = () => {
   const [planning, setPlanning] = useState(false);
   const [draftPlan, setDraftPlan] = useState<EvolutionPlan | null>(null);
   const [planFeedback, setPlanFeedback] = useState('');
+  const [attachments, setAttachments] = useState<EvolutionAttachment[]>([]);
   const [evolving, setEvolving] = useState(false);
   const [progress, setProgress] = useState<EvolutionProgress | null>(null);
+  const [apiUsage, setApiUsage] = useState<ApiUsageSummary | null>(null);
 
   // Phase 2 + 3: Web Agent + Scheduled Agent Gene state
   const [agentRunning, setAgentRunning] = useState(false);
+
+  const refreshApiUsage = useCallback(() => {
+    window.emergent.ai.getUsage().then(setApiUsage).catch(() => {});
+  }, []);
+
+  useEffect(() => {
+    if (vibeModal.open) refreshApiUsage();
+  }, [vibeModal.open, planning, evolving, agentRunning, refreshApiUsage]);
   const [agentSteps, setAgentSteps] = useState<WebAgentStep[]>([]);
   const [agentSummary, setAgentSummary] = useState('');
   const [agentIntervalMin, setAgentIntervalMin] = useState(0);
@@ -278,7 +303,10 @@ export const App: React.FC = () => {
     window.emergent.tabs.list().then((s) => {
       setTabs(s.tabs);
       setActiveTabId(s.activeTabId);
+      setSplitTabId(s.splitTabId ?? null);
     });
+    window.emergent.downloads.list().then(setDownloads).catch(() => {});
+    window.emergent.adblock.getStatus().then(setAdBlock).catch(() => {});
     window.emergent.genes.list().then(setGenes);
     window.emergent.shell.getOverride().then(setShellOverride);
     window.emergent.bookmarks.list().then(setBookmarks);
@@ -288,7 +316,13 @@ export const App: React.FC = () => {
     const offTabs = window.emergent.tabs.onUpdate((s) => {
       setTabs(s.tabs);
       setActiveTabId(s.activeTabId);
+      setSplitTabId(s.splitTabId ?? null);
     });
+    const offDownloads = window.emergent.downloads.onUpdate((items) => {
+      setDownloads(items);
+      if (items.some((d) => d.state === 'progressing')) setDownloadsOpen(true);
+    });
+    const offAdBlock = window.emergent.adblock.onUpdate(setAdBlock);
     const offGenes = window.emergent.genes.onUpdate(setGenes);
     const offShell = window.emergent.shell.onUpdate(setShellOverride);
     const offProgress = window.emergent.genes.onProgress(setProgress);
@@ -329,9 +363,36 @@ export const App: React.FC = () => {
     const offUpdateAvail = window.emergent.system.onUpdateAvailable((info) => {
       if (info.available) setAvailableUpdate(info);
     });
+    const offPageSel = window.emergent.web.onPageSelection((sel) => {
+      emitEmergentEvent('page:selection', sel);
+    });
+    const offHabit = window.emergent.habits.onSuggestion((s) => {
+      setHabitSuggestion(s);
+    });
+    const offBgJobs = window.emergent.web.onBackgroundJobsUpdate((jobs) => {
+      for (const j of jobs) {
+        const prevStatus = prevBgStatusRef.current.get(j.id);
+        if (prevStatus === 'running' && j.status === 'done') {
+          showToast(`⚡ 백그라운드 에이전트 완료: ${j.goal.slice(0, 32)} — ${(j.summary || '').slice(0, 60)}`);
+        } else if (prevStatus === 'running' && j.status === 'error') {
+          showToast(`⚠ 백그라운드 에이전트 오류: ${j.goal.slice(0, 28)}`);
+        }
+        prevBgStatusRef.current.set(j.id, j.status);
+      }
+      setBgJobs(jobs);
+    });
+    window.emergent.web.listBackgroundAgents().then(setBgJobs).catch(() => {});
+    window.emergent.habits
+      .listSuggestions()
+      .then((list) => {
+        if (list[0]) setHabitSuggestion(list[0]);
+      })
+      .catch(() => {});
 
     return () => {
       offTabs();
+      offDownloads();
+      offAdBlock();
       offGenes();
       offShell();
       offProgress();
@@ -342,6 +403,9 @@ export const App: React.FC = () => {
       offDownload();
       offUpgrade();
       offUpdateAvail();
+      offPageSel();
+      offHabit();
+      offBgJobs();
     };
   }, [refreshConfig, showToast, openEvolution]);
 
@@ -528,7 +592,7 @@ export const App: React.FC = () => {
         rafIdRef.current = null;
       }
     };
-  }, [activeGenes.length, findBarOpen, Boolean(proactiveCard), Boolean(availableUpdate), Boolean(toast), historySuggestions.length]);
+  }, [activeGenes.length, findBarOpen, Boolean(proactiveCard), Boolean(habitSuggestion), Boolean(availableUpdate), Boolean(toast), historySuggestions.length, showBookmarksBar, bookmarks.length, downloadsOpen, downloads.length]);
 
   const hiddenSlots = useMemo(() => {
     const set = new Set<SlotName>();
@@ -585,6 +649,86 @@ export const App: React.FC = () => {
     [showToast]
   );
 
+  const addFilesAsAttachments = useCallback(async (fileList: FileList | File[]) => {
+    const files = Array.from(fileList).slice(0, 6);
+    const added: EvolutionAttachment[] = [];
+
+    for (const file of files) {
+      if (file.type.startsWith('image/')) {
+        try {
+          const dataUrl = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(String(reader.result || ''));
+            reader.onerror = () => reject(new Error('이미지 읽기 실패'));
+            reader.readAsDataURL(file);
+          });
+          const resizedBase64 = await new Promise<{ base64: string; mimeType: string }>((resolve) => {
+            const img = new Image();
+            img.onload = () => {
+              const maxW = 1280;
+              const scale = img.width > maxW ? maxW / img.width : 1;
+              const w = Math.max(1, Math.round(img.width * scale));
+              const h = Math.max(1, Math.round(img.height * scale));
+              const canvas = document.createElement('canvas');
+              canvas.width = w;
+              canvas.height = h;
+              const ctx = canvas.getContext('2d');
+              if (!ctx) {
+                resolve({ base64: dataUrl.split(',')[1] || '', mimeType: file.type || 'image/png' });
+                return;
+              }
+              ctx.drawImage(img, 0, 0, w, h);
+              const out = canvas.toDataURL('image/jpeg', 0.82);
+              resolve({ base64: out.split(',')[1] || '', mimeType: 'image/jpeg' });
+            };
+            img.onerror = () => resolve({ base64: dataUrl.split(',')[1] || '', mimeType: file.type || 'image/png' });
+            img.src = dataUrl;
+          });
+          if (resizedBase64.base64) {
+            added.push({
+              id: `att-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+              name: file.name || `screenshot-${Date.now()}.jpg`,
+              mimeType: resizedBase64.mimeType,
+              kind: 'image',
+              data: resizedBase64.base64,
+              sizeBytes: Math.round((resizedBase64.base64.length * 3) / 4),
+            });
+          }
+        } catch {
+          // skip unreadable image
+        }
+      } else {
+        try {
+          const text = (await file.text()).slice(0, 24000);
+          added.push({
+            id: `att-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+            name: file.name || 'attached-file.txt',
+            mimeType: file.type || 'text/plain',
+            kind: 'text',
+            data: text,
+            sizeBytes: file.size,
+          });
+        } catch {
+          // skip unreadable binary
+        }
+      }
+    }
+
+    if (added.length > 0) {
+      setAttachments((prev) => [...prev, ...added].slice(0, 6));
+    }
+  }, []);
+
+  const handleCapturePageScreenshot = useCallback(async () => {
+    const cap = await window.emergent.web.captureScreenshot();
+    if (cap) {
+      setAttachments((prev) => [...prev, cap].slice(0, 6));
+      showToast('현재 탭 스크린샷을 첨부했습니다.');
+    } else {
+      showToast('캡처할 웹페이지 탭이 열려 있지 않습니다.');
+    }
+  }, [showToast]);
+
   const runPlan = async (reviseFeedback?: string) => {
     const basePrompt = vibeModal.prompt.trim();
     const combinedPrompt = reviseFeedback?.trim()
@@ -602,6 +746,7 @@ export const App: React.FC = () => {
       existingGeneId: vibeModal.existingGeneId,
       pickedElement: vibeModal.pickedElement,
       approvedPlan: reviseFeedback?.trim() && draftPlan ? draftPlan : undefined,
+      attachments: attachments.length > 0 ? attachments : undefined,
       activeTabUrl: activeTab?.url,
       contextTabs: tabs.map((t) => ({ id: t.id, title: t.title, url: t.url })),
       useRea: vibeModal.useRea,
@@ -639,6 +784,7 @@ export const App: React.FC = () => {
       existingGeneId: override?.existingGeneId ?? vibeModal.existingGeneId,
       pickedElement: override?.pickedElement ?? vibeModal.pickedElement,
       approvedPlan: override?.approvedPlan ?? draftPlan ?? undefined,
+      attachments: attachments.length > 0 ? attachments : undefined,
       activeTabUrl: activeTab?.url,
       contextTabs: tabs.map((t) => ({ id: t.id, title: t.title, url: t.url })),
       useRea: vibeModal.useRea,
@@ -649,6 +795,7 @@ export const App: React.FC = () => {
     if (res.ok) {
       setDraftPlan(null);
       setPlanFeedback('');
+      setAttachments([]);
       setVibeModal((p) => ({ ...p, open: false, prompt: '', pickedElement: undefined }));
       if (res.action === 'shell') {
         showToast(
@@ -822,7 +969,27 @@ export const App: React.FC = () => {
             {tabs.map((tab) => (
               <div
                 key={tab.id}
+                draggable
+                onDragStart={() => setDraggingTabId(tab.id)}
+                onDragOver={(e) => e.preventDefault()}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  if (draggingTabId && draggingTabId !== tab.id) {
+                    window.emergent.tabs.reorder(draggingTabId, tab.id);
+                  }
+                  setDraggingTabId(null);
+                }}
+                onDragEnd={() => setDraggingTabId(null)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  window.emergent.tabs.togglePin(tab.id);
+                  showToast(tab.pinned ? '탭 고정을 해제했습니다.' : '탭을 왼쪽에 고정했습니다. (우클릭으로 토글)');
+                }}
                 className={`tab-pill ${tab.id === activeTabId ? 'active' : ''}`}
+                style={{
+                  ...(tab.pinned ? { minWidth: 38, maxWidth: 88, padding: '0 8px' } : {}),
+                  ...(tab.id === splitTabId ? { boxShadow: '0 0 0 1.5px var(--accent)' } : {}),
+                }}
                 onClick={(e) => {
                   if (inspectMode) {
                     handleSlotPick('tab-strip', e);
@@ -830,23 +997,44 @@ export const App: React.FC = () => {
                   }
                   window.emergent.tabs.activate(tab.id);
                 }}
+                title={`${tab.title || tab.url}\n(드래그로 순서 변경 · 우클릭으로 탭 고정)`}
               >
-                <span className="tab-pill-dot" />
-                <span className="tab-pill-title" title={tab.url}>
+                {tab.pinned ? (
+                  <span style={{ fontSize: 10 }}>📌</span>
+                ) : (
+                  <span className="tab-pill-dot" />
+                )}
+                <span className="tab-pill-title">
                   {tab.loading ? '◌ ' : ''}
+                  {tab.id === splitTabId ? '◫ ' : ''}
                   {tab.title || tab.url}
                 </span>
-                <button
-                  className="tab-pill-close"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    window.emergent.tabs.close(tab.id);
-                  }}
-                >
-                  <IconSvg size={12}>
-                    <path d="M18 6L6 18M6 6l12 12" />
-                  </IconSvg>
-                </button>
+                {(tab.audible || tab.muted) && (
+                  <button
+                    className="tab-pill-close"
+                    style={{ opacity: 0.9, fontSize: 11, marginRight: 2 }}
+                    title={tab.muted ? '음소거 해제' : '탭 음소거'}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      window.emergent.tabs.toggleMute(tab.id);
+                    }}
+                  >
+                    {tab.muted ? '🔇' : '🔊'}
+                  </button>
+                )}
+                {!tab.pinned && (
+                  <button
+                    className="tab-pill-close"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      window.emergent.tabs.close(tab.id);
+                    }}
+                  >
+                    <IconSvg size={12}>
+                      <path d="M18 6L6 18M6 6l12 12" />
+                    </IconSvg>
+                  </button>
+                )}
               </div>
             ))}
             <button
@@ -1040,6 +1228,56 @@ export const App: React.FC = () => {
           </button>
 
           <button
+            className={`capsule-action-btn ${splitTabId ? 'active' : ''}`}
+            style={{ padding: '0 8px', fontSize: 11.5 }}
+            onClick={(e) => {
+              e.stopPropagation();
+              if (splitTabId) {
+                window.emergent.tabs.setSplit(null);
+              } else {
+                const candidate = tabs.find((tb) => tb.id !== activeTabId && !tb.url.startsWith('emergent://'));
+                if (candidate) {
+                  window.emergent.tabs.setSplit(candidate.id);
+                  showToast(`◫ 화면 분할 활성화: ${candidate.title.slice(0, 24)}`);
+                } else {
+                  showToast('분할할 다른 웹페이지 탭을 하나 더 열어주세요.');
+                }
+              }
+            }}
+            title={splitTabId ? '화면 분할 해제' : '옆 탭과 화면 분할 (Split View)'}
+          >
+            ◫
+          </button>
+
+          <button
+            className={`capsule-action-btn ${adBlock.enabled ? 'active' : ''}`}
+            style={{ padding: '0 8px', fontSize: 11, fontVariantNumeric: 'tabular-nums' }}
+            onClick={async (e) => {
+              e.stopPropagation();
+              const next = await window.emergent.adblock.setEnabled(!adBlock.enabled);
+              setAdBlock(next);
+              showToast(next.enabled ? '🛡 내장 광고·트래커 차단 켜짐' : '내장 광고·트래커 차단 꺼짐');
+            }}
+            title={`내장 광고·트래커 차단 (${adBlock.enabled ? '켜짐' : '꺼짐'} · ${adBlock.blockedCount}건 차단)`}
+          >
+            🛡 {adBlock.blockedCount > 0 ? adBlock.blockedCount : ''}
+          </button>
+
+          {downloads.length > 0 && (
+            <button
+              className={`capsule-action-btn ${downloadsOpen ? 'active' : ''}`}
+              style={{ padding: '0 8px', fontSize: 11, fontVariantNumeric: 'tabular-nums' }}
+              onClick={(e) => {
+                e.stopPropagation();
+                setDownloadsOpen((v) => !v);
+              }}
+              title="다운로드 목록"
+            >
+              ⬇ {downloads.length}
+            </button>
+          )}
+
+          <button
             className="capsule-action-btn"
             style={{ padding: '0 9px', fontSize: 11.5, color: 'var(--muted)' }}
             onClick={(e) => {
@@ -1052,6 +1290,98 @@ export const App: React.FC = () => {
           </button>
         </div>
       </header>
+
+      {/* Slim Docked Bookmarks Bar (never occluded by WebContentsView!) */}
+      {showBookmarksBar && bookmarks.length > 0 && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            padding: '2px 14px 6px',
+            overflowX: 'auto',
+            flexShrink: 0,
+          }}
+        >
+          {bookmarks.slice(0, 14).map((bm) => (
+            <button
+              key={bm.id}
+              className="chip"
+              style={{ height: 24, fontSize: 11.5, padding: '0 9px', whiteSpace: 'nowrap' }}
+              onClick={() => activeTab && window.emergent.tabs.navigate(activeTab.id, bm.url)}
+              title={bm.url}
+            >
+              ★ {bm.title.slice(0, 22)}
+            </button>
+          ))}
+          <button
+            className="gene-mini-btn"
+            style={{ marginLeft: 'auto', flexShrink: 0 }}
+            onClick={() => setShowBookmarksBar(false)}
+            title="북마크 바 숨기기"
+          >
+            ×
+          </button>
+        </div>
+      )}
+
+      {/* Docked Download Manager Ribbon */}
+      {downloadsOpen && downloads.length > 0 && (
+        <div className="proactive-ribbon" style={{ gap: 8 }}>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, overflowX: 'auto', flex: 1 }}>
+            <strong style={{ fontSize: 12, whiteSpace: 'nowrap' }}>⬇ 다운로드</strong>
+            {downloads.slice(0, 5).map((dl) => {
+              const pct = dl.totalBytes > 0 ? Math.round((dl.receivedBytes / dl.totalBytes) * 100) : 0;
+              return (
+                <div
+                  key={dl.id}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    padding: '3px 8px',
+                    borderRadius: 999,
+                    background: 'rgba(255,255,255,0.75)',
+                    border: '0.5px solid var(--border)',
+                    fontSize: 11.5,
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  <span>{dl.filename.slice(0, 22)}</span>
+                  <span style={{ color: 'var(--muted)', fontSize: 10.5 }}>
+                    {dl.state === 'progressing' ? `${pct}%` : dl.state === 'completed' ? '완료' : '실패'}
+                  </span>
+                  {dl.state === 'completed' && (
+                    <>
+                      <button className="gene-mini-btn" onClick={() => window.emergent.downloads.open(dl.id)}>
+                        열기
+                      </button>
+                      <button className="gene-mini-btn" onClick={() => window.emergent.downloads.showInFolder(dl.id)}>
+                        폴더
+                      </button>
+                    </>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+          <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+            <button
+              className="pill-btn quiet"
+              style={{ height: 24, fontSize: 11 }}
+              onClick={() => window.emergent.downloads.clear()}
+            >
+              완료 지우기
+            </button>
+            <button
+              className="gene-mini-btn"
+              onClick={() => setDownloadsOpen(false)}
+            >
+              ×
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Docked Omnibox History Autocomplete (never occluded by WebContentsView!) */}
       {urlFocused && historySuggestions.length > 0 && (
@@ -1276,6 +1606,53 @@ export const App: React.FC = () => {
               onClick={() => setAvailableUpdate(null)}
             >
               나중에
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Emergent Habit Synthesizer Docked Ribbon (never occluded by WebContentsView!) */}
+      {habitSuggestion && !availableUpdate && !vibeModal.open && !inspectMode && !permissionReq && (
+        <div
+          className="proactive-ribbon"
+          style={{ borderColor: 'rgba(88, 86, 214, 0.32)' }}
+        >
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
+            <span className="badge accent">✦ 창발 루틴</span>
+            <strong style={{ fontSize: 13, whiteSpace: 'nowrap' }}>{habitSuggestion.title}</strong>
+            <span
+              style={{
+                fontSize: 12,
+                color: 'var(--muted)',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+            >
+              {habitSuggestion.description}
+            </span>
+          </div>
+          <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+            <button
+              className="pill-btn primary"
+              style={{ height: 28, fontSize: 11.5 }}
+              onClick={() => {
+                const s = habitSuggestion;
+                setHabitSuggestion(null);
+                openEvolution(undefined, s.suggestedPrompt, 'right-rail', 'evolve');
+              }}
+            >
+              ✦ 워크플로우 합성
+            </button>
+            <button
+              className="pill-btn"
+              style={{ height: 28, fontSize: 11.5 }}
+              onClick={() => {
+                window.emergent.habits.dismiss(habitSuggestion.patternKey);
+                setHabitSuggestion(null);
+              }}
+            >
+              무시
             </button>
           </div>
         </div>
@@ -1632,7 +2009,17 @@ export const App: React.FC = () => {
             }
           }}
         >
-          <div className="vibe-modal" onClick={(e) => e.stopPropagation()}>
+          <div
+            className="vibe-modal"
+            onClick={(e) => e.stopPropagation()}
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={(e) => {
+              e.preventDefault();
+              if (e.dataTransfer?.files?.length) {
+                void addFilesAsAttachments(e.dataTransfer.files);
+              }
+            }}
+          >
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                 <span className="glass-orb">
@@ -1651,18 +2038,29 @@ export const App: React.FC = () => {
                   </span>
                 )}
               </div>
-              <button
-                className={`badge ${llmConfig.provider !== 'demo' && !llmConfig.hasApiKey ? 'danger' : ''}`}
-                style={{ cursor: 'pointer' }}
-                onClick={() => setShowKeyConnect((v) => !v)}
-                title="AI 모델 빠른 연결"
-              >
-                {llmConfig.provider === 'demo'
-                  ? t(locale, 'demoBadge')
-                  : !llmConfig.hasApiKey
-                    ? `⚠ ${llmConfig.provider} API 키 재입력 필요`
-                    : `● ${llmConfig.provider} · ${llmConfig.model === 'auto' ? t(locale, 'autoLatest') : llmConfig.model}`}
-              </button>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                {apiUsage && apiUsage.totalCalls > 0 && (
+                  <span
+                    className="badge"
+                    title={`누적 ${apiUsage.totalCalls}회 · 입력 ${apiUsage.totalInputTokens.toLocaleString()} / 출력 ${apiUsage.totalOutputTokens.toLocaleString()} 토큰 · 총 $${apiUsage.totalCostUsd.toFixed(4)}`}
+                    style={{ fontVariantNumeric: 'tabular-nums' }}
+                  >
+                    오늘 {apiUsage.todayCalls}회 · ${apiUsage.todayCostUsd.toFixed(3)}
+                  </span>
+                )}
+                <button
+                  className={`badge ${llmConfig.provider !== 'demo' && !llmConfig.hasApiKey ? 'danger' : ''}`}
+                  style={{ cursor: 'pointer' }}
+                  onClick={() => setShowKeyConnect((v) => !v)}
+                  title="AI 모델 빠른 연결"
+                >
+                  {llmConfig.provider === 'demo'
+                    ? t(locale, 'demoBadge')
+                    : !llmConfig.hasApiKey
+                      ? `⚠ ${llmConfig.provider} API 키 재입력 필요`
+                      : `● ${llmConfig.provider} · ${llmConfig.model === 'auto' ? t(locale, 'autoLatest') : llmConfig.model}`}
+                </button>
+              </div>
             </div>
 
             {/* Picked DOM Element Preview Banner */}
@@ -1787,6 +2185,17 @@ export const App: React.FC = () => {
               disabled={evolving || planning || agentRunning}
               value={vibeModal.prompt}
               onChange={(e) => setVibeModal((p) => ({ ...p, prompt: e.target.value }))}
+              onPaste={(e) => {
+                const items = Array.from(e.clipboardData?.items || []);
+                const pastedFiles = items
+                  .filter((it) => it.kind === 'file')
+                  .map((it) => it.getAsFile())
+                  .filter((f): f is File => Boolean(f));
+                if (pastedFiles.length > 0) {
+                  e.preventDefault();
+                  void addFilesAsAttachments(pastedFiles);
+                }
+              }}
               onKeyDown={(e) => {
                 if ((e.metaKey || e.ctrlKey) && e.key === 'Enter') {
                   e.preventDefault();
@@ -1800,10 +2209,88 @@ export const App: React.FC = () => {
                   : vibeModal.mode === 'evolve'
                     ? vibeModal.useRea
                       ? '현재 열린 사이트의 어떤 기능을 REA로 분해해서 이 브라우저에 만들까요? (예: 이 사이트의 기능 분해하고 이 브라우저 전용 패널로 만들어줘)'
-                      : '원하는 브라우저 UI, 사이트 기능 분해·이식(REA), 웹페이지 개조, 맥북 제어를 말로 지시하세요 (Cmd+Enter)'
+                      : '원하는 브라우저 UI, 사이트 기능 분해·이식(REA), 웹페이지 개조를 지시하세요 — 스크린샷 붙여넣기(Cmd+V) · 파일 드래그 가능'
                     : '현재 로그인된 웹페이지에서 AI가 대신 수행할 작업을 지시하세요 (Cmd+Enter)'
               }
             />
+
+            {/* Screenshot & File Attachment Bar (Evolve mode) */}
+            {vibeModal.mode === 'evolve' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <label
+                    className="pill-btn quiet"
+                    style={{ height: 26, fontSize: 11.5, cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                  >
+                    <span>📎 스크린샷 · 파일 첨부</span>
+                    <input
+                      type="file"
+                      multiple
+                      accept="image/*,.ts,.tsx,.js,.jsx,.json,.css,.html,.md,.txt,.csv,.py,.yaml,.yml"
+                      style={{ display: 'none' }}
+                      disabled={evolving || planning}
+                      onChange={(e) => {
+                        if (e.target.files?.length) void addFilesAsAttachments(e.target.files);
+                        e.target.value = '';
+                      }}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className="pill-btn quiet"
+                    style={{ height: 26, fontSize: 11.5 }}
+                    disabled={evolving || planning || !(activeTab?.url && /^https?:\/\//i.test(activeTab.url))}
+                    onClick={handleCapturePageScreenshot}
+                  >
+                    📷 현재 화면 캡처 첨부
+                  </button>
+                  <span style={{ fontSize: 11, color: 'var(--muted)' }}>
+                    Cmd+V 붙여넣기 · 드래그 앤 드롭 지원 (최대 6개)
+                  </span>
+                </div>
+
+                {attachments.length > 0 && (
+                  <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+                    {attachments.map((att) => (
+                      <div
+                        key={att.id}
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 6,
+                          padding: att.kind === 'image' ? '3px 8px 3px 3px' : '4px 8px',
+                          borderRadius: 10,
+                          background: 'rgba(255, 255, 255, 0.78)',
+                          border: '0.5px solid var(--border)',
+                          fontSize: 11.5,
+                          maxWidth: 220,
+                        }}
+                      >
+                        {att.kind === 'image' ? (
+                          <img
+                            src={`data:${att.mimeType};base64,${att.data}`}
+                            alt={att.name}
+                            style={{ width: 28, height: 28, objectFit: 'cover', borderRadius: 6 }}
+                          />
+                        ) : (
+                          <span>📄</span>
+                        )}
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                          {att.name}
+                        </span>
+                        <button
+                          type="button"
+                          className="gene-mini-btn del"
+                          onClick={() => setAttachments((prev) => prev.filter((x) => x.id !== att.id))}
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
 
             <div className="chip-row">
               {(vibeModal.pickedElement
@@ -2164,6 +2651,20 @@ export const App: React.FC = () => {
                       title="이 웹 에이전트를 재사용/스케줄 가능한 Gene으로 브라우저에 영구 저장"
                     >
                       {t(locale, 'saveAgentGene')}
+                    </button>
+                    <button
+                      className="pill-btn"
+                      disabled={!vibeModal.prompt.trim()}
+                      onClick={async () => {
+                        const goal = vibeModal.prompt.trim();
+                        if (!goal) return;
+                        await window.emergent.web.startBackgroundAgent(goal, activeTab?.url, 8);
+                        setVibeModal((p) => ({ ...p, open: false, prompt: '' }));
+                        showToast(`⚡ 백그라운드 에이전트 시작: "${goal.slice(0, 32)}" (다른 탭에서 계속 작업 가능)`);
+                      }}
+                      title="현재 탭을 점유하지 않고 백그라운드에서 병렬 실행합니다"
+                    >
+                      ⚡ 백그라운드 실행{bgJobs.filter((j) => j.status === 'running').length > 0 ? ` (${bgJobs.filter((j) => j.status === 'running').length})` : ''}
                     </button>
                     <button
                       className="pill-btn primary"

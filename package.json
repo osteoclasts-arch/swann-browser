@@ -1,11 +1,11 @@
 {
-  "name": "immanuel-browser",
-  "productName": "Immanuel Browser",
+  "name": "swann-browser",
+  "productName": "Swann Browser",
   "version": "0.3.0",
-  "author": "Immanuel Browser Contributors",
+  "author": "Swann Browser Contributors",
   "license": "MIT",
   "private": true,
-  "description": "Immanuel Browser — Self-Evolving, Physically-Sandboxed Super-Agentic Liquid Glass Browser",
+  "description": "Swann Browser — Self-Evolving, Physically-Sandboxed Super-Agentic Liquid Glass Browser",
   "main": "dist-electron/main.cjs",
   "scripts": {
     "build:electron": "esbuild electron/main.ts electron/preload.ts --bundle --platform=node --format=cjs --external:electron --external:esbuild --external:react --external:react-dom --outdir=dist-electron --out-extension:.js=.cjs",
@@ -22,9 +22,9 @@
     "dist:linux": "npm run build && npx --yes electron-builder --linux AppImage --publish never"
   },
   "build": {
-    "appId": "dev.immanuel.browser",
-    "productName": "Immanuel Browser",
-    "copyright": "Copyright © 2026 Immanuel Browser Contributors",
+    "appId": "dev.swann.browser",
+    "productName": "Swann Browser",
+    "copyright": "Copyright © 2026 Swann Browser Contributors",
     "afterSign": "scripts/notarize.cjs",
     "publish": null,
     "directories": {
@@ -44,8 +44,8 @@
       "entitlements": "build/entitlements.mac.plist",
       "entitlementsInherit": "build/entitlements.mac.plist",
       "extendInfo": {
-        "NSBluetoothAlwaysUsageDescription": "Immanuel Browser controls paired headphones and Bluetooth audio devices on your Mac when you authorize it.",
-        "NSAppleEventsUsageDescription": "Immanuel Browser controls macOS audio volume and Shortcuts when you authorize it."
+        "NSBluetoothAlwaysUsageDescription": "Swann Browser controls paired headphones and Bluetooth audio devices on your Mac when you authorize it.",
+        "NSAppleEventsUsageDescription": "Swann Browser controls macOS audio volume and Shortcuts when you authorize it."
       },
       "target": [
         {
@@ -55,7 +55,7 @@
       ]
     },
     "dmg": {
-      "title": "Immanuel Browser"
+      "title": "Swann Browser"
     },
     "win": {
       "icon": "build/icon.png",

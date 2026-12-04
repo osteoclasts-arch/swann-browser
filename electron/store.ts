@@ -9,11 +9,17 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import type * as EsbuildType from 'esbuild';
 import { safeStorage } from 'electron';
 import type {
+  ApiUsageEntry,
+  ApiUsageOperation,
+  ApiUsageSummary,
   CompiledGene,
+  EmergentHabitSuggestion,
   GeneExportBundle,
   GeneManifest,
   LLMConfig,
   LLMProvider,
+  MemoryItem,
+  MemoryKind,
   SaveLLMConfigInput,
   ShellOverrideConfig,
   SlotName,
@@ -33,6 +39,9 @@ const CONFIG_PATH = path.join(EMERGENT_HOME, 'config.json');
 const VAULT_KEY_PATH = path.join(EMERGENT_HOME, '.vault-key');
 const STORAGE_PATH = path.join(EMERGENT_HOME, 'gene-storage.json');
 const UPGRADE_STATE_PATH = path.join(EMERGENT_HOME, 'upgrade-state.json');
+const API_USAGE_PATH = path.join(EMERGENT_HOME, 'api-usage.json');
+const MEMORY_PATH = path.join(EMERGENT_HOME, 'memory.json');
+const HABITS_PATH = path.join(EMERGENT_HOME, 'habits.json');
 
 interface PersistedConfig {
   provider: LLMProvider;
@@ -171,6 +180,8 @@ function getEsbuild(): typeof EsbuildType {
 const VALID_SDK_MEMBERS: Record<string, Set<string>> = {
   tabs: new Set(['list', 'activeTabId', 'create', 'activate', 'close', 'navigate']),
   web: new Set(['inspectActive', 'runAgent']),
+  page: new Set(['getSelection', 'querySelectorText', 'highlightText', 'scrollTo']),
+  memory: new Set(['search', 'save']),
   mcp: new Set(['listTools', 'callTool']),
   system: new Set(['getMetrics']),
   ai: new Set(['classify', 'complete']),
@@ -234,6 +245,16 @@ function buildSmokeMockSdk(populated: boolean) {
     web: {
       inspectActive: async () => null,
       runAgent: async () => ({ ok: true, summary: '', steps: [] }),
+    },
+    page: {
+      getSelection: async () => null,
+      querySelectorText: async () => [],
+      highlightText: async () => 0,
+      scrollTo: async () => {},
+    },
+    memory: {
+      search: async () => [],
+      save: async () => null,
     },
     mcp: {
       listTools: async () => [],
@@ -917,8 +938,8 @@ function normalizeRepoSlug(raw: string): string {
 export function getUpdateRepo(): string {
   const conf = readPersistedConfig();
   if (conf.updateRepo) return conf.updateRepo;
-  if (process.env.IMMANUEL_UPDATE_REPO) {
-    const slug = normalizeRepoSlug(process.env.IMMANUEL_UPDATE_REPO);
+  if (process.env.SWANN_UPDATE_REPO) {
+    const slug = normalizeRepoSlug(process.env.SWANN_UPDATE_REPO);
     if (slug) return slug;
   }
   try {
@@ -973,7 +994,7 @@ export async function checkForOpenSourceUpdate(
     const res = await fetch(`https://api.github.com/repos/${repo}/releases/latest`, {
       headers: {
         Accept: 'application/vnd.github+json',
-        'User-Agent': 'Immanuel-Browser',
+        'User-Agent': 'Swann-Browser',
       },
       signal: AbortSignal.timeout(8000),
     });
@@ -1016,5 +1037,333 @@ export async function checkForOpenSourceUpdate(
       repo,
       error: err instanceof Error ? err.message : String(err),
     };
+  }
+}
+
+// --- Coding & Agent API Usage Aggregation ---
+
+function getModelRatesPerMillion(provider: LLMProvider, model: string): { input: number; output: number } {
+  if (provider === 'ollama' || provider === 'demo') return { input: 0, output: 0 };
+  const m = model.toLowerCase();
+  if (provider === 'anthropic') {
+    if (m.includes('opus')) return { input: 15, output: 75 };
+    if (m.includes('haiku')) return { input: 0.8, output: 4 };
+    return { input: 3, output: 15 };
+  }
+  if (provider === 'gemini') {
+    if (m.includes('pro')) return { input: 1.25, output: 10 };
+    return { input: 0.3, output: 2.5 };
+  }
+  if (provider === 'openai') {
+    if (m.includes('mini') || m.includes('nano')) return { input: 0.4, output: 1.6 };
+    return { input: 2.5, output: 10 };
+  }
+  return { input: 1, output: 4 };
+}
+
+export function estimateApiCostUsd(
+  provider: LLMProvider,
+  model: string,
+  inputTokens: number,
+  outputTokens: number
+): number {
+  const rates = getModelRatesPerMillion(provider, model);
+  const cost = (inputTokens / 1_000_000) * rates.input + (outputTokens / 1_000_000) * rates.output;
+  return Math.round(cost * 1_000_000) / 1_000_000;
+}
+
+function readUsageEntries(): ApiUsageEntry[] {
+  if (!fs.existsSync(API_USAGE_PATH)) return [];
+  try {
+    const parsed = JSON.parse(fs.readFileSync(API_USAGE_PATH, 'utf8'));
+    return Array.isArray(parsed) ? (parsed as ApiUsageEntry[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function recordApiUsage(input: {
+  provider: LLMProvider;
+  model: string;
+  operation: ApiUsageOperation;
+  inputTokens: number;
+  outputTokens: number;
+  estimated?: boolean;
+  label?: string;
+}): ApiUsageEntry {
+  ensureStorageInitialized();
+  const inTok = Math.max(0, Math.round(input.inputTokens || 0));
+  const outTok = Math.max(0, Math.round(input.outputTokens || 0));
+  const entry: ApiUsageEntry = {
+    id: `u-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    timestamp: new Date().toISOString(),
+    provider: input.provider,
+    model: input.model,
+    operation: input.operation,
+    inputTokens: inTok,
+    outputTokens: outTok,
+    estimatedCostUsd: estimateApiCostUsd(input.provider, input.model, inTok, outTok),
+    estimated: input.estimated,
+    label: input.label?.slice(0, 80),
+  };
+
+  const entries = readUsageEntries();
+  entries.unshift(entry);
+  if (entries.length > 500) entries.length = 500;
+  fs.writeFileSync(API_USAGE_PATH, JSON.stringify(entries, null, 2), 'utf8');
+  return entry;
+}
+
+export function getApiUsageSummary(): ApiUsageSummary {
+  const entries = readUsageEntries();
+  const todayPrefix = new Date().toISOString().slice(0, 10);
+
+  let totalInputTokens = 0;
+  let totalOutputTokens = 0;
+  let totalCostUsd = 0;
+  let todayCalls = 0;
+  let todayInputTokens = 0;
+  let todayOutputTokens = 0;
+  let todayCostUsd = 0;
+  const byProvider: ApiUsageSummary['byProvider'] = {};
+
+  for (const e of entries) {
+    totalInputTokens += e.inputTokens;
+    totalOutputTokens += e.outputTokens;
+    totalCostUsd += e.estimatedCostUsd;
+
+    if (e.timestamp.startsWith(todayPrefix)) {
+      todayCalls += 1;
+      todayInputTokens += e.inputTokens;
+      todayOutputTokens += e.outputTokens;
+      todayCostUsd += e.estimatedCostUsd;
+    }
+
+    if (!byProvider[e.provider]) {
+      byProvider[e.provider] = { calls: 0, inputTokens: 0, outputTokens: 0, costUsd: 0 };
+    }
+    byProvider[e.provider].calls += 1;
+    byProvider[e.provider].inputTokens += e.inputTokens;
+    byProvider[e.provider].outputTokens += e.outputTokens;
+    byProvider[e.provider].costUsd += e.estimatedCostUsd;
+  }
+
+  return {
+    totalCalls: entries.length,
+    totalInputTokens,
+    totalOutputTokens,
+    totalCostUsd: Math.round(totalCostUsd * 1_000_000) / 1_000_000,
+    todayCalls,
+    todayInputTokens,
+    todayOutputTokens,
+    todayCostUsd: Math.round(todayCostUsd * 1_000_000) / 1_000_000,
+    byProvider,
+    recent: entries.slice(0, 40),
+  };
+}
+
+export function resetApiUsage(): ApiUsageSummary {
+  ensureStorageInitialized();
+  if (fs.existsSync(API_USAGE_PATH)) {
+    fs.rmSync(API_USAGE_PATH, { force: true });
+  }
+  return getApiUsageSummary();
+}
+
+// --- Persistent Local Long-Term Memory (~/.emergent-browser/memory.json) ---
+
+function readMemories(): MemoryItem[] {
+  if (!fs.existsSync(MEMORY_PATH)) return [];
+  try {
+    const parsed = JSON.parse(fs.readFileSync(MEMORY_PATH, 'utf8'));
+    return Array.isArray(parsed) ? (parsed as MemoryItem[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeMemories(items: MemoryItem[]): void {
+  ensureStorageInitialized();
+  fs.writeFileSync(MEMORY_PATH, JSON.stringify(items.slice(0, 300), null, 2), 'utf8');
+}
+
+export function listMemory(): MemoryItem[] {
+  return readMemories().sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+export function saveMemory(input: {
+  kind: MemoryKind;
+  title: string;
+  content: string;
+  domain?: string;
+  tags?: string[];
+}): MemoryItem {
+  const items = readMemories();
+  const now = new Date().toISOString();
+  const cleanTitle = input.title.trim().slice(0, 120);
+  const cleanContent = input.content.trim().slice(0, 2000);
+  const cleanDomain = input.domain?.trim().toLowerCase() || undefined;
+  const cleanTags = Array.from(
+    new Set((input.tags || []).map((t) => t.trim().toLowerCase()).filter(Boolean))
+  ).slice(0, 10);
+
+  // Deduplicate by (kind + title + domain) so repeated workflows reinforce instead of spamming
+  const existingIdx = items.findIndex(
+    (m) =>
+      m.kind === input.kind &&
+      m.title.toLowerCase() === cleanTitle.toLowerCase() &&
+      (m.domain || '') === (cleanDomain || '')
+  );
+
+  if (existingIdx >= 0) {
+    const updated: MemoryItem = {
+      ...items[existingIdx],
+      content: cleanContent,
+      tags: Array.from(new Set([...items[existingIdx].tags, ...cleanTags])).slice(0, 10),
+      useCount: (items[existingIdx].useCount || 1) + 1,
+      updatedAt: now,
+    };
+    items[existingIdx] = updated;
+    writeMemories(items);
+    return updated;
+  }
+
+  const created: MemoryItem = {
+    id: `mem-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`,
+    kind: input.kind,
+    title: cleanTitle,
+    content: cleanContent,
+    domain: cleanDomain,
+    tags: cleanTags,
+    useCount: 1,
+    createdAt: now,
+    updatedAt: now,
+  };
+  items.unshift(created);
+  writeMemories(items);
+  return created;
+}
+
+export function removeMemory(id: string): MemoryItem[] {
+  const next = readMemories().filter((m) => m.id !== id);
+  writeMemories(next);
+  return next;
+}
+
+export function searchMemory(query: string, domain?: string, limit = 6): MemoryItem[] {
+  const items = readMemories();
+  if (items.length === 0) return [];
+
+  const tokens = query
+    .toLowerCase()
+    .split(/[^a-z0-9가-힣._-]+/i)
+    .filter((t) => t.length >= 2);
+  const targetDomain = domain?.toLowerCase().replace(/^www\./, '') || '';
+
+  const scored = items.map((m) => {
+    let score = 0;
+    const hay = `${m.title} ${m.content} ${m.domain || ''} ${m.tags.join(' ')}`.toLowerCase();
+    for (const tok of tokens) {
+      if (hay.includes(tok)) score += 3;
+    }
+    if (targetDomain && m.domain && m.domain.includes(targetDomain)) score += 6;
+    if (m.kind === 'preference') score += 2;
+    score += Math.min(3, (m.useCount || 1) * 0.4);
+    return { item: m, score };
+  });
+
+  return scored
+    .filter((s) => s.score > 0 || tokens.length === 0)
+    .sort((a, b) => b.score - a.score || b.item.updatedAt.localeCompare(a.item.updatedAt))
+    .slice(0, limit)
+    .map((s) => s.item);
+}
+
+// --- Emergent Habit Synthesizer (local sequence pattern detector) ---
+
+interface HabitState {
+  recentDomains: Array<{ domain: string; ts: number }>;
+  pairCounts: Record<string, number>;
+  dismissed: string[];
+}
+
+function readHabits(): HabitState {
+  if (!fs.existsSync(HABITS_PATH)) {
+    return { recentDomains: [], pairCounts: {}, dismissed: [] };
+  }
+  try {
+    const p = JSON.parse(fs.readFileSync(HABITS_PATH, 'utf8')) as Partial<HabitState>;
+    return {
+      recentDomains: Array.isArray(p.recentDomains) ? p.recentDomains : [],
+      pairCounts: p.pairCounts && typeof p.pairCounts === 'object' ? p.pairCounts : {},
+      dismissed: Array.isArray(p.dismissed) ? p.dismissed : [],
+    };
+  } catch {
+    return { recentDomains: [], pairCounts: {}, dismissed: [] };
+  }
+}
+
+function writeHabits(state: HabitState): void {
+  ensureStorageInitialized();
+  fs.writeFileSync(HABITS_PATH, JSON.stringify(state, null, 2), 'utf8');
+}
+
+export function recordHabitVisit(domain: string): EmergentHabitSuggestion | null {
+  const clean = domain.trim().toLowerCase().replace(/^www\./, '');
+  if (!clean || clean === 'localhost') return null;
+
+  const state = readHabits();
+  const now = Date.now();
+  const prev = state.recentDomains[state.recentDomains.length - 1];
+
+  // Ignore duplicate consecutive visits within 30s
+  if (prev && prev.domain === clean && now - prev.ts < 30_000) {
+    return null;
+  }
+
+  // Track A -> B transitions within a 15-minute window
+  if (prev && prev.domain !== clean && now - prev.ts <= 15 * 60_000) {
+    const key = `${prev.domain}->${clean}`;
+    state.pairCounts[key] = (state.pairCounts[key] || 0) + 1;
+  }
+
+  state.recentDomains.push({ domain: clean, ts: now });
+  if (state.recentDomains.length > 60) {
+    state.recentDomains = state.recentDomains.slice(-60);
+  }
+  writeHabits(state);
+
+  const suggestions = detectEmergentHabits();
+  return suggestions[0] || null;
+}
+
+export function detectEmergentHabits(): EmergentHabitSuggestion[] {
+  const state = readHabits();
+  const dismissed = new Set(state.dismissed);
+  const out: EmergentHabitSuggestion[] = [];
+
+  for (const [key, count] of Object.entries(state.pairCounts)) {
+    if (count < 3 || dismissed.has(key)) continue;
+    const [a, b] = key.split('->');
+    if (!a || !b) continue;
+    out.push({
+      id: `habit-${key}`,
+      patternKey: key,
+      title: `반복 루틴 감지: ${a} → ${b} (${count}회)`,
+      description: `${a}에서 ${b}로 이동하는 흐름을 ${count}회 반복했습니다. 두 사이트를 연결하는 자동화·사이드바 Gene으로 합성할 수 있습니다.`,
+      domains: [a, b],
+      occurrences: count,
+      suggestedPrompt: `${a}에서 ${b}로 이어지는 내 반복 작업을 한 곳에서 처리할 수 있는 창발 워크플로우 Gene을 만들어줘 (현재 설치된 Gene 및 로컬 메모리와 연동).`,
+    });
+  }
+
+  return out.sort((a, b) => b.occurrences - a.occurrences).slice(0, 5);
+}
+
+export function dismissHabitSuggestion(patternKey: string): void {
+  const state = readHabits();
+  if (!state.dismissed.includes(patternKey)) {
+    state.dismissed.push(patternKey);
+    writeHabits(state);
   }
 }

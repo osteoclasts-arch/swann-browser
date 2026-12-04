@@ -285,12 +285,36 @@ for (const reqFile of ['README.md', 'LICENSE', 'CONTRIBUTING.md', 'build/icon.ic
 }
 console.log(`✓ 8. SDK contract, CSS sanitizer, ${galleryFiles.length} gallery Genes & OSS launch assets verified`);
 
-// 9. Two-block JSON + TSX parser (immune to JSON string escaping/truncation) + missing-key guard
+// 9. Two-block JSON + TSX parser (immune to JSON string escaping/truncation, Web-only Genes & unclosed fences) + missing-key guard
 const twoBlock = llm.parseEvolutionResponse(
   '```json\n{"action":"upsert","id":"tab-ram","name":"Tab RAM","slots":{"mount":"bottom-bar"},"permissions":["tabs:read","tabs:write"]}\n```\n\n```tsx\nimport React from "react";\nexport default function TabRam({ sdk }: any) {\n  const msg = "He said \\"hello\\"";\n  return <div>{msg}</div>;\n}\n```'
 );
 assert.equal(twoBlock.id, 'tab-ram');
 assert.ok(twoBlock.code.includes('export default function TabRam'));
+
+const webOnlyNoTsx = llm.parseEvolutionResponse(
+  '```json\n{"action":"upsert","id":"clean-web","name":"Clean Web","kind":["web"],"slots":{"mount":"overlay"},"web":{"urlPatterns":["*://example.com/*"],"css":"body{background:#fff}"}}\n```'
+);
+assert.ok(webOnlyNoTsx.code && webOnlyNoTsx.code.includes('export default function'), 'Web-only Gene must never produce empty bundle');
+
+const unclosedTsx = llm.parseEvolutionResponse(
+  '```json\n{"action":"upsert","id":"unclosed","name":"Unclosed"}\n```\n\n```tsx\nimport React from "react";\nexport default function Unclosed() { return <div>ok</div>; }'
+);
+assert.ok(unclosedTsx.code && unclosedTsx.code.includes('Unclosed'), 'Unclosed TSX fence must still parse cleanly');
+
+// API usage aggregation & cost calculation check
+store.resetApiUsage();
+store.recordApiUsage({ provider: 'anthropic', model: 'claude-sonnet-5-5', operation: 'evolve', inputTokens: 2000, outputTokens: 1000, label: 'test gene' });
+store.recordApiUsage({ provider: 'gemini', model: 'gemini-4-neon', operation: 'plan', inputTokens: 1000, outputTokens: 500, label: 'test plan' });
+const usage = store.getApiUsageSummary();
+assert.equal(usage.totalCalls, 2);
+assert.equal(usage.totalInputTokens, 3000);
+assert.equal(usage.totalOutputTokens, 1500);
+assert.ok(usage.totalCostUsd > 0);
+assert.equal(usage.byProvider.anthropic.calls, 1);
+assert.equal(usage.byProvider.gemini.calls, 1);
+store.resetApiUsage();
+assert.equal(store.getApiUsageSummary().totalCalls, 0);
 
 store.saveLLMConfig({ provider: 'anthropic', model: 'auto' });
 const missingKeyRes = await llm.evolveGene(
@@ -390,8 +414,8 @@ assert.equal(
 assert.equal(store.compareSemver('0.4.0', '0.3.0'), 1);
 assert.equal(store.compareSemver('v0.3.0', '0.3.0'), 0);
 assert.equal(store.compareSemver('0.2.9', '0.3.0'), -1);
-assert.equal(store.setUpdateRepo('https://github.com/test-org/immanuel-browser.git'), 'test-org/immanuel-browser');
-assert.equal(store.getUpdateRepo(), 'test-org/immanuel-browser');
+assert.equal(store.setUpdateRepo('https://github.com/test-org/swann-browser.git'), 'test-org/swann-browser');
+assert.equal(store.getUpdateRepo(), 'test-org/swann-browser');
 
 store.saveLLMConfig({ provider: 'anthropic', model: 'auto', apiKey: 'sk-ant-test-persist-123' });
 assert.equal(store.getLLMConfig().hasApiKey, true);
@@ -492,6 +516,42 @@ assert.ok(appSrc.includes('Tier 0 Safe Mode'), 'App must render Safe Mode recove
 assert.ok(appSrc.includes('commandPaletteOpen'), 'App must support Cmd+K Command Palette');
 assert.ok(geneHostSrc.includes('timed out after 15s'), 'GeneHost must enforce 15s timeout on cross-sandbox RPC');
 console.log('✓ 15. Render-time empty-tab smoke test, registerCommand, Cmd+K Command Palette, Safe Mode UI & RPC timeouts verified');
+
+// 16. Persistent Local Long-Term Memory, Emergent Habit Synthesizer & sdk.page/sdk.memory contract
+const prefMem = store.saveMemory({
+  kind: 'preference',
+  title: 'Compact UI',
+  content: 'Prefer compact right-rail panels with minimal borders',
+  tags: ['ui', 'layout'],
+});
+store.saveMemory({
+  kind: 'research',
+  title: 'React 19 Compiler Notes',
+  content: 'Auto-memoization notes from react.dev',
+  domain: 'react.dev',
+  tags: ['react'],
+});
+assert.ok(prefMem.id);
+const memHits = store.searchMemory('react compiler', 'react.dev', 3);
+assert.ok(memHits.length >= 1 && memHits[0].domain === 'react.dev', 'Domain-boosted memory search must rank react.dev first');
+store.removeMemory(prefMem.id);
+
+// Simulate repeating github.com -> youtube.com 3 times to trigger Emergent Habit Synthesizer
+let habitHit = null;
+for (let i = 0; i < 3; i++) {
+  store.recordHabitVisit('github.com');
+  habitHit = store.recordHabitVisit('youtube.com');
+}
+assert.ok(habitHit && habitHit.patternKey === 'github.com->youtube.com' && habitHit.occurrences >= 3, 'Must detect 3x repeated habit sequence');
+store.dismissHabitSuggestion('github.com->youtube.com');
+assert.equal(store.detectEmergentHabits().length, 0, 'Dismissed habit must not resurface');
+
+const pageBridgeGene = await store.compileGeneSource(
+  'import React from "react"; export default function Bridge({ sdk }: any) { void sdk.page.getSelection(); void sdk.memory.search("test"); return <div>ok</div>; }',
+  'page-bridge-test'
+);
+assert.equal(pageBridgeGene.error, undefined, `sdk.page/sdk.memory contract failed: ${pageBridgeGene.error}`);
+console.log('✓ 16. Long-Term Memory, Emergent Habit Synthesizer & sdk.page/sdk.memory bridge verified');
 
 fs.rmSync(tmpHome, { recursive: true, force: true });
 console.log('ALL EMERGENT v0.3.0 LAUNCH CHECKS PASSED!');

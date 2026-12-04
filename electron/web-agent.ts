@@ -1,6 +1,6 @@
 import type { WebContents } from 'electron';
 import { callLLMVision } from './llm';
-import { getBlockedDomains, getLLMConfig } from './store';
+import { getBlockedDomains, getLLMConfig, saveMemory, searchMemory } from './store';
 import { callMcpTool, listAllMcpTools } from './mcp-host';
 import type {
   PageSnapshot,
@@ -316,7 +316,7 @@ async function captureViewportJpeg(wc: WebContents): Promise<{ base64: string; w
 const SENSITIVE_ACTION_RE =
   /(결제|구매|주문|송금|이체|삭제|탈퇴|전송|제출|발송|보내기|승인|buy|purchase|checkout|pay|order|delete|remove|submit|send|transfer|confirm)/i;
 
-const WEB_AGENT_SYSTEM_PROMPT = `You are the Vision + DOM Autonomous Web Action Agent inside "Immanuel Browser", operating directly inside the user's real Chromium browser tabs with optional MCP tools.
+const WEB_AGENT_SYSTEM_PROMPT = `You are the Vision + DOM Autonomous Web Action Agent inside "Swann Browser", operating directly inside the user's real Chromium browser tabs with optional MCP tools.
 You receive BOTH a live screenshot of the current viewport AND a structured DOM snapshot (element refs e1, e2...), open tabs, and MCP tools.
 Choose the single best NEXT action.
 
@@ -357,9 +357,11 @@ export async function runWebAgentLoop(
   goal: string,
   maxSteps: number,
   controller: WebAgentController,
-  onStep: (step: WebAgentStep) => void
+  onStep: (step: WebAgentStep) => void,
+  opts?: { shouldAbort?: () => boolean }
 ): Promise<WebAgentResult> {
-  abortRequested = false;
+  if (!opts?.shouldAbort) abortRequested = false;
+  const isAborted = () => (opts?.shouldAbort ? opts.shouldAbort() : abortRequested);
   const cfg = getLLMConfig();
   const steps: WebAgentStep[] = [];
 
@@ -393,7 +395,7 @@ export async function runWebAgentLoop(
   const limit = Math.min(Math.max(maxSteps || 8, 1), 15);
 
   for (let stepNum = 1; stepNum <= limit; stepNum++) {
-    if (abortRequested) {
+    if (isAborted()) {
       return { ok: false, summary: '사용자가 에이전트 실행을 중지했습니다.', steps };
     }
 
@@ -421,10 +423,21 @@ export async function runWebAgentLoop(
     const visionCapture = active?.wc && snapshot ? await captureViewportJpeg(active.wc) : null;
     const allTabs = controller.listTabs();
     const mcpTools = listAllMcpTools();
+    const activeDomain = (() => {
+      try {
+        return snapshot?.url ? new URL(snapshot.url).hostname : undefined;
+      } catch {
+        return undefined;
+      }
+    })();
+    const memHits = searchMemory(goal, activeDomain, 4);
 
     const userPrompt = [
       `목표: ${goal}`,
       `현재 단계: ${stepNum}/${limit}`,
+      memHits.length > 0
+        ? `장기 메모리(사용자 선호·과거 리서치):\n${memHits.map((m) => `- [${m.kind}] ${m.title}: ${m.content.slice(0, 220)}`).join('\n')}`
+        : '',
       `열려 있는 탭 목록: ${JSON.stringify(allTabs.map((t) => ({ id: t.id, title: t.title, url: t.url })))}`,
       snapshot
         ? `현재 활성 페이지${visionCapture ? ` (첨부 스크린샷 해상도: ${visionCapture.width}x${visionCapture.height})` : ''}:\nURL: ${snapshot.url}\nTitle: ${snapshot.title}\n본문 발췌:\n${snapshot.textExcerpt}\n상호작용 요소:\n${JSON.stringify(snapshot.elements)}`
@@ -476,6 +489,16 @@ export async function runWebAgentLoop(
     }
 
     if (plan.action === 'done') {
+      const summary = plan.summary || plan.thought;
+      if (summary) {
+        saveMemory({
+          kind: 'research',
+          title: goal.slice(0, 80),
+          content: summary.slice(0, 1000),
+          domain: activeDomain,
+          tags: ['web-agent', ...(activeDomain ? [activeDomain] : [])],
+        });
+      }
       const doneStep: WebAgentStep = {
         step: stepNum,
         thought: plan.thought,
@@ -485,7 +508,7 @@ export async function runWebAgentLoop(
       };
       steps.push(doneStep);
       onStep(doneStep);
-      return { ok: true, summary: plan.summary || plan.thought, steps };
+      return { ok: true, summary, steps };
     }
 
     // Check if Level 2 permission approval is required

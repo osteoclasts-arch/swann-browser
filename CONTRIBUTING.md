@@ -1,6 +1,6 @@
-# Contributing to Immanuel Browser
+# Contributing to Swann Browser
 
-Thanks for your interest in contributing to **Immanuel Browser**! Whether you are sharing a new Gene in `genes-gallery/`, improving the sandboxed runtime, adding MCP tools, or tightening security, we welcome pull requests of all sizes.
+Thanks for your interest in contributing to **Swann Browser**! Whether you are sharing a new Gene in `genes-gallery/`, improving the sandboxed runtime, adding MCP tools, or tightening security, we welcome pull requests of all sizes.
 
 ## Repository Layout
 
@@ -88,7 +88,7 @@ You can contribute standalone, zero-install features as `.gene.json` bundles ins
 - **Use Liquid Glass CSS variables:** Style components with `var(--glass-bg)`, `var(--glass-shadow-sm)`, `var(--border)`, `var(--text)`, `var(--muted)`, `var(--accent)`, `var(--accent-soft)`, `var(--success)`, `var(--danger)`, and `var(--warning)` so your Gene automatically adapts to Tier 2 themes (like Obsidian Dark Glass).
 - **Least-privilege permissions:** Request only the permissions you actually call (`tabs:read`, `tabs:write`, `web:read`, `web:modify`, `storage:local`, `ai:classify`, `ai:complete`, `system:metrics`, `mcp:call`, `agent:run`).
 - **Clean static audit:** Avoid `fetch`, `XMLHttpRequest`, `WebSocket`, `eval`, `new Function`, `document.cookie`, and `localStorage` (use `sdk.storage.get/set` instead).
-- **Update the gallery index:** Add a row for your bundle in `genes-gallery/README.md` and test importing it in Immanuel Browser via **Studio → Import Gene**.
+- **Update the gallery index:** Add a row for your bundle in `genes-gallery/README.md` and test importing it in Swann Browser via **Studio → Import Gene**.
 
 ## Pull Request Process
 

@@ -5,24 +5,33 @@ import { app, BrowserWindow, clipboard, ipcMain, Menu, session, shell, WebConten
 import {
   checkForOpenSourceUpdate,
   commitSnapshot,
+  detectEmergentHabits,
+  dismissHabitSuggestion,
   EMERGENT_HOME,
   ensureStorageInitialized,
   evaluateWatchdogCrash,
   exportGeneBundle,
+  getApiUsageSummary,
   getBlockedDomains,
   getGeneStorageValue,
   getLLMConfig,
   getTimeMachineHistory,
   getUpdateRepo,
+  listMemory,
   loadAllGenes,
   loadShellOverride,
+  recordHabitVisit,
   removeGene,
+  removeMemory,
+  resetApiUsage,
   resetShellOverride,
   resolveNonCollidingImportId,
   rollbackToSnapshot,
   runUpgradeGuard,
   saveGene,
   saveLLMConfig,
+  saveMemory,
+  searchMemory,
   setBlockedDomains,
   setGeneStorageValue,
   setUpdateRepo,
@@ -54,14 +63,18 @@ import {
   describeElementAtPoint,
   inspectWebContents,
   isSensitiveDomain,
+  maskSensitiveText,
   pickDomElementOnWebContents,
   runWebAgentLoop,
   stopWebAgent,
   urlMatchesPatterns,
 } from './web-agent';
 import type {
+  AdBlockStatus,
+  BackgroundAgentJob,
   BookmarkEntry,
   CompiledGene,
+  DownloadItemInfo,
   DownloadNotice,
   EvolutionProgress,
   EvolutionRequest,
@@ -71,6 +84,7 @@ import type {
   HistoryEntry,
   LLMProvider,
   McpServerConfig,
+  MemoryKind,
   PermissionDecision,
   PermissionRequest,
   SaveLLMConfigInput,
@@ -79,14 +93,13 @@ import type {
 } from '../shared/types';
 
 // Official brand name in macOS Menu Bar
-app.setName('Immanuel Browser');
+app.setName('Swann Browser');
 
-// Chromium GPU & compositor acceleration flags (must run before app.whenReady)
-app.commandLine.appendSwitch('enable-gpu-rasterization');
-app.commandLine.appendSwitch('enable-zero-copy');
+// Use Chromium's native macOS Metal compositor + VideoToolbox hardware video decoding
 app.commandLine.appendSwitch('enable-smooth-scrolling');
-app.commandLine.appendSwitch('enable-accelerated-2d-canvas');
-app.commandLine.appendSwitch('ignore-gpu-blocklist');
+if (process.platform === 'darwin') {
+  app.commandLine.appendSwitch('enable-features', 'VideoToolboxVideoDecoder');
+}
 
 interface ManagedTab {
   info: TabInfo;
@@ -98,7 +111,8 @@ interface ManagedTab {
 }
 
 let isSafeMode = process.argv.includes('--safe-mode');
-const VIEW_BORDER_RADIUS = 18;
+// Keep WebContentsView border radius at 0 so macOS CoreAnimation uses direct hardware video overlay (no offscreen 60fps alpha mask!)
+const VIEW_BORDER_RADIUS = 0;
 const MAX_LIVE_BACKGROUND_VIEWS = 5;
 const PERMISSIONS_PATH = path.join(EMERGENT_HOME, 'permissions.json');
 const SESSION_PATH = path.join(EMERGENT_HOME, 'session.json');
@@ -151,13 +165,88 @@ const tabs = new Map<string, ManagedTab>();
 let tabOrder: string[] = [];
 const closedTabsStack: Array<{ url: string; title: string }> = [];
 let activeTabId = '';
+let splitTabId: string | null = null;
 let attachedTabId: string | null = null;
+let attachedSplitTabId: string | null = null;
 let viewportBounds: ViewportBounds = { x: 10, y: 94, width: 1200, height: 700 };
 let lastAppliedBounds: ViewportBounds | null = null;
+let lastAppliedSplitBounds: ViewportBounds | null = null;
 let viewportVisible = true;
 let lastGeneMutationAt = 0;
 let tabsBroadcastTimer: NodeJS.Timeout | null = null;
 let sessionSaveTimer: NodeJS.Timeout | null = null;
+
+// Built-in Fast Network Ad & Tracker Blocker + Download Manager state
+let adBlockEnabled = true;
+let adBlockCount = 0;
+let adBlockNotifyTimer: NodeJS.Timeout | null = null;
+const downloadItems = new Map<string, DownloadItemInfo>();
+
+const AD_BLOCK_HOSTS = [
+  'doubleclick.net',
+  'googlesyndication.com',
+  'googleadservices.com',
+  'adservice.google.com',
+  'ads.youtube.com',
+  'amazon-adsystem.com',
+  'taboola.com',
+  'outbrain.com',
+  'criteo.com',
+  'adnxs.com',
+  'pubmatic.com',
+  'rubiconproject.com',
+  'scorecardresearch.com',
+  'hotjar.com',
+  'ads-twitter.com',
+  'analytics.tiktok.com',
+  'adroll.com',
+  'moatads.com',
+];
+
+function isBlockedAdUrl(rawUrl: string): boolean {
+  try {
+    const host = new URL(rawUrl).hostname.toLowerCase();
+    for (const suffix of AD_BLOCK_HOSTS) {
+      if (host === suffix || host.endsWith(`.${suffix}`)) return true;
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function isOAuthOrPopupWindow(url: string, disposition: string, features: string): boolean {
+  if (disposition === 'new-window' && /width=|height=|popup/i.test(features || '')) return true;
+  if (/accounts\.google\.com|kauth\.kakao\.com|nid\.naver\.com|appleid\.apple\.com|login\.microsoftonline\.com|auth0\.com|okta\.com|github\.com\/login\/oauth/i.test(url)) {
+    return true;
+  }
+  return false;
+}
+
+function broadcastDownloads() {
+  const list = Array.from(downloadItems.values())
+    .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
+    .slice(0, 30);
+  mainWindow?.webContents.send('downloads:updated', list);
+}
+
+function broadcastAdBlockStatus(immediate = false) {
+  const send = () => {
+    adBlockNotifyTimer = null;
+    mainWindow?.webContents.send('adblock:updated', {
+      enabled: adBlockEnabled,
+      blockedCount: adBlockCount,
+    } satisfies AdBlockStatus);
+  };
+  if (immediate) {
+    if (adBlockNotifyTimer) clearTimeout(adBlockNotifyTimer);
+    send();
+    return;
+  }
+  if (!adBlockNotifyTimer) {
+    adBlockNotifyTimer = setTimeout(send, 400);
+  }
+}
 
 interface PersistedSession {
   tabs: Array<{ url: string; title: string }>;
@@ -309,14 +398,23 @@ function requestUserPermission(req: Omit<PermissionRequest, 'id'>): Promise<Perm
   });
 }
 
-// --- Phase 2: Live Web Gene Injection Engine ---
+// --- Phase 2: Live Web Gene Injection Engine (in-memory cached so navigation NEVER blocks main process) ---
+
+let cachedGenesMemory: CompiledGene[] | null = null;
+
+async function getCachedGenes(forceReload = false): Promise<CompiledGene[]> {
+  if (isSafeMode) return [];
+  if (!forceReload && cachedGenesMemory) return cachedGenesMemory;
+  cachedGenesMemory = await loadAllGenes();
+  return cachedGenesMemory;
+}
 
 async function syncWebGenesForTab(tab: ManagedTab, allGenes?: CompiledGene[]) {
   if (!tab.view || tab.info.url.startsWith('emergent://')) return;
   const wc = tab.view.webContents;
   if (wc.isDestroyed()) return;
 
-  const genes = isSafeMode ? [] : allGenes || (await loadAllGenes());
+  const genes = isSafeMode ? [] : allGenes || (await getCachedGenes(false));
   const url = wc.getURL() || tab.info.url;
   const blocked = isSensitiveDomain(url, getBlockedDomains());
   const matching = blocked
@@ -402,8 +500,8 @@ async function syncWebGenesForTab(tab: ManagedTab, allGenes?: CompiledGene[]) {
   }
 }
 
-async function syncWebGenesAcrossAllTabs() {
-  const genes = isSafeMode ? [] : await loadAllGenes();
+async function syncWebGenesAcrossAllTabs(preloaded?: CompiledGene[]) {
+  const genes = preloaded || (await getCachedGenes(false));
   for (const tab of tabs.values()) {
     if (tab.view) {
       await syncWebGenesForTab(tab, genes);
@@ -428,11 +526,12 @@ function getTabsState() {
   return {
     tabs: tabOrder.map((id) => tabs.get(id)!.info),
     activeTabId,
+    splitTabId,
   };
 }
 
-function scheduleBroadcastTabs(immediate = false) {
-  scheduleSessionSave();
+function scheduleBroadcastTabs(immediate = false, skipSessionSave = false) {
+  if (!skipSessionSave) scheduleSessionSave();
   if (immediate) {
     if (tabsBroadcastTimer) {
       clearTimeout(tabsBroadcastTimer);
@@ -449,9 +548,9 @@ function scheduleBroadcastTabs(immediate = false) {
 }
 
 async function broadcastGenes() {
-  const genes = isSafeMode ? [] : await loadAllGenes();
+  const genes = await getCachedGenes(true);
   mainWindow?.webContents.send('genes:updated', genes);
-  await syncWebGenesAcrossAllTabs();
+  await syncWebGenesAcrossAllTabs(genes);
 }
 
 function broadcastShellOverride() {
@@ -463,7 +562,23 @@ function boundsEqual(a: ViewportBounds | null, b: ViewportBounds): boolean {
   return Boolean(a && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height);
 }
 
+function detachSplitView() {
+  if (!mainWindow || !attachedSplitTabId) return;
+  const prev = tabs.get(attachedSplitTabId);
+  if (prev?.view && attachedSplitTabId !== attachedTabId) {
+    try {
+      mainWindow.contentView.removeChildView(prev.view);
+      prev.view.webContents.setBackgroundThrottling(true);
+    } catch {
+      // ignore
+    }
+  }
+  attachedSplitTabId = null;
+  lastAppliedSplitBounds = null;
+}
+
 function detachCurrentView() {
+  detachSplitView();
   if (!mainWindow || !attachedTabId) return;
   const prev = tabs.get(attachedTabId);
   if (prev?.view) {
@@ -480,7 +595,7 @@ function detachCurrentView() {
 
 function trimBackgroundViews() {
   const liveBackground = Array.from(tabs.values())
-    .filter((t) => t.view && t.info.id !== activeTabId)
+    .filter((t) => t.view && t.info.id !== activeTabId && t.info.id !== splitTabId)
     .sort((a, b) => a.lastActiveAt - b.lastActiveAt);
 
   while (liveBackground.length > MAX_LIVE_BACKGROUND_VIEWS) {
@@ -511,6 +626,12 @@ function syncActiveView() {
     return;
   }
 
+  const splitTab =
+    splitTabId && splitTabId !== activeTabId
+      ? tabs.get(splitTabId)
+      : undefined;
+  const hasSplit = Boolean(splitTab && !splitTab.info.url.startsWith('emergent://') && viewportBounds.width >= 600);
+
   const view = ensureTabView(active!);
   if (active!.loadedUrl !== active!.info.url && !active!.info.loading) {
     active!.loadedUrl = active!.info.url;
@@ -527,16 +648,59 @@ function syncActiveView() {
     trimBackgroundViews();
   }
 
-  const nextBounds: ViewportBounds = {
+  if (!hasSplit) {
+    detachSplitView();
+    const nextBounds: ViewportBounds = {
+      x: Math.round(viewportBounds.x),
+      y: Math.round(viewportBounds.y),
+      width: Math.max(0, Math.round(viewportBounds.width)),
+      height: Math.max(0, Math.round(viewportBounds.height)),
+    };
+    if (!boundsEqual(lastAppliedBounds, nextBounds)) {
+      view.setBounds(nextBounds);
+      lastAppliedBounds = nextBounds;
+    }
+    return;
+  }
+
+  // Side-by-side Split View (left = activeTab, right = splitTab, 8px gap)
+  const gap = 8;
+  const leftW = Math.floor((viewportBounds.width - gap) / 2);
+  const rightW = Math.max(0, Math.round(viewportBounds.width) - leftW - gap);
+  const leftBounds: ViewportBounds = {
     x: Math.round(viewportBounds.x),
     y: Math.round(viewportBounds.y),
-    width: Math.max(0, Math.round(viewportBounds.width)),
+    width: Math.max(0, leftW),
+    height: Math.max(0, Math.round(viewportBounds.height)),
+  };
+  const rightBounds: ViewportBounds = {
+    x: Math.round(viewportBounds.x) + leftW + gap,
+    y: Math.round(viewportBounds.y),
+    width: rightW,
     height: Math.max(0, Math.round(viewportBounds.height)),
   };
 
-  if (!boundsEqual(lastAppliedBounds, nextBounds)) {
-    view.setBounds(nextBounds);
-    lastAppliedBounds = nextBounds;
+  const splitView = ensureTabView(splitTab!);
+  if (splitTab!.loadedUrl !== splitTab!.info.url && !splitTab!.info.loading) {
+    splitTab!.loadedUrl = splitTab!.info.url;
+    splitView.webContents.loadURL(splitTab!.info.url).catch(() => {});
+  }
+  if (attachedSplitTabId !== splitTab!.info.id) {
+    detachSplitView();
+    mainWindow.contentView.addChildView(splitView);
+    splitView.setBorderRadius(VIEW_BORDER_RADIUS);
+    splitView.webContents.setBackgroundThrottling(false);
+    attachedSplitTabId = splitTab!.info.id;
+    splitTab!.lastActiveAt = Date.now();
+  }
+
+  if (!boundsEqual(lastAppliedBounds, leftBounds)) {
+    view.setBounds(leftBounds);
+    lastAppliedBounds = leftBounds;
+  }
+  if (!boundsEqual(lastAppliedSplitBounds, rightBounds)) {
+    splitView.setBounds(rightBounds);
+    lastAppliedSplitBounds = rightBounds;
   }
 }
 
@@ -572,7 +736,19 @@ function attachViewEvents(id: string, view: WebContentsView) {
   wc.on('did-finish-load', () => {
     const tab = tabs.get(id);
     if (!tab) return;
-    recordHistory(wc.getURL() || tab.info.url, wc.getTitle() || tab.info.title);
+    const loadedUrl = wc.getURL() || tab.info.url;
+    recordHistory(loadedUrl, wc.getTitle() || tab.info.title);
+    if (loadedUrl && /^https?:\/\//i.test(loadedUrl) && !isSensitiveDomain(loadedUrl, getBlockedDomains())) {
+      try {
+        const host = new URL(loadedUrl).hostname;
+        const suggestion = recordHabitVisit(host);
+        if (suggestion) {
+          mainWindow?.webContents.send('habits:suggestion', suggestion);
+        }
+      } catch {
+        // ignore invalid URL
+      }
+    }
     tab.injectedCssKeys.clear();
     tab.injectedJsVersions.clear();
     syncWebGenesForTab(tab).catch(() => {});
@@ -593,6 +769,16 @@ function attachViewEvents(id: string, view: WebContentsView) {
 
   wc.on('did-navigate', updateMeta);
 
+  wc.on('did-fail-load', (_e, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    if (!isMainFrame || errorCode === -3) return; // -3 is ERR_ABORTED (normal on redirects/SPA)
+    const tab = tabs.get(id);
+    if (tab) {
+      tab.info.loading = false;
+      scheduleBroadcastTabs();
+    }
+    console.warn(`[WebView] Failed to load ${validatedURL}: ${errorDescription} (${errorCode})`);
+  });
+
   wc.on('page-favicon-updated', (_e, favicons) => {
     const tab = tabs.get(id);
     if (!tab || !favicons[0] || tab.info.favicon === favicons[0]) return;
@@ -600,7 +786,36 @@ function attachViewEvents(id: string, view: WebContentsView) {
     scheduleBroadcastTabs();
   });
 
-  wc.setWindowOpenHandler(({ url }) => {
+  wc.on('media-started-playing', () => {
+    const tab = tabs.get(id);
+    if (!tab) return;
+    tab.info.audible = true;
+    scheduleBroadcastTabs();
+  });
+
+  wc.on('media-paused', () => {
+    const tab = tabs.get(id);
+    if (!tab) return;
+    tab.info.audible = false;
+    scheduleBroadcastTabs();
+  });
+
+  wc.setWindowOpenHandler(({ url, disposition, features }) => {
+    // Allow OAuth/login/payment popups as real child windows so window.opener works natively!
+    if (isOAuthOrPopupWindow(url, disposition, features)) {
+      return {
+        action: 'allow',
+        overrideBrowserWindowOptions: {
+          width: 520,
+          height: 680,
+          autoHideMenuBar: true,
+          webPreferences: {
+            sandbox: true,
+            contextIsolation: true,
+          },
+        },
+      };
+    }
     createTab(url);
     return { action: 'deny' };
   });
@@ -743,6 +958,10 @@ function closeTab(id: string) {
   if (attachedTabId === id) {
     detachCurrentView();
   }
+  if (splitTabId === id) {
+    detachSplitView();
+    splitTabId = null;
+  }
   if (tab.view) {
     try {
       tab.view.webContents.close();
@@ -791,7 +1010,7 @@ function installApplicationMenu() {
     ...(process.platform === 'darwin'
       ? [
           {
-            label: 'Immanuel Browser',
+            label: 'Swann Browser',
             submenu: [
               { role: 'about' as const },
               { type: 'separator' as const },
@@ -911,9 +1130,8 @@ function createWindow() {
     minHeight: 620,
     titleBarStyle: 'hiddenInset',
     trafficLightPosition: { x: 18, y: 17 },
-    vibrancy: 'under-window',
-    visualEffectState: 'active',
-    backgroundColor: '#00000000',
+    // Opaque native window avoids macOS WindowServer 60fps desktop-blur recompositing behind video playback
+    backgroundColor: '#e8edf7',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -973,6 +1191,17 @@ function createWindow() {
     if (unresponsiveTimer) {
       clearTimeout(unresponsiveTimer);
       unresponsiveTimer = null;
+    }
+  });
+
+  // macOS trackpad 2-finger horizontal swipe for Back / Forward
+  mainWindow.on('swipe', (_event, direction) => {
+    const wc = tabs.get(activeTabId)?.view?.webContents;
+    if (!wc || wc.isDestroyed()) return;
+    if (direction === 'left' && wc.navigationHistory.canGoBack()) {
+      wc.navigationHistory.goBack();
+    } else if (direction === 'right' && wc.navigationHistory.canGoForward()) {
+      wc.navigationHistory.goForward();
     }
   });
 
@@ -1041,6 +1270,69 @@ function registerIpcHandlers() {
           : Math.max(-3, wc.getZoomLevel() - 0.5);
     wc.setZoomLevel(next);
     return next;
+  });
+  ipcMain.handle('tabs:reorder', (_e, fromId: string, toId: string) => {
+    const fromIdx = tabOrder.indexOf(fromId);
+    const toIdx = tabOrder.indexOf(toId);
+    if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return;
+    const [moved] = tabOrder.splice(fromIdx, 1);
+    tabOrder.splice(toIdx, 0, moved);
+    scheduleBroadcastTabs(true);
+  });
+  ipcMain.handle('tabs:togglePin', (_e, id: string) => {
+    const tab = tabs.get(id);
+    if (!tab) return;
+    tab.info.pinned = !tab.info.pinned;
+    // Keep pinned tabs sorted to the left
+    const pinned = tabOrder.filter((tid) => tabs.get(tid)?.info.pinned);
+    const unpinned = tabOrder.filter((tid) => !tabs.get(tid)?.info.pinned);
+    tabOrder = [...pinned, ...unpinned];
+    scheduleBroadcastTabs(true);
+  });
+  ipcMain.handle('tabs:toggleMute', (_e, id: string) => {
+    const tab = tabs.get(id);
+    if (!tab) return;
+    const nextMuted = !tab.info.muted;
+    tab.info.muted = nextMuted;
+    if (tab.view && !tab.view.webContents.isDestroyed()) {
+      tab.view.webContents.setAudioMuted(nextMuted);
+    }
+    scheduleBroadcastTabs(true);
+  });
+  ipcMain.handle('tabs:duplicate', (_e, id: string) => {
+    const tab = tabs.get(id);
+    if (!tab) return null;
+    return createTab(tab.info.url, tab.info.title);
+  });
+  ipcMain.handle('tabs:setSplit', (_e, tabId: string | null) => {
+    splitTabId = tabId && tabs.has(tabId) && tabId !== activeTabId ? tabId : null;
+    syncActiveView();
+    scheduleBroadcastTabs(true);
+  });
+
+  ipcMain.handle('downloads:list', () =>
+    Array.from(downloadItems.values()).sort((a, b) => b.startedAt.localeCompare(a.startedAt)).slice(0, 30)
+  );
+  ipcMain.handle('downloads:open', async (_e, id: string) => {
+    const item = downloadItems.get(id);
+    if (item?.savePath) await shell.openPath(item.savePath);
+  });
+  ipcMain.handle('downloads:showInFolder', (_e, id: string) => {
+    const item = downloadItems.get(id);
+    if (item?.savePath) shell.showItemInFolder(item.savePath);
+  });
+  ipcMain.handle('downloads:clear', () => {
+    for (const [id, item] of downloadItems.entries()) {
+      if (item.state !== 'progressing') downloadItems.delete(id);
+    }
+    broadcastDownloads();
+  });
+
+  ipcMain.handle('adblock:getStatus', () => ({ enabled: adBlockEnabled, blockedCount: adBlockCount }));
+  ipcMain.handle('adblock:setEnabled', (_e, enabled: boolean) => {
+    adBlockEnabled = Boolean(enabled);
+    broadcastAdBlockStatus(true);
+    return { enabled: adBlockEnabled, blockedCount: adBlockCount };
   });
 
   ipcMain.handle('history:search', (_e, query: string) => searchHistory(query));
@@ -1166,15 +1458,17 @@ function registerIpcHandlers() {
 
   ipcMain.handle('genes:toggle', async (_e, id: string, enabled: boolean) => {
     const genes = await toggleGene(id, enabled);
+    cachedGenesMemory = genes;
     mainWindow?.webContents.send('genes:updated', genes);
-    await syncWebGenesAcrossAllTabs();
+    await syncWebGenesAcrossAllTabs(genes);
     return genes;
   });
 
   ipcMain.handle('genes:remove', async (_e, id: string) => {
     const genes = await removeGene(id);
+    cachedGenesMemory = genes;
     mainWindow?.webContents.send('genes:updated', genes);
-    await syncWebGenesAcrossAllTabs();
+    await syncWebGenesAcrossAllTabs(genes);
     return genes;
   });
 
@@ -1279,6 +1573,28 @@ function registerIpcHandlers() {
     return inspectWebContents(active.info.id, active.view.webContents);
   });
 
+  ipcMain.handle('web:captureScreenshot', async () => {
+    const active = tabs.get(activeTabId);
+    if (!active?.view || active.view.webContents.isDestroyed()) return null;
+    try {
+      const img = await active.view.webContents.capturePage();
+      if (img.isEmpty()) return null;
+      const orig = img.getSize();
+      const resized = orig.width > 1280 ? img.resize({ width: 1280, quality: 'good' }) : img;
+      const jpeg = resized.toJPEG(80);
+      return {
+        id: `cap-${Date.now().toString(36)}`,
+        name: `${(active.info.title || 'screenshot').replace(/[^\w가-힣-]+/g, '_').slice(0, 28)}.jpg`,
+        mimeType: 'image/jpeg',
+        kind: 'image' as const,
+        data: jpeg.toString('base64'),
+        sizeBytes: jpeg.byteLength,
+      };
+    } catch {
+      return null;
+    }
+  });
+
   ipcMain.handle('web:pickElement', async () => {
     const active = tabs.get(activeTabId);
     if (!active?.view || active.info.url.startsWith('emergent://')) return null;
@@ -1331,6 +1647,259 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle('web:stopAgent', () => stopWebAgent());
+
+  // --- Background Parallel Web Agent Pool (offscreen sandboxed WebContentsView per job) ---
+  const backgroundJobs = new Map<
+    string,
+    { job: BackgroundAgentJob; view: WebContentsView | null; cancelled: boolean }
+  >();
+
+  const broadcastBackgroundJobs = () => {
+    const list = Array.from(backgroundJobs.values())
+      .map((entry) => entry.job)
+      .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
+      .slice(0, 20);
+    mainWindow?.webContents.send('web:backgroundJobsUpdated', list);
+  };
+
+  ipcMain.handle('web:listBackgroundAgents', () =>
+    Array.from(backgroundJobs.values())
+      .map((e) => e.job)
+      .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
+      .slice(0, 20)
+  );
+
+  ipcMain.handle('web:cancelBackgroundAgent', (_e, jobId: string) => {
+    const entry = backgroundJobs.get(jobId);
+    if (!entry) return;
+    entry.cancelled = true;
+    if (entry.job.status === 'running') {
+      entry.job.status = 'cancelled';
+      entry.job.finishedAt = new Date().toISOString();
+      entry.job.summary = '사용자가 백그라운드 작업을 취소했습니다.';
+    }
+    try {
+      if (entry.view && !entry.view.webContents.isDestroyed()) {
+        entry.view.webContents.close();
+      }
+    } catch {
+      // ignore
+    }
+    entry.view = null;
+    broadcastBackgroundJobs();
+  });
+
+  ipcMain.handle(
+    'web:startBackgroundAgent',
+    async (_e, goal: string, startUrl?: string, maxSteps = 8) => {
+      const id = `bg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+      const active = tabs.get(activeTabId);
+      const resolvedStart =
+        startUrl?.trim() ||
+        (active?.info.url && /^https?:\/\//i.test(active.info.url)
+          ? active.info.url
+          : 'https://www.google.com');
+
+      const bgView = new WebContentsView({
+        webPreferences: {
+          sandbox: true,
+          contextIsolation: true,
+          backgroundThrottling: false,
+          spellcheck: false,
+        },
+      });
+      bgView.setBounds({ x: 0, y: 0, width: 1280, height: 800 });
+
+      const job: BackgroundAgentJob = {
+        id,
+        goal,
+        startUrl: resolvedStart,
+        status: 'running',
+        steps: [],
+        startedAt: new Date().toISOString(),
+      };
+      const entry = { job, view: bgView as WebContentsView | null, cancelled: false };
+      backgroundJobs.set(id, entry);
+      broadcastBackgroundJobs();
+
+      // Run completely asynchronously in background without touching the user's active tab!
+      void (async () => {
+        try {
+          await bgView.webContents.loadURL(normalizeUrl(resolvedStart)).catch(() => {});
+          await new Promise((r) => setTimeout(r, 900));
+
+          const res = await runWebAgentLoop(
+            goal,
+            maxSteps,
+            {
+              getActiveTab: () => ({
+                info: {
+                  id,
+                  url: bgView.webContents.isDestroyed() ? resolvedStart : bgView.webContents.getURL(),
+                  title: bgView.webContents.isDestroyed() ? 'Background Agent' : bgView.webContents.getTitle(),
+                  loading: false,
+                  canGoBack: false,
+                  canGoForward: false,
+                },
+                wc: bgView.webContents.isDestroyed() ? null : bgView.webContents,
+              }),
+              listTabs: () => tabOrder.map((tid) => tabs.get(tid)!.info),
+              navigateActive: async (url: string) => {
+                if (!bgView.webContents.isDestroyed()) {
+                  await bgView.webContents.loadURL(normalizeUrl(url)).catch(() => {});
+                }
+              },
+              createTab: async (url: string) => {
+                if (!bgView.webContents.isDestroyed()) {
+                  await bgView.webContents.loadURL(normalizeUrl(url)).catch(() => {});
+                }
+                return {
+                  id,
+                  url: normalizeUrl(url),
+                  title: url,
+                  loading: false,
+                  canGoBack: false,
+                  canGoForward: false,
+                };
+              },
+              activateTab: async () => {},
+              requestPermission: requestUserPermission,
+            },
+            (step) => {
+              job.steps = [...job.steps.filter((s) => s.step !== step.step), step];
+              broadcastBackgroundJobs();
+            },
+            { shouldAbort: () => entry.cancelled }
+          );
+
+          if (!entry.cancelled) {
+            job.status = res.ok ? 'done' : 'error';
+            job.summary = res.summary || res.error;
+            job.error = res.error;
+            job.finishedAt = new Date().toISOString();
+          }
+        } catch (err) {
+          if (!entry.cancelled) {
+            job.status = 'error';
+            job.error = err instanceof Error ? err.message : String(err);
+            job.summary = job.error;
+            job.finishedAt = new Date().toISOString();
+          }
+        } finally {
+          try {
+            if (!bgView.webContents.isDestroyed()) bgView.webContents.close();
+          } catch {
+            // ignore
+          }
+          entry.view = null;
+          broadcastBackgroundJobs();
+        }
+      })();
+
+      return job;
+    }
+  );
+
+  // --- Live Webpage <-> UI Gene Bidirectional Bridge (sensitive-domain guarded) ---
+  ipcMain.handle('web:getSelection', async () => {
+    const active = tabs.get(activeTabId);
+    if (!active?.view || active.view.webContents.isDestroyed()) return null;
+    const url = active.view.webContents.getURL();
+    if (!url || url.startsWith('emergent://') || isSensitiveDomain(url, getBlockedDomains())) return null;
+    try {
+      const text = (await active.view.webContents.executeJavaScript(
+        'String(window.getSelection ? window.getSelection().toString() : "").trim().slice(0, 1200)',
+        true
+      )) as string;
+      if (!text) return null;
+      return { text: maskSensitiveText(text), url, title: active.view.webContents.getTitle() };
+    } catch {
+      return null;
+    }
+  });
+
+  ipcMain.handle('web:querySelectorText', async (_e, selector: string) => {
+    const active = tabs.get(activeTabId);
+    if (!active?.view || active.view.webContents.isDestroyed() || !selector?.trim()) return [];
+    const url = active.view.webContents.getURL();
+    if (!url || url.startsWith('emergent://') || isSensitiveDomain(url, getBlockedDomains())) return [];
+    try {
+      const selJson = JSON.stringify(selector.trim());
+      const items = (await active.view.webContents.executeJavaScript(
+        `Array.from(document.querySelectorAll(${selJson})).slice(0, 20).map(el => (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 300)).filter(Boolean)`,
+        true
+      )) as string[];
+      return items.map((s) => maskSensitiveText(s));
+    } catch {
+      return [];
+    }
+  });
+
+  ipcMain.handle('web:highlightText', async (_e, text: string) => {
+    const active = tabs.get(activeTabId);
+    if (!active?.view || active.view.webContents.isDestroyed() || !text?.trim()) return 0;
+    const url = active.view.webContents.getURL();
+    if (!url || url.startsWith('emergent://') || isSensitiveDomain(url, getBlockedDomains())) return 0;
+    try {
+      const queryJson = JSON.stringify(text.trim().slice(0, 120));
+      return (await active.view.webContents.executeJavaScript(
+        `(() => {
+          const q = ${queryJson}.toLowerCase();
+          if (!q) return 0;
+          let count = 0;
+          const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+          const targets = [];
+          let n;
+          while ((n = walker.nextNode()) && targets.length < 30) {
+            if (n.nodeValue && n.nodeValue.toLowerCase().includes(q) && n.parentElement && !/SCRIPT|STYLE|MARK/.test(n.parentElement.tagName)) {
+              targets.push(n);
+            }
+          }
+          for (const node of targets) {
+            const val = node.nodeValue || '';
+            const idx = val.toLowerCase().indexOf(q);
+            if (idx === -1) continue;
+            const mark = document.createElement('mark');
+            mark.style.cssText = 'background:rgba(255,214,10,0.45);color:inherit;padding:0 2px;border-radius:4px;';
+            mark.textContent = val.slice(idx, idx + q.length);
+            const frag = document.createDocumentFragment();
+            frag.appendChild(document.createTextNode(val.slice(0, idx)));
+            frag.appendChild(mark);
+            frag.appendChild(document.createTextNode(val.slice(idx + q.length)));
+            node.parentNode?.replaceChild(frag, node);
+            count++;
+          }
+          return count;
+        })()`,
+        true
+      )) as number;
+    } catch {
+      return 0;
+    }
+  });
+
+  ipcMain.handle('web:scrollTo', async (_e, y: number) => {
+    const active = tabs.get(activeTabId);
+    if (!active?.view || active.view.webContents.isDestroyed()) return;
+    await active.view.webContents
+      .executeJavaScript(`window.scrollTo({ top: ${Math.max(0, Math.round(Number(y) || 0))}, behavior: 'smooth' })`, true)
+      .catch(() => {});
+  });
+
+  // --- Long-Term Local Memory & Emergent Habit Synthesizer IPC ---
+  ipcMain.handle('memory:list', () => listMemory());
+  ipcMain.handle('memory:search', (_e, query: string, domain?: string, limit?: number) =>
+    searchMemory(query, domain, limit)
+  );
+  ipcMain.handle(
+    'memory:save',
+    (_e, item: { kind: MemoryKind; title: string; content: string; domain?: string; tags?: string[] }) =>
+      saveMemory(item)
+  );
+  ipcMain.handle('memory:remove', (_e, id: string) => removeMemory(id));
+
+  ipcMain.handle('habits:listSuggestions', () => detectEmergentHabits());
+  ipcMain.handle('habits:dismiss', (_e, patternKey: string) => dismissHabitSuggestion(patternKey));
 
   // --- Phase 2: MCP Host IPC ---
   ipcMain.handle('mcp:listServers', () => listMcpServers());
@@ -1402,11 +1971,16 @@ function registerIpcHandlers() {
   ipcMain.handle('ai:classify', (_e, items, instruction) => classifyItems(items, instruction));
   ipcMain.handle('ai:complete', async (_e, prompt: string) => {
     try {
-      return await callLLM('You are a concise helpful assistant inside a web browser.', prompt);
+      return await callLLM('You are a concise helpful assistant inside a web browser.', prompt, {
+        operation: 'complete',
+        label: prompt.slice(0, 50),
+      });
     } catch {
       return '(데모 모드: 설정에서 API 키를 입력하면 AI 응답이 활성화됩니다.)';
     }
   });
+  ipcMain.handle('ai:getUsage', () => getApiUsageSummary());
+  ipcMain.handle('ai:resetUsage', () => resetApiUsage());
 
   ipcMain.handle('storage:get', (_e, geneId: string, key: string) =>
     getGeneStorageValue(geneId, key)
@@ -1513,28 +2087,86 @@ function registerIpcHandlers() {
 }
 
 function setupSessionHandlers() {
-  // Download progress notifications
+  // Strip Electron / custom app tokens from User-Agent so YouTube, Google, and Cloudflare serve full Chrome pages without throttling
+  const cleanChromeUA = session.defaultSession
+    .getUserAgent()
+    .replace(/\s*Swann Browser\/[^\s]+/gi, '')
+    .replace(/\s*Emergent\/[^\s]+/gi, '')
+    .replace(/\s*Electron\/[^\s]+/gi, '');
+  session.defaultSession.setUserAgent(cleanChromeUA);
+
+  // Built-in Fast Network Ad & Tracker Blocker
+  session.defaultSession.webRequest.onBeforeRequest({ urls: ['*://*/*'] }, (details, callback) => {
+    if (adBlockEnabled && details.resourceType !== 'mainFrame' && isBlockedAdUrl(details.url)) {
+      adBlockCount += 1;
+      broadcastAdBlockStatus(false);
+      callback({ cancel: true });
+      return;
+    }
+    callback({});
+  });
+
+  // Download progress notifications & Download Manager tracking
   session.defaultSession.on('will-download', (_event, item) => {
+    const dlId = `dl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
     const filename = item.getFilename();
+    const record: DownloadItemInfo = {
+      id: dlId,
+      filename,
+      url: item.getURL(),
+      savePath: item.getSavePath(),
+      receivedBytes: 0,
+      totalBytes: item.getTotalBytes(),
+      state: 'progressing',
+      startedAt: new Date().toISOString(),
+    };
+    downloadItems.set(dlId, record);
+    broadcastDownloads();
     mainWindow?.webContents.send('system:downloadNotice', {
       filename,
       state: 'started',
     } satisfies DownloadNotice);
 
+    item.on('updated', () => {
+      record.receivedBytes = item.getReceivedBytes();
+      record.totalBytes = item.getTotalBytes();
+      record.savePath = item.getSavePath() || record.savePath;
+      broadcastDownloads();
+    });
+
     item.once('done', (_e, state) => {
+      record.state = state === 'completed' ? 'completed' : state === 'cancelled' ? 'cancelled' : 'interrupted';
+      record.receivedBytes = item.getReceivedBytes();
+      record.totalBytes = item.getTotalBytes() || record.receivedBytes;
+      record.savePath = item.getSavePath() || record.savePath;
+      broadcastDownloads();
       mainWindow?.webContents.send('system:downloadNotice', {
         filename,
         state: state === 'completed' ? 'completed' : 'failed',
-        savePath: item.getSavePath(),
+        savePath: record.savePath,
       } satisfies DownloadNotice);
     });
   });
 
-  // Safe media / camera / microphone / notifications handler routed through Permission Gate
+  // Allow benign playback/DRM/fullscreen permissions automatically so YouTube & media apps never stall;
+  // only prompt for real privacy permissions (camera, microphone, notifications, geolocation, screen capture).
   session.defaultSession.setPermissionRequestHandler((wc, permission, callback) => {
-    const safeAuto = new Set(['fullscreen', 'clipboard-sanitized-write']);
+    const safeAuto = new Set([
+      'fullscreen',
+      'clipboard-sanitized-write',
+      'mediaKeySystem',
+      'storage-access',
+      'top-level-storage-access',
+      'pointerLock',
+      'speaker-selection',
+    ]);
     if (safeAuto.has(permission)) {
       callback(true);
+      return;
+    }
+    const promptPerms = new Set(['media', 'camera', 'microphone', 'notifications', 'geolocation', 'display-capture']);
+    if (!promptPerms.has(permission)) {
+      callback(false);
       return;
     }
     let host = 'unknown';
@@ -1573,13 +2205,13 @@ function startTabMemorySampler() {
         nextMB = memByPid.get(pid) ?? 0;
       }
       const prevMB = tab.info.memoryMB ?? 0;
-      if (Math.abs(nextMB - prevMB) >= 2) {
+      if (Math.abs(nextMB - prevMB) >= 8) {
         tab.info.memoryMB = nextMB;
         changed = true;
       }
     }
-    if (changed) scheduleBroadcastTabs();
-  }, 3000);
+    if (changed) scheduleBroadcastTabs(false, true);
+  }, 10_000);
 }
 
 async function runStartupUpgradeGuard() {
@@ -1629,6 +2261,43 @@ function startOpenSourceUpdateWatcher() {
   setInterval(() => void poll(), 30 * 60_000);
 }
 
+function startPageSelectionWatcher() {
+  let lastKey = '';
+  setInterval(async () => {
+    if (!mainWindow || mainWindow.isDestroyed() || !viewportVisible) return;
+    // Skip polling completely unless an enabled Gene actually subscribes to page:selection
+    const genes = cachedGenesMemory || [];
+    const hasSelectionSubscriber = genes.some(
+      (g) => g.manifest.enabled && g.manifest.subscribes?.includes('page:selection')
+    );
+    if (!hasSelectionSubscriber) return;
+    const active = tabs.get(activeTabId);
+    if (!active?.view || active.info.loading || active.view.webContents.isDestroyed()) return;
+    const url = active.view.webContents.getURL();
+    if (!url || url.startsWith('emergent://') || isSensitiveDomain(url, getBlockedDomains())) return;
+    try {
+      const sel = (await active.view.webContents.executeJavaScript(
+        'String(window.getSelection ? window.getSelection().toString() : "").trim().slice(0, 800)',
+        true
+      )) as string;
+      if (sel.length < 2) {
+        lastKey = '';
+        return;
+      }
+      const key = `${url}::${sel}`;
+      if (key === lastKey) return;
+      lastKey = key;
+      mainWindow.webContents.send('web:pageSelection', {
+        text: maskSensitiveText(sel),
+        url,
+        title: active.view.webContents.getTitle(),
+      });
+    } catch {
+      // ignore
+    }
+  }, 2000);
+}
+
 app.whenReady().then(() => {
   if (process.platform === 'darwin') {
     const iconPath = path.join(__dirname, '../build/icon.png');
@@ -1638,6 +2307,7 @@ app.whenReady().then(() => {
   registerIpcHandlers();
   createWindow();
   startTabMemorySampler();
+  startPageSelectionWatcher();
   mainWindow?.webContents.once('did-finish-load', () => {
     void runStartupUpgradeGuard();
     startOpenSourceUpdateWatcher();

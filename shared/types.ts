@@ -16,6 +16,9 @@ export interface TabInfo {
   canGoBack: boolean;
   canGoForward: boolean;
   memoryMB?: number;
+  pinned?: boolean;
+  audible?: boolean;
+  muted?: boolean;
 }
 
 export interface ViewportBounds {
@@ -110,6 +113,37 @@ export interface SaveLLMConfigInput {
   ollamaUrl?: string;
 }
 
+export type ApiUsageOperation = 'plan' | 'evolve' | 'migrate' | 'agent' | 'classify' | 'complete';
+
+export interface ApiUsageEntry {
+  id: string;
+  timestamp: string;
+  provider: LLMProvider;
+  model: string;
+  operation: ApiUsageOperation;
+  inputTokens: number;
+  outputTokens: number;
+  estimatedCostUsd: number;
+  estimated?: boolean;
+  label?: string;
+}
+
+export interface ApiUsageSummary {
+  totalCalls: number;
+  totalInputTokens: number;
+  totalOutputTokens: number;
+  totalCostUsd: number;
+  todayCalls: number;
+  todayInputTokens: number;
+  todayOutputTokens: number;
+  todayCostUsd: number;
+  byProvider: Record<
+    string,
+    { calls: number; inputTokens: number; outputTokens: number; costUsd: number }
+  >;
+  recent: ApiUsageEntry[];
+}
+
 export interface EvolutionProgress {
   stage: 'planning' | 'coding' | 'verifying' | 'committing' | 'done' | 'error';
   message: string;
@@ -135,6 +169,22 @@ export interface DownloadNotice {
   filename: string;
   state: 'started' | 'completed' | 'failed';
   savePath?: string;
+}
+
+export interface DownloadItemInfo {
+  id: string;
+  filename: string;
+  url: string;
+  savePath: string;
+  receivedBytes: number;
+  totalBytes: number;
+  state: 'progressing' | 'completed' | 'cancelled' | 'interrupted';
+  startedAt: string;
+}
+
+export interface AdBlockStatus {
+  enabled: boolean;
+  blockedCount: number;
 }
 
 export interface ProactiveSuggestion {
@@ -168,6 +218,48 @@ export interface UpdateInfo {
   releaseUrl?: string;
   downloadUrl?: string;
   error?: string;
+}
+
+export type MemoryKind = 'preference' | 'site-pattern' | 'research' | 'workflow';
+
+export interface MemoryItem {
+  id: string;
+  kind: MemoryKind;
+  title: string;
+  content: string;
+  domain?: string;
+  tags: string[];
+  useCount: number;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface BackgroundAgentJob {
+  id: string;
+  goal: string;
+  startUrl: string;
+  status: 'running' | 'done' | 'error' | 'cancelled';
+  steps: WebAgentStep[];
+  summary?: string;
+  error?: string;
+  startedAt: string;
+  finishedAt?: string;
+}
+
+export interface EmergentHabitSuggestion {
+  id: string;
+  patternKey: string;
+  title: string;
+  description: string;
+  domains: string[];
+  occurrences: number;
+  suggestedPrompt: string;
+}
+
+export interface PageSelectionEvent {
+  text: string;
+  url: string;
+  title: string;
 }
 
 export interface PickedDomElement {
@@ -209,6 +301,16 @@ export interface EvolutionPlan {
   reaBlueprint?: SiteReaBlueprint;
 }
 
+export interface EvolutionAttachment {
+  id: string;
+  name: string;
+  mimeType: string;
+  kind: 'image' | 'text';
+  /** Base64 (without data: prefix) for images, or UTF-8 text for code/text files */
+  data: string;
+  sizeBytes: number;
+}
+
 export interface EvolutionRequest {
   prompt: string;
   targetSlot?: SlotName;
@@ -216,6 +318,7 @@ export interface EvolutionRequest {
   activeTabUrl?: string;
   pickedElement?: PickedDomElement;
   approvedPlan?: EvolutionPlan;
+  attachments?: EvolutionAttachment[];
   contextTabs?: Array<{ id: string; title: string; url: string }>;
   useRea?: boolean;
   reaBlueprint?: SiteReaBlueprint;
@@ -339,7 +442,7 @@ export type PermissionDecision = 'deny' | 'allow-once' | 'allow-always';
 
 export interface EmergentBridge {
   tabs: {
-    list: () => Promise<{ tabs: TabInfo[]; activeTabId: string }>;
+    list: () => Promise<{ tabs: TabInfo[]; activeTabId: string; splitTabId: string | null }>;
     create: (url?: string) => Promise<TabInfo>;
     activate: (id: string) => Promise<void>;
     close: (id: string) => Promise<void>;
@@ -349,7 +452,24 @@ export interface EmergentBridge {
     goForward: (id: string) => Promise<void>;
     reload: (id: string) => Promise<void>;
     setZoom: (delta: 'in' | 'out' | 'reset') => Promise<number>;
-    onUpdate: (cb: (state: { tabs: TabInfo[]; activeTabId: string }) => void) => () => void;
+    reorder: (fromId: string, toId: string) => Promise<void>;
+    togglePin: (id: string) => Promise<void>;
+    toggleMute: (id: string) => Promise<void>;
+    duplicate: (id: string) => Promise<TabInfo | null>;
+    setSplit: (tabId: string | null) => Promise<void>;
+    onUpdate: (cb: (state: { tabs: TabInfo[]; activeTabId: string; splitTabId?: string | null }) => void) => () => void;
+  };
+  downloads: {
+    list: () => Promise<DownloadItemInfo[]>;
+    open: (id: string) => Promise<void>;
+    showInFolder: (id: string) => Promise<void>;
+    clear: () => Promise<void>;
+    onUpdate: (cb: (items: DownloadItemInfo[]) => void) => () => void;
+  };
+  adblock: {
+    getStatus: () => Promise<AdBlockStatus>;
+    setEnabled: (enabled: boolean) => Promise<AdBlockStatus>;
+    onUpdate: (cb: (status: AdBlockStatus) => void) => () => void;
   };
   history: {
     search: (query: string) => Promise<HistoryEntry[]>;
@@ -390,14 +510,35 @@ export interface EmergentBridge {
   };
   web: {
     inspectActive: () => Promise<PageSnapshot | null>;
+    captureScreenshot: () => Promise<EvolutionAttachment | null>;
     pickElement: () => Promise<PickedDomElement | null>;
     cancelPickElement: () => Promise<void>;
     findInPage: (text: string, forward?: boolean) => Promise<void>;
     stopFindInPage: () => Promise<void>;
     runAgent: (goal: string, maxSteps?: number) => Promise<WebAgentResult>;
     stopAgent: () => Promise<void>;
+    startBackgroundAgent: (goal: string, startUrl?: string, maxSteps?: number) => Promise<BackgroundAgentJob>;
+    listBackgroundAgents: () => Promise<BackgroundAgentJob[]>;
+    cancelBackgroundAgent: (jobId: string) => Promise<void>;
+    getSelection: () => Promise<PageSelectionEvent | null>;
+    querySelectorText: (selector: string) => Promise<string[]>;
+    highlightText: (text: string) => Promise<number>;
+    scrollTo: (y: number) => Promise<void>;
     onAgentStep: (cb: (step: WebAgentStep) => void) => () => void;
+    onBackgroundJobsUpdate: (cb: (jobs: BackgroundAgentJob[]) => void) => () => void;
+    onPageSelection: (cb: (sel: PageSelectionEvent) => void) => () => void;
     onContextEvolve: (cb: (picked: PickedDomElement) => void) => () => void;
+  };
+  memory: {
+    list: () => Promise<MemoryItem[]>;
+    search: (query: string, domain?: string, limit?: number) => Promise<MemoryItem[]>;
+    save: (item: { kind: MemoryKind; title: string; content: string; domain?: string; tags?: string[] }) => Promise<MemoryItem>;
+    remove: (id: string) => Promise<MemoryItem[]>;
+  };
+  habits: {
+    listSuggestions: () => Promise<EmergentHabitSuggestion[]>;
+    dismiss: (patternKey: string) => Promise<void>;
+    onSuggestion: (cb: (suggestion: EmergentHabitSuggestion) => void) => () => void;
   };
   mcp: {
     listServers: () => Promise<McpServerStatus[]>;
@@ -425,6 +566,8 @@ export interface EmergentBridge {
     listModels: (provider: LLMProvider, apiKey?: string, ollamaUrl?: string) => Promise<{ models: string[]; recommended: string; error?: string }>;
     classify: (items: Array<{ id: string; title: string; url: string }>, instruction?: string) => Promise<Record<string, string>>;
     complete: (prompt: string) => Promise<string>;
+    getUsage: () => Promise<ApiUsageSummary>;
+    resetUsage: () => Promise<ApiUsageSummary>;
   };
   storage: {
     get: (geneId: string, key: string) => Promise<unknown>;
