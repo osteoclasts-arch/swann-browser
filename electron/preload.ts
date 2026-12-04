@@ -51,6 +51,13 @@ const api: EmergentBridge = {
       return () => ipcRenderer.removeListener('tabs:updated', listener);
     },
   },
+  vault: {
+    list: () => ipcRenderer.invoke('vault:list'),
+    save: (e: unknown) => ipcRenderer.invoke('vault:save', e),
+    remove: (id: string) => ipcRenderer.invoke('vault:remove', id),
+    copy: (id: string, field?: string) => ipcRenderer.invoke('vault:copy', id, field),
+    fill: (id: string, field?: string) => ipcRenderer.invoke('vault:fill', id, field),
+  },
   downloads: {
     list: () => ipcRenderer.invoke('downloads:list'),
     open: (id: string) => ipcRenderer.invoke('downloads:open', id),
@@ -123,6 +130,17 @@ const api: EmergentBridge = {
       return () => ipcRenderer.removeListener('shell:updated', listener);
     },
   },
+  kant: { link: () => ipcRenderer.invoke('kant:link') as Promise<boolean> },
+  computer: {
+    getMode: () => ipcRenderer.invoke('computer:getMode') as Promise<boolean>,
+    setMode: (on: boolean) => ipcRenderer.invoke('computer:setMode', on) as Promise<boolean>,
+  },
+  persona: {
+    draft: (request: string, to?: string) => ipcRenderer.invoke('persona:draft', request, to),
+    learnEdit: (draft: string, final: string, audience?: string) => ipcRenderer.invoke('persona:learnEdit', draft, final, audience) as Promise<boolean>,
+    remember: (note: string) => ipcRenderer.invoke('persona:remember', note) as Promise<boolean>,
+    status: () => ipcRenderer.invoke('persona:status'),
+  },
   web: {
     inspectActive: () => ipcRenderer.invoke('web:inspectActive'),
     captureScreenshot: () => ipcRenderer.invoke('web:captureScreenshot'),
@@ -130,8 +148,9 @@ const api: EmergentBridge = {
     cancelPickElement: () => ipcRenderer.invoke('web:cancelPickElement'),
     findInPage: (text: string, forward = true) => ipcRenderer.invoke('web:findInPage', text, forward),
     stopFindInPage: () => ipcRenderer.invoke('web:stopFindInPage'),
-    runAgent: (goal: string, maxSteps?: number) => ipcRenderer.invoke('web:runAgent', goal, maxSteps),
-    runAgentBackground: (goal: string, maxSteps?: number) => ipcRenderer.invoke('web:runAgentBackground', goal, maxSteps),
+    runAgent: (goal: string, maxSteps?: number, history?: string) => ipcRenderer.invoke('web:runAgent', goal, maxSteps, history),
+    runAgentBackground: (goal: string, maxSteps?: number, history?: string) => ipcRenderer.invoke('web:runAgentBackground', goal, maxSteps, history),
+    steerAgent: (text: string) => ipcRenderer.invoke('web:steer', text),
     stopAgent: () => ipcRenderer.invoke('web:stopAgent'),
     startBackgroundAgent: (goal: string, startUrl?: string, maxSteps?: number) =>
       ipcRenderer.invoke('web:startBackgroundAgent', goal, startUrl, maxSteps),

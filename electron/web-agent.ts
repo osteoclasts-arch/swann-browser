@@ -2,6 +2,8 @@ import type { WebContents } from 'electron';
 import { callLLMVision } from './llm';
 import { getBlockedDomains, getLLMConfig, saveMemory, searchMemory } from './store';
 import { callMcpTool, listAllMcpTools } from './mcp-host';
+import { COMPUTER_MCP_SERVER_ID, COMPUTER_READONLY, takeScreenShot } from './computer-control';
+import { SITE_TOOLS } from './site-tools';
 import type {
   PageSnapshot,
   PermissionDecision,
@@ -54,22 +56,72 @@ export function urlMatchesPatterns(url: string, patterns?: string[]): boolean {
   return false;
 }
 
+// 페이지 안에서 ref로 요소를 찾는 공용 함수(open shadow DOM, 같은 출처 iframe 'f1e3' 접두 포함). 액션 스크립트 앞에 붙여 쓴다.
+const AGENT_PAGE_HELPERS_JS = `
+function __deep(root, sel) {
+  const hit = root.querySelector(sel);
+  if (hit) return hit;
+  for (const h of root.querySelectorAll('*')) {
+    if (h.shadowRoot) { const r = __deep(h.shadowRoot, sel); if (r) return r; }
+  }
+  return null;
+}
+function __find(ref) {
+  const m = /^f(\\d+)e/.exec(ref);
+  const sel = '[data-emergent-ref="' + ref + '"]';
+  if (!m) return __deep(document, sel);
+  const fr = __deep(document, '[data-emergent-frame="f' + m[1] + '"]');
+  let d = null;
+  try { d = fr && fr.contentDocument; } catch (e) {}
+  return d ? __deep(d, sel) : null;
+}
+function __rect(el) {
+  const r = el.getBoundingClientRect();
+  let x = r.left, y = r.top;
+  let win = el.ownerDocument.defaultView;
+  while (win && win.frameElement) { const f = win.frameElement.getBoundingClientRect(); x += f.left; y += f.top; win = win.parent; }
+  return { left: x, top: y, width: r.width, height: r.height };
+}
+`;
+
 // Compact DOM + Accessibility Scanner injected into active WebContents (masks password fields!)
 const PAGE_INSPECTOR_JS = `(() => {
-  const MAX_ELS = 55;
-  const nodes = document.querySelectorAll('a[href], button, input:not([type="password"]):not([type="hidden"]), textarea, select, [role="button"], [role="link"], [role="textbox"]');
-  const elements = [];
-  let idx = 1;
-  for (const el of nodes) {
-    if (elements.length >= MAX_ELS) break;
-    const rect = el.getBoundingClientRect();
-    if (rect.width < 4 || rect.height < 4) continue;
-    const style = window.getComputedStyle(el);
+  const MAX_ELS = 150;
+  const SEL = 'a[href], button, input:not([type="password"]):not([type="hidden"]), textarea, select, summary, [role="button"], [role="link"], [role="textbox"], [role="tab"], [role="menuitem"], [role="option"], [role="checkbox"], [role="switch"], [aria-haspopup], [aria-expanded], [contenteditable=""], [contenteditable="true"]';
+  ${AGENT_PAGE_HELPERS_JS}
+  const cands = [];
+  let frameCount = 0;
+  function walk(root, frame) {
+    root.querySelectorAll('[data-emergent-ref]').forEach((n) => n.removeAttribute('data-emergent-ref'));
+    for (const el of root.querySelectorAll(SEL)) { if (cands.length < 1500) cands.push({ el, frame }); }
+    for (const h of root.querySelectorAll('*')) {
+      if (h.shadowRoot) walk(h.shadowRoot, frame);
+      else if (!frame && h.tagName === 'IFRAME') {
+        let d = null;
+        try { d = h.contentDocument; } catch (e) {}
+        if (d && d.documentElement) { const fn = 'f' + (++frameCount); h.setAttribute('data-emergent-frame', fn); walk(d, fn); }
+      }
+    }
+  }
+  walk(document, '');
+  const vis = [];
+  for (const c of cands) {
+    const r = __rect(c.el);
+    if (r.width < 4 || r.height < 4) continue;
+    const style = c.el.ownerDocument.defaultView.getComputedStyle(c.el);
     if (style.visibility === 'hidden' || style.display === 'none' || style.opacity === '0') continue;
-    const ref = 'e' + idx++;
+    c.inView = r.top < window.innerHeight && r.top + r.height > 0 && r.left < window.innerWidth && r.left + r.width > 0;
+    vis.push(c);
+  }
+  const ordered = vis.filter((c) => c.inView).concat(vis.filter((c) => !c.inView)).slice(0, MAX_ELS);
+  const counters = {};
+  const elements = ordered.map((c) => {
+    const el = c.el;
+    const n = (counters[c.frame] = (counters[c.frame] || 0) + 1);
+    const ref = c.frame + 'e' + n;
     el.setAttribute('data-emergent-ref', ref);
     const text = (el.innerText || el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('placeholder') || el.value || '').replace(/\\s+/g, ' ').trim().slice(0, 80);
-    elements.push({
+    return {
       ref,
       tag: el.tagName.toLowerCase(),
       role: el.getAttribute('role') || el.tagName.toLowerCase(),
@@ -77,9 +129,15 @@ const PAGE_INSPECTOR_JS = `(() => {
       href: el.tagName === 'A' ? (el.href || '').slice(0, 140) : undefined,
       type: el.getAttribute('type') || undefined,
       placeholder: el.getAttribute('placeholder') || undefined,
-    });
-  }
-  const textExcerpt = (document.body?.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 2600);
+      expanded: el.getAttribute('aria-expanded') || undefined,
+      editable: el.isContentEditable || undefined,
+      offscreen: c.inView ? undefined : true,
+    };
+  });
+  const de = document.documentElement;
+  const maxScroll = Math.max(0, de.scrollHeight - window.innerHeight);
+  const scrollInfo = '[scrollY ' + Math.round(window.scrollY) + ' / 최대 ' + Math.round(maxScroll) + 'px, 전체 높이 ' + de.scrollHeight + ', ' + (maxScroll > 8 ? '스크롤 가능' : '스크롤 불가') + '] ';
+  const textExcerpt = scrollInfo + (document.body?.innerText || '').replace(/\\s+/g, ' ').trim().slice(0, 6000);
   return {
     url: location.href,
     title: document.title,
@@ -257,6 +315,21 @@ export async function inspectWebContents(
   }
 }
 
+// 요소 목록을 JSON 대신 한 줄씩: 키 이름과 따옴표 반복이 매 단계 토큰의 큰 몫이었다
+type ElLine = PageSnapshot['elements'][number] & { expanded?: string; editable?: boolean; offscreen?: boolean };
+function compactElements(els: PageSnapshot['elements']): string {
+  return (els as ElLine[])
+    .map((e) => {
+      let href = '';
+      if (e.href) {
+        try { const u = new URL(e.href); href = ` →${u.pathname}${u.search}`.slice(0, 90); } catch { href = ` →${e.href.slice(0, 90)}`; }
+      }
+      const flags = [e.type, e.expanded && `expanded=${e.expanded}`, e.editable && 'editable', e.offscreen && 'offscreen'].filter(Boolean).join(',');
+      return `${e.ref} ${e.role}${flags ? `[${flags}]` : ''} "${e.text}"${e.placeholder && !e.text ? ` ph="${e.placeholder}"` : ''}${href}`;
+    })
+    .join('\n');
+}
+
 export interface WebAgentController {
   getActiveTab: () => { info: TabInfo; wc: WebContents | null } | null;
   listTabs: () => TabInfo[];
@@ -292,19 +365,26 @@ async function waitForHuman(wc: WebContents, isAborted: () => boolean, timeoutMs
 
 interface PlannedAgentAction {
   thought: string;
+  risk?: 'high' | 'low';
   action:
     | 'click'
     | 'clickPoint'
     | 'type'
     | 'pressKey'
     | 'scroll'
+    | 'hover'
+    | 'select'
+    | 'drag'
+    | 'scrollTo'
     | 'wait'
     | 'navigate'
     | 'newTab'
     | 'switchTab'
     | 'mcpTool'
+    | 'siteTool'
     | 'done';
   ref?: string;
+  toRef?: string;
   x?: number;
   y?: number;
   key?: string;
@@ -318,6 +398,7 @@ interface PlannedAgentAction {
   toolName?: string;
   args?: Record<string, unknown>;
   summary?: string;
+  suggest?: unknown;
 }
 
 async function captureViewportJpeg(wc: WebContents): Promise<{ base64: string; width: number; height: number } | null> {
@@ -337,7 +418,7 @@ async function captureViewportJpeg(wc: WebContents): Promise<{ base64: string; w
   }
 }
 
-const SENSITIVE_ACTION_RE =
+export const SENSITIVE_ACTION_RE =
   /(결제|구매|주문|송금|이체|삭제|탈퇴|전송|제출|발송|보내기|승인|buy|purchase|checkout|pay|order|delete|remove|submit|send|transfer|confirm)/i;
 
 const WEB_AGENT_SYSTEM_PROMPT = `You are the Vision + DOM Autonomous Web Action Agent inside "Swann Browser", operating directly inside the user's real Chromium browser tabs with optional MCP tools.
@@ -347,30 +428,40 @@ Choose the single best NEXT action.
 Return ONLY valid JSON:
 {
   "thought": "짧은 한글 판단 이유",
-  "action": "click" | "clickPoint" | "type" | "pressKey" | "scroll" | "wait" | "navigate" | "newTab" | "switchTab" | "mcpTool" | "done",
+  "action": "click" | "clickPoint" | "type" | "pressKey" | "scroll" | "hover" | "select" | "drag" | "scrollTo" | "wait" | "navigate" | "newTab" | "switchTab" | "mcpTool" | "siteTool" | "done",
   "ref": "e1",
+  "toRef": "e2",
   "x": 320,
   "y": 240,
   "key": "Enter" | "Escape" | "Tab",
   "ms": 1200,
   "text": "입력할 텍스트",
   "submit": false,
+  "risk": "high" | "low",
   "direction": "down" | "up",
   "url": "https://...",
   "tabId": "tab-...",
   "serverId": "emergent-local",
   "toolName": "save_note",
   "args": {},
-  "summary": "목표 완료 시 사용자에게 보여줄 최종 한글 요약"
+  "summary": "목표 완료 시 사용자에게 보여줄 최종 한글 요약",
+  "suggest": ["done일 때만: 사용자가 이어서 누를 만한 다음 행동 최대 3개, 12자 안팎 명령형, 결과의 구체적 항목(번호·이름) 포함. 예: #234 머지하기"]
 }
 
 Rules:
 - Prefer DOM "click" with "ref" whenever available; use "clickPoint" (normalized screenshot x, y coordinates) ONLY for visual/canvas/SPA controls missing from DOM refs.
+- Extra actions: "hover" (ref; opens hover menus), "select" (ref of a <select>, text = option label or value), "drag" (ref = source, toRef = target), "scrollTo" (ref; bring an off-screen element into view). Elements flagged offscreen:true are outside the viewport; refs like "f1e3" live inside an iframe. Elements with expanded:"false" are collapsed menus: click them to open. Page text begins with a [scrollY ...] summary.
 - Use "pressKey" ("Escape" to close popups/modals, "Enter" to submit) or "wait" if a dynamic SPA page is still loading.
 - If the goal can already be answered from the screenshot or page text, return action="done" with a crisp Korean summary immediately.
+- Set "risk":"high" for anything irreversible (merge, delete, payment, send, publish, submit); otherwise "low".
+- 요청이 모호하거나 무엇을 하라는 건지 확신이 없으면 도구(MCP·siteTool)나 클릭으로 추측해 실행하지 말고, action="done"의 summary로 무엇을 뜻하는지 한국어로 되물어라. MCP 도구는 사용자가 말한 일에 직접 필요할 때만 쓴다(사용자가 언급하지 않은 기기·계정·서비스를 건드리지 마라).
+- 컴퓨터 제어 도구(serverId "emergent-computer", 이름이 computer_로 시작)가 MCP 도구 목록에 있으면 사용자가 제어 모드를 켠 것이다. 맥의 다른 앱·파일·바탕화면·화면 전체가 대상인 일(예: Claude 앱에 메시지 보내기, 바탕화면 파일 가져오기)은 브라우저 안에서 못 한다고 포기하지 말고 이 도구로 한다. 앱 조작 순서: computer_open_app → (맥 화면 전체 스크린샷이 다음 단계에 첨부됨) → computer_click(첨부 이미지 좌표) → computer_type → computer_key. 파일은 computer_find/computer_list로 찾아 computer_send_file로 사용자 폰(KANT)에 보낸다. 이 도구를 쓰는 동안 웹 click/clickPoint는 쓰지 않는다.
 - Never enter passwords or fake credentials.
 - Avoid repeating a failed action verbatim; try an alternative ref, scroll, or visual clickPoint.
-- Act like a careful human user: go straight to the site that has the answer (official site, Wikipedia, the service itself) instead of firing many search-engine queries in a row; one search query, then open results. Never try to solve or bypass CAPTCHAs or bot checks (the browser hands those to the user).`;
+- Act like a careful human user: go straight to the site that has the answer (official site, Wikipedia, the service itself) instead of firing many search-engine queries in a row; one search query, then open results. Never try to solve or bypass CAPTCHAs or bot checks (the browser hands those to the user).
+
+siteTool: GitHub 같은 사이트는 화면 클릭 전에 siteTool을 우선 쓰라. action="siteTool", toolName, args로 호출한다. 오류가 '화면 조작으로 대신하세요'면 화면 조작으로 폴백한다.
+사용 가능한 siteTool: ${JSON.stringify(SITE_TOOLS.map((t) => ({ name: t.name, description: t.description, args: t.args })))}`;
 
 let abortRequested = false;
 
@@ -387,7 +478,7 @@ const VISIBLE_GUARD_JS = `(() => {
     bar.style.cssText = 'position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:2147483647;pointer-events:none;padding:7px 14px;border-radius:999px;background:rgba(10,10,10,.86);color:#fff;font:600 12px -apple-system,system-ui,sans-serif;box-shadow:0 6px 20px rgba(0,0,0,.25)';
     document.documentElement.appendChild(bar);
     const state = { took: false };
-    const onUser = (e) => { if (e.isTrusted) state.took = true; };
+    const onUser = (e) => { if (e.isTrusted && !state.busy) state.took = true; };
     addEventListener('pointerdown', onUser, true);
     addEventListener('keydown', onUser, true);
     state.off = () => {
@@ -410,8 +501,73 @@ async function userTookOver(wc: WebContents): Promise<boolean> {
   }
 }
 
+const REF_RE = /^(?:f\d+)?e\d+$/;
+
+export function refScript(ref: string, body: string): string {
+  if (!REF_RE.test(ref)) throw new Error(`유효하지 않은 요소 참조: ${ref}`);
+  return `(() => { ${AGENT_PAGE_HELPERS_JS}
+    const el = __find(${JSON.stringify(ref)});
+    if (!el) throw new Error('요소를 찾지 못했습니다: ' + ${JSON.stringify(ref)});
+    ${body}
+  })()`;
+}
+
+// 에이전트가 보내는 신뢰된(isTrusted) 입력은 사용자 개입 감지에서 제외한다(실행 중 busy 플래그).
+async function withAgentInput<T>(wc: WebContents, fn: () => Promise<T>): Promise<T> {
+  await wc.executeJavaScript('window.__swannAgent && (window.__swannAgent.busy = true)', true).catch(() => {});
+  try {
+    return await fn();
+  } finally {
+    await new Promise((r) => setTimeout(r, 120));
+    await wc.executeJavaScript('window.__swannAgent && (window.__swannAgent.busy = false)', true).catch(() => {});
+  }
+}
+
+// ref 요소를 화면 중앙으로 스크롤하고 최상위 뷰포트 좌표의 중심을 돌려준다. ok=false면 화면 밖이거나 다른 요소에 가려진 것.
+async function refCenter(wc: WebContents, ref: string): Promise<{ x: number; y: number; ok: boolean }> {
+  return (await wc.executeJavaScript(
+    refScript(
+      ref,
+      `el.scrollIntoView({ block: 'center', inline: 'center' });
+      const r = __rect(el);
+      const x = Math.round(r.left + r.width / 2), y = Math.round(r.top + r.height / 2);
+      let ok = x >= 0 && y >= 0 && x < innerWidth && y < innerHeight;
+      if (ok) {
+        let hit = document.elementFromPoint(x, y);
+        for (let i = 0; hit && i < 4; i++) {
+          let inner = null;
+          if (hit.shadowRoot) inner = hit.shadowRoot.elementFromPoint(x, y);
+          else if (hit.tagName === 'IFRAME' && hit.contentDocument) { const f = hit.getBoundingClientRect(); inner = hit.contentDocument.elementFromPoint(x - f.left, y - f.top); }
+          if (!inner || inner === hit) break;
+          hit = inner;
+        }
+        ok = !!hit && (el === hit || el.contains(hit) || hit.contains(el));
+      }
+      return { x, y, ok };`
+    ),
+    true
+  )) as { x: number; y: number; ok: boolean };
+}
+
+// 신뢰된 클릭(sendInputEvent). 가려졌거나 click 이벤트가 도착하지 않으면 false → 호출 쪽이 el.click()으로 폴백.
+export async function trustedClick(wc: WebContents, ref: string): Promise<boolean> {
+  const c = await refCenter(wc, ref);
+  if (!c.ok) return false;
+  await wc.executeJavaScript(
+    refScript(ref, `const w = el.ownerDocument.defaultView; w.__swannClick = false; w.addEventListener('click', (e) => { if (e.isTrusted) w.__swannClick = true; }, { capture: true, once: true });`),
+    true
+  );
+  await withAgentInput(wc, async () => {
+    wc.sendInputEvent({ type: 'mouseMove', x: c.x, y: c.y });
+    wc.sendInputEvent({ type: 'mouseDown', x: c.x, y: c.y, button: 'left', clickCount: 1 });
+    wc.sendInputEvent({ type: 'mouseUp', x: c.x, y: c.y, button: 'left', clickCount: 1 });
+    await new Promise((r) => setTimeout(r, 150));
+  });
+  return Boolean(await wc.executeJavaScript(refScript(ref, `return Boolean(el.ownerDocument.defaultView.__swannClick);`), true).catch(() => false));
+}
+
 // 조작할 위치를 0.35초 먼저 보여준다(사용자가 무엇을 누르는지 볼 수 있게). rectExpr는 페이지 안에서 DOMRect를 돌려주는 식.
-async function markTarget(wc: WebContents, rectExpr: string): Promise<void> {
+export async function markTarget(wc: WebContents, rectExpr: string): Promise<void> {
   await wc
     .executeJavaScript(
       `(() => {
@@ -432,7 +588,7 @@ export async function runWebAgentLoop(
   maxSteps: number,
   controller: WebAgentController,
   onStep: (step: WebAgentStep) => void,
-  opts?: { shouldAbort?: () => boolean; visible?: boolean }
+  opts?: { shouldAbort?: () => boolean; visible?: boolean; history?: string; takeSteer?: () => string[] }
 ): Promise<WebAgentResult> {
   if (!opts?.visible) return runLoop(goal, maxSteps, controller, onStep, opts);
   try {
@@ -450,7 +606,7 @@ async function runLoop(
   maxSteps: number,
   controller: WebAgentController,
   onStep: (step: WebAgentStep) => void,
-  opts?: { shouldAbort?: () => boolean; visible?: boolean }
+  opts?: { shouldAbort?: () => boolean; visible?: boolean; history?: string; takeSteer?: () => string[] }
 ): Promise<WebAgentResult> {
   if (!opts?.shouldAbort) abortRequested = false;
   const isAborted = () => (opts?.shouldAbort ? opts.shouldAbort() : abortRequested);
@@ -484,7 +640,9 @@ async function runLoop(
   }
 
   const historyLog: string[] = [];
-  const limit = Math.min(Math.max(maxSteps || 8, 1), 15);
+  let lastPromptUrl = '';
+  const steerNotes: string[] = [];
+  const limit = Math.min(Math.max(maxSteps || 25, 1), 40);
 
   for (let stepNum = 1; stepNum <= limit; stepNum++) {
     if (isAborted()) {
@@ -544,6 +702,7 @@ async function runLoop(
       continue;
     }
     const visionCapture = active?.wc && snapshot ? await captureViewportJpeg(active.wc) : null;
+    const screenShot = takeScreenShot();   // 컴퓨터 제어 도구가 방금 화면을 봤다면 웹뷰 대신 이 화면 전체를 모델에 보여 준다
     const allTabs = controller.listTabs();
     const mcpTools = listAllMcpTools();
     const activeDomain = (() => {
@@ -555,24 +714,29 @@ async function runLoop(
     })();
     const memHits = searchMemory(goal, activeDomain, 4);
 
+    const steerNow = opts?.takeSteer?.() ?? [];
+    if (steerNow.length > 0) steerNotes.push(...steerNow);
     const userPrompt = [
+      opts?.history ? `이전 대화:\n${opts.history}` : '',
       `목표: ${goal}`,
+      steerNotes.length > 0 ? `사용자 추가 지시(실행 중 사용자가 덧붙임, 목표보다 우선):\n${steerNotes.map((t) => `- ${t}`).join('\n')}` : '',
       `현재 단계: ${stepNum}/${limit}`,
       memHits.length > 0
         ? `장기 메모리(사용자 선호·과거 리서치):\n${memHits.map((m) => `- [${m.kind}] ${m.title}: ${m.content.slice(0, 220)}`).join('\n')}`
         : '',
+      screenShot ? `[맥 화면 전체 스크린샷 첨부됨: 이미지 ${screenShot.width}x${screenShot.height}. computer_click 좌표는 이 이미지 기준. 웹 페이지가 아니라 맥의 화면이다]` : '',
       `열려 있는 탭 목록: ${JSON.stringify(allTabs.map((t) => ({ id: t.id, title: t.title, url: t.url })))}`,
       snapshot
-        ? `현재 활성 페이지${visionCapture ? ` (첨부 스크린샷 해상도: ${visionCapture.width}x${visionCapture.height})` : ''}:\nURL: ${snapshot.url}\nTitle: ${snapshot.title}\n본문 발췌:\n${snapshot.textExcerpt}\n상호작용 요소:\n${JSON.stringify(snapshot.elements)}`
+        ? `현재 활성 페이지${visionCapture ? ` (첨부 스크린샷 해상도: ${visionCapture.width}x${visionCapture.height})` : ''}:\nURL: ${snapshot.url}\nTitle: ${snapshot.title}\n본문 발췌${snapshot.url === lastPromptUrl ? '(같은 페이지라 앞부분만)' : ''}:\n${snapshot.url === lastPromptUrl ? snapshot.textExcerpt.slice(0, 1500) : snapshot.textExcerpt}\n상호작용 요소(ref 역할 "글자" →링크):\n${compactElements(snapshot.elements)}`
         : '현재 활성 페이지가 내부 페이지(emergent://)입니다. 필요시 navigate 또는 switchTab을 사용하세요.',
       mcpTools.length > 0
         ? `사용 가능한 MCP 도구: ${JSON.stringify(
             mcpTools.length > 25
-              ? mcpTools.map((t) => ({
-                  serverId: t.serverId,
-                  name: t.name,
-                  description: t.description?.slice(0, 120),
-                }))
+              ? mcpTools.map((t) =>
+                  t.serverId === COMPUTER_MCP_SERVER_ID   // 컴퓨터 제어 도구는 인자 정보가 있어야 쓸 수 있다
+                    ? { serverId: t.serverId, name: t.name, description: t.description, inputSchema: t.inputSchema }
+                    : { serverId: t.serverId, name: t.name, description: t.description?.slice(0, 120) }
+                )
               : mcpTools.map((t) => ({
                   serverId: t.serverId,
                   name: t.name,
@@ -581,24 +745,36 @@ async function runLoop(
                 }))
           )}`
         : '',
-      historyLog.length > 0 ? `이전 실행 기록:\n${historyLog.join('\n')}` : '',
+      historyLog.length > 0 ? `이전 실행 기록${historyLog.length > 8 ? `(최근 8개, 앞선 ${historyLog.length - 8}개 생략)` : ''}:\n${historyLog.slice(-8).join('\n')}` : '',
     ]
       .filter(Boolean)
       .join('\n\n');
+    lastPromptUrl = snapshot?.url || '';
 
-    let plan: PlannedAgentAction;
-    try {
-      const raw = await callLLMVision(
-        WEB_AGENT_SYSTEM_PROMPT,
-        userPrompt,
-        visionCapture?.base64,
-        'image/jpeg'
-      );
-      const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
-      const body = (fenced ? fenced[1] : raw).trim();
-      plan = JSON.parse(body.slice(body.indexOf('{'), body.lastIndexOf('}') + 1)) as PlannedAgentAction;
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : String(err);
+    let plan!: PlannedAgentAction;
+    let parseErr = '';
+    for (let attempt = 0; attempt < 3; attempt++) {
+      try {
+        const raw = await callLLMVision(
+          WEB_AGENT_SYSTEM_PROMPT,
+          attempt === 0
+            ? userPrompt
+            : `${userPrompt}\n\n이전 응답을 JSON으로 파싱하지 못했습니다(${parseErr}). 설명 없이 유효한 JSON 객체 하나만 다시 출력하세요.`,
+          (screenShot ?? visionCapture)?.base64,
+          'image/jpeg',
+          cfg.stepModel
+        );
+        const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
+        const body = (fenced ? fenced[1] : raw).trim();
+        plan = JSON.parse(body.slice(body.indexOf('{'), body.lastIndexOf('}') + 1)) as PlannedAgentAction;
+        parseErr = '';
+        break;
+      } catch (err) {
+        parseErr = err instanceof Error ? err.message : String(err);
+      }
+    }
+    if (parseErr) {
+      const msg = parseErr;
       const errStep: WebAgentStep = {
         step: stepNum,
         thought: '행동 계획 파싱 실패',
@@ -631,13 +807,17 @@ async function runLoop(
       };
       steps.push(doneStep);
       onStep(doneStep);
-      return { ok: true, summary, steps };
+      const suggestions = (Array.isArray(plan.suggest) ? plan.suggest : []).filter((x): x is string => typeof x === 'string' && x.length <= 40).slice(0, 3);
+      return { ok: true, summary, steps, suggestions };
     }
 
     // Check if Level 2 permission approval is required
     const targetEl = snapshot?.elements.find((e) => e.ref === plan.ref);
+    const readOnlyComputer = plan.action === 'mcpTool' && plan.serverId === COMPUTER_MCP_SERVER_ID && COMPUTER_READONLY.has(plan.toolName || '');
     const needsApproval =
-      plan.action === 'mcpTool' ||
+      (plan.action === 'mcpTool' && !readOnlyComputer) ||
+      plan.risk === 'high' ||
+      (plan.action === 'siteTool' && SITE_TOOLS.some((t) => t.name === plan.toolName && t.risk === 'high')) ||
       (plan.action === 'type' && Boolean(plan.submit)) ||
       (plan.action === 'click' && SENSITIVE_ACTION_RE.test(targetEl?.text || ''));
 
@@ -657,10 +837,12 @@ async function runLoop(
         title:
           plan.action === 'mcpTool'
             ? `MCP 도구 실행 승인: ${plan.toolName}`
-            : `웹 민감 액션 승인: ${plan.action}`,
+            : plan.action === 'siteTool'
+              ? `사이트 도구 실행 승인: ${plan.toolName} ${JSON.stringify(plan.args || {})}`
+              : `웹 민감 액션 승인: ${plan.action}`,
         description: plan.thought,
         details: JSON.stringify(
-          plan.action === 'mcpTool'
+          plan.action === 'mcpTool' || plan.action === 'siteTool'
             ? { serverId: plan.serverId, toolName: plan.toolName, args: plan.args }
             : { action: plan.action, element: targetEl, text: plan.text, submit: plan.submit },
           null,
@@ -668,8 +850,10 @@ async function runLoop(
         ),
         scopeKey:
           plan.action === 'mcpTool'
-            ? `mcp:${plan.serverId}:${plan.toolName}`
-            : `web:${snapshot?.url ? new URL(snapshot.url).hostname : 'any'}:${plan.action}`,
+            ? `mcp:${plan.serverId}:${plan.toolName}${plan.serverId === COMPUTER_MCP_SERVER_ID ? ':' + JSON.stringify(plan.args || {}) : ''}` // 컴퓨터 제어는 '항상 허용'도 같은 명령에만 적용
+            : plan.action === 'siteTool'
+              ? `site:${plan.toolName}:${JSON.stringify(plan.args || {})}` // 머지는 PR마다 따로 승인
+              : `web:${snapshot?.url ? new URL(snapshot.url).hostname : 'any'}:${plan.action}`,
       });
 
       if (decision === 'deny') {
@@ -695,8 +879,8 @@ async function runLoop(
     let detail = '';
     try {
       if (opts?.visible && active?.wc) {
-        if ((plan.action === 'click' || plan.action === 'type') && plan.ref && /^e\d+$/.test(plan.ref)) {
-          await markTarget(active.wc, `(() => { const el = document.querySelector('[data-emergent-ref="${plan.ref}"]'); if (!el) return null; el.scrollIntoView({ block: 'center' }); return el.getBoundingClientRect(); })()`);
+        if (['click', 'type', 'hover', 'select', 'drag', 'scrollTo'].includes(plan.action) && plan.ref && REF_RE.test(plan.ref)) {
+          await markTarget(active.wc, `(() => { ${AGENT_PAGE_HELPERS_JS} const el = __find(${JSON.stringify(plan.ref)}); if (!el) return null; el.scrollIntoView({ block: 'center' }); return __rect(el); })()`);
         } else if (plan.action === 'clickPoint' && typeof plan.x === 'number' && typeof plan.y === 'number' && visionCapture) {
           const px = Math.max(0, Math.min(1, plan.x / visionCapture.width));
           const py = Math.max(0, Math.min(1, plan.y / visionCapture.height));
@@ -712,6 +896,17 @@ async function runLoop(
       } else if (plan.action === 'switchTab' && plan.tabId) {
         await controller.activateTab(plan.tabId);
         detail = `탭 전환: ${plan.tabId}`;
+      } else if (plan.action === 'siteTool' && plan.toolName) {
+        const tool = SITE_TOOLS.find((t) => t.name === plan.toolName);
+        if (!tool) {
+          detail = `siteTool 오류: 알 수 없는 도구 ${plan.toolName}`;
+        } else {
+          try {
+            detail = `siteTool ${tool.name} 결과: ${await tool.run(plan.args || {})}`;
+          } catch (e) {
+            detail = `siteTool 오류: ${e instanceof Error ? e.message : String(e)}`;
+          }
+        }
       } else if (plan.action === 'mcpTool' && plan.serverId && plan.toolName) {
         const res = await callMcpTool(plan.serverId, plan.toolName, plan.args || {});
         detail = res.ok
@@ -719,34 +914,108 @@ async function runLoop(
           : `MCP 오류: ${res.error}`;
       } else if (active?.wc) {
         if (plan.action === 'click' && plan.ref) {
-          if (!/^e\d+$/.test(plan.ref)) throw new Error(`유효하지 않은 요소 참조: ${plan.ref}`);
-          const refJson = JSON.stringify(plan.ref);
-          await active.wc.executeJavaScript(
-            `(() => { const el = document.querySelector('[data-emergent-ref=' + ${refJson} + ']'); if (!el) throw new Error('요소를 찾지 못했습니다.'); el.scrollIntoView({ block: 'center' }); el.click(); })()`,
-            true
-          );
-          detail = `클릭: [${plan.ref}] ${targetEl?.text || ''}`;
+          const wc = active.wc;
+          // 신뢰된 클릭을 먼저 시도하고, 실패하면 합성 click()으로 폴백
+          let trusted = false;
+          try {
+            trusted = await trustedClick(wc, plan.ref);
+          } catch {
+            trusted = false;
+          }
+          if (!trusted) {
+            await wc.executeJavaScript(refScript(plan.ref, `el.scrollIntoView({ block: 'center' }); el.click();`), true);
+          }
+          detail = `클릭${trusted ? '' : '(합성)'}: [${plan.ref}] ${targetEl?.text || ''}`;
         } else if (plan.action === 'type' && plan.ref) {
-          if (!/^e\d+$/.test(plan.ref)) throw new Error(`유효하지 않은 요소 참조: ${plan.ref}`);
-          const refJson = JSON.stringify(plan.ref);
-          const textJson = JSON.stringify(plan.text || '');
+          const wc = active.wc;
+          const text = plan.text || '';
           const shouldSubmit = Boolean(plan.submit);
-          await active.wc.executeJavaScript(
-            `(() => {
-              const el = document.querySelector('[data-emergent-ref=' + ${refJson} + ']');
-              if (!el) throw new Error('입력 요소를 찾지 못했습니다.');
+          // 네이티브 value setter(React 제어 입력 대응). contenteditable은 포커스+전체선택만 하고 insertText로 입력한다.
+          const editable = (await wc.executeJavaScript(
+            refScript(
+              plan.ref,
+              `el.scrollIntoView({ block: 'center' });
               el.focus();
-              el.value = ${textJson};
+              if (el.isContentEditable) { el.ownerDocument.execCommand('selectAll'); return true; }
+              const desc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value');
+              if (desc && desc.set) desc.set.call(el, ${JSON.stringify(text)}); else el.value = ${JSON.stringify(text)};
               el.dispatchEvent(new Event('input', { bubbles: true }));
               el.dispatchEvent(new Event('change', { bubbles: true }));
               if (${shouldSubmit}) {
                 el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
                 if (el.form) el.form.requestSubmit ? el.form.requestSubmit() : el.form.submit();
               }
-            })()`,
+              return false;`
+            ),
+            true
+          )) as boolean;
+          if (editable) {
+            await withAgentInput(wc, async () => {
+              if (text) await wc.insertText(text);
+              else wc.sendInputEvent({ type: 'keyDown', keyCode: 'Delete' });
+              if (shouldSubmit) {
+                wc.sendInputEvent({ type: 'keyDown', keyCode: 'Return' });
+                wc.sendInputEvent({ type: 'keyUp', keyCode: 'Return' });
+              }
+            });
+          }
+          detail = `입력: [${plan.ref}] "${plan.text}"${shouldSubmit ? ' + Enter' : ''}`;
+        } else if (plan.action === 'hover' && plan.ref) {
+          const wc = active.wc;
+          const c = await refCenter(wc, plan.ref);
+          if (c.ok) {
+            await withAgentInput(wc, async () => {
+              wc.sendInputEvent({ type: 'mouseMove', x: c.x - 1, y: c.y });
+              wc.sendInputEvent({ type: 'mouseMove', x: c.x, y: c.y });
+              await new Promise((r) => setTimeout(r, 250));
+            });
+          }
+          await wc.executeJavaScript(
+            refScript(plan.ref, `for (const t of ['pointerover', 'mouseover', 'mouseenter']) el.dispatchEvent(new MouseEvent(t, { bubbles: t !== 'mouseenter' }));`),
             true
           );
-          detail = `입력: [${plan.ref}] "${plan.text}"${shouldSubmit ? ' + Enter' : ''}`;
+          detail = `호버: [${plan.ref}] ${targetEl?.text || ''}`;
+        } else if (plan.action === 'select' && plan.ref) {
+          const picked = (await active.wc.executeJavaScript(
+            refScript(
+              plan.ref,
+              `if (el.tagName !== 'SELECT') throw new Error('select 요소가 아닙니다. 커스텀 드롭다운은 click으로 여세요.');
+              const want = ${JSON.stringify((plan.text || '').trim())};
+              const opts = Array.from(el.options);
+              const opt = opts.find((o) => o.value === want || o.label.trim() === want) || opts.find((o) => o.label.toLowerCase().includes(want.toLowerCase()));
+              if (!opt) throw new Error('옵션을 찾지 못했습니다: ' + want);
+              el.focus();
+              Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value').set.call(el, opt.value);
+              el.dispatchEvent(new Event('input', { bubbles: true }));
+              el.dispatchEvent(new Event('change', { bubbles: true }));
+              return opt.label.trim();`
+            ),
+            true
+          )) as string;
+          detail = `선택: [${plan.ref}] ${picked}`;
+        } else if (plan.action === 'drag' && plan.ref && plan.toRef) {
+          const wc = active.wc;
+          const to = await refCenter(wc, plan.toRef);
+          const from = await refCenter(wc, plan.ref);
+          if (!from.ok || !to.ok) throw new Error('드래그할 요소가 화면에 보이지 않거나 가려져 있습니다. scrollTo로 두 요소를 함께 보이게 하세요.');
+          await withAgentInput(wc, async () => {
+            wc.sendInputEvent({ type: 'mouseMove', x: from.x, y: from.y });
+            wc.sendInputEvent({ type: 'mouseDown', x: from.x, y: from.y, button: 'left', clickCount: 1 });
+            for (let i = 1; i <= 8; i++) {
+              wc.sendInputEvent({
+                type: 'mouseMove',
+                x: Math.round(from.x + ((to.x - from.x) * i) / 8),
+                y: Math.round(from.y + ((to.y - from.y) * i) / 8),
+                button: 'left',
+              });
+              await new Promise((r) => setTimeout(r, 25));
+            }
+            wc.sendInputEvent({ type: 'mouseUp', x: to.x, y: to.y, button: 'left', clickCount: 1 });
+          });
+          detail = `드래그: [${plan.ref}] → [${plan.toRef}]`;
+        } else if (plan.action === 'scrollTo' && plan.ref) {
+          await active.wc.executeJavaScript(refScript(plan.ref, `el.scrollIntoView({ block: 'center', inline: 'center' });`), true);
+          detail = `스크롤 이동: [${plan.ref}] ${targetEl?.text || ''}`;
         } else if (plan.action === 'clickPoint' && typeof plan.x === 'number' && typeof plan.y === 'number') {
           const sx = visionCapture && visionCapture.width > 0 ? plan.x / visionCapture.width : 0.5;
           const sy = visionCapture && visionCapture.height > 0 ? plan.y / visionCapture.height : 0.5;
@@ -802,7 +1071,19 @@ async function runLoop(
       };
       steps.push(doneStep);
       onStep(doneStep);
-      historyLog.push(`Step ${stepNum}: ${plan.action} -> ${detail}${urlDelta}`);
+      let noEffect = '';
+      if (snapshot && afterActive?.wc && ['click', 'clickPoint', 'type', 'navigate'].includes(plan.action)) {
+        const after = await inspectWebContents(afterActive.info.id, afterActive.wc).catch(() => null);
+        if (
+          after &&
+          after.url === snapshot.url &&
+          after.title === snapshot.title &&
+          after.textExcerpt === snapshot.textExcerpt
+        ) {
+          noEffect = ' (효과 없음: 다른 방법 시도)';
+        }
+      }
+      historyLog.push(`Step ${stepNum}: ${plan.action} -> ${detail}${urlDelta}${noEffect}`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       const failStep: WebAgentStep = {
@@ -819,8 +1100,8 @@ async function runLoop(
   }
 
   return {
-    ok: true,
-    summary: `최대 단계(${limit}단계)를 실행했습니다.\n${historyLog.slice(-3).join('\n')}`,
+    ok: false,
+    summary: `최대 단계(${limit}단계)에 도달했지만 목표를 끝내지 못했습니다.\n여기까지 한 일:\n${historyLog.slice(-5).join('\n') || '(없음)'}\n남은 일: 목표가 아직 완료되지 않았으니 위 상태에서 이어서 진행하세요.`,
     steps,
   };
 }

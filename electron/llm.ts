@@ -134,7 +134,7 @@ SANDBOX & LAYOUT RULES (CRITICAL):
 const FALLBACK_LATEST_MODELS: Record<LLMProvider, string[]> = {
   gemini: ['gemini-4-neon', 'gemini-4-carbon', 'gemini-3.8-flash', 'gemini-2.5-flash'],
   anthropic: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5', 'claude-sonnet-4-5'],
-  deepseek: ['deepseek-flash', 'deepseek-v4-pro'],
+  deepseek: ['deepseek-flash'],
   openai: ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-terra', 'gpt-5', 'gpt-4.1'],
   ollama: ['qwen2.5-coder:7b', 'llama3.3'],
   demo: ['built-in-demo'],
@@ -219,6 +219,7 @@ export async function fetchAvailableModels(
 }
 
 async function resolveModelName(provider: LLMProvider, configuredModel: string, apiKey: string, ollamaUrl?: string): Promise<string> {
+  if (provider === 'deepseek') return 'deepseek-flash'; // 딥시크는 flash만 쓴다(저장된 pro 설정도 무시)
   if (configuredModel && configuredModel !== 'auto') return configuredModel;
   const cacheKey = `${provider}:${apiKey.slice(-6)}:${ollamaUrl || ''}`;
   const cached = resolvedAutoModelCache.get(cacheKey);
@@ -583,7 +584,8 @@ export async function callLLMVision(
   systemPrompt: string,
   userPrompt: string,
   imageBase64?: string,
-  mimeType: 'image/jpeg' | 'image/png' = 'image/jpeg'
+  mimeType: 'image/jpeg' | 'image/png' = 'image/jpeg',
+  modelOverride?: string
 ): Promise<string> {
   if (!imageBase64) return callLLM(systemPrompt, userPrompt);
 
@@ -591,7 +593,7 @@ export async function callLLMVision(
   const apiKey = getResolvedApiKey();
   if (cfg.provider === 'demo') throw new Error('DEMO_MODE');
 
-  const model = await resolveModelName(cfg.provider, cfg.model, apiKey, cfg.ollamaUrl);
+  const model = await resolveModelName(cfg.provider, modelOverride || cfg.model, apiKey, cfg.ollamaUrl);
 
   try {
     if (cfg.provider === 'anthropic') {
@@ -602,7 +604,8 @@ export async function callLLMVision(
         body: JSON.stringify({
           model,
           max_tokens: 2048,
-          system: systemPrompt,
+          // 단계마다 같은 시스템 프롬프트를 캐시해 입력 비용을 줄인다
+          system: [{ type: 'text', text: systemPrompt, cache_control: { type: 'ephemeral' } }],
           messages: [
             {
               role: 'user',
@@ -744,8 +747,9 @@ export async function callLLMVision(
       );
       return text;
     }
-  } catch {
-    // Graceful fallback to text-only DOM snapshot if model does not support vision
+  } catch (err) {
+    // 비전 미지원(4xx 요청 오류)일 때만 텍스트로 재시도. 429·5xx·네트워크 오류는 재호출하면 요금만 두 번 나간다
+    if (!/\((400|415|422)\)/.test(err instanceof Error ? err.message : String(err))) throw err;
     return callLLM(systemPrompt, userPrompt);
   }
 

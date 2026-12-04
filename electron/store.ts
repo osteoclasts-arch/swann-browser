@@ -46,6 +46,7 @@ const HABITS_PATH = path.join(EMERGENT_HOME, 'habits.json');
 interface PersistedConfig {
   provider: LLMProvider;
   model: string;
+  stepModel?: string;
   vaultApiKeys?: Partial<Record<LLMProvider, string>>;
   encryptedApiKey?: string;
   plainApiKey?: string;
@@ -591,6 +592,7 @@ export function getLLMConfig(): LLMConfig {
     hasApiKey: conf.provider === 'ollama' || conf.provider === 'demo' ? true : Boolean(key),
     keyDecryptFailed,
     ollamaUrl: conf.ollamaUrl || 'http://localhost:11434',
+    stepModel: conf.stepModel || undefined,
   };
 }
 
@@ -601,6 +603,7 @@ export function saveLLMConfig(input: SaveLLMConfigInput): LLMConfig {
     provider: input.provider,
     model: input.model.trim() || DEFAULT_MODELS[input.provider],
     ollamaUrl: input.ollamaUrl?.trim() || prev.ollamaUrl || 'http://localhost:11434',
+    stepModel: input.stepModel === undefined ? prev.stepModel : input.stepModel.trim(),
     updateRepo: prev.updateRepo,
     blockedDomains: prev.blockedDomains,
     vaultApiKeys: { ...(prev.vaultApiKeys || {}) },
@@ -1378,4 +1381,37 @@ export function dismissHabitSuggestion(patternKey: string): void {
     state.dismissed.push(patternKey);
     writeHabits(state);
   }
+}
+
+// --- Secrets vault (passwords & API keys): local only, secrets never leave main process except via copy/fill ---
+export interface VaultEntry { id: string; kind: 'password' | 'apikey'; label: string; site?: string; username?: string }
+type VaultRow = VaultEntry & { secret: string };
+const SECRETS_PATH = path.join(EMERGENT_HOME, 'secrets.json');
+
+function readSecrets(): VaultRow[] {
+  try { return JSON.parse(fs.readFileSync(SECRETS_PATH, 'utf8')) as VaultRow[]; } catch { return []; }
+}
+function writeSecrets(rows: VaultRow[]) {
+  fs.mkdirSync(EMERGENT_HOME, { recursive: true });
+  fs.writeFileSync(SECRETS_PATH, JSON.stringify(rows), { encoding: 'utf8', mode: 0o600 });
+}
+export function listSecrets(): VaultEntry[] {
+  return readSecrets().map(({ secret: _s, ...pub }) => pub);
+}
+export function saveSecret(e: Omit<VaultEntry, 'id'> & { secret: string }): void {
+  if (!e.label.trim() || !e.secret) return;
+  const row: VaultRow = {
+    id: crypto.randomUUID(), kind: e.kind === 'apikey' ? 'apikey' : 'password',
+    label: e.label.trim(), site: e.site?.trim() || undefined, username: e.username?.trim() || undefined,
+    secret: encryptVaultSecret(e.secret),
+  };
+  writeSecrets([...readSecrets(), row]);
+}
+export function removeSecret(id: string): void {
+  writeSecrets(readSecrets().filter((r) => r.id !== id));
+}
+export function revealSecret(id: string, field: 'secret' | 'username' = 'secret'): string {
+  const r = readSecrets().find((x) => x.id === id);
+  if (!r) return '';
+  return field === 'username' ? r.username || '' : decryptVaultSecret(r.secret);
 }

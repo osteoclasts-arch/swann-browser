@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { app, BrowserWindow, clipboard, ipcMain, Menu, session, shell, WebContentsView } from 'electron';
+import { app, BrowserWindow, clipboard, ipcMain, Menu, session, shell, systemPreferences, WebContentsView } from 'electron';
 import {
   checkForOpenSourceUpdate,
   commitSnapshot,
@@ -37,9 +37,16 @@ import {
   setGeneStorageValue,
   setUpdateRepo,
   toggleGene,
+  listSecrets,
+  saveSecret,
+  removeSecret,
+  revealSecret,
 } from './store';
 import { askResearch } from './ask-engine';
-import { pairWithQR, startKantBridge } from './kant-bridge';
+import { pairWithQR, research, startKantBridge } from './kant-bridge';
+import { startAgentApi } from './agent-api';
+import { draftAsMe, teach, editLine, personaStatus } from './persona';
+import { isComputerMode, setComputerMode } from './computer-control';
 import {
   callLLM,
   classifyItems,
@@ -1020,6 +1027,7 @@ function installApplicationMenu() {
               { role: 'about' as const },
               { type: 'separator' as const },
               { label: 'KANT 연결 (아이폰으로 QR 찍기)…', click: () => void pairWithQR() },
+              { id: 'computer-mode', label: '컴퓨터 제어 모드 (KANT에서 파일·셸 사용)', type: 'checkbox' as const, checked: isComputerMode(), click: (m: Electron.MenuItem) => setComputerMode(m.checked) },
               { type: 'separator' as const },
               { role: 'hide' as const },
               { role: 'hideOthers' as const },
@@ -1317,6 +1325,37 @@ function registerIpcHandlers() {
     scheduleBroadcastTabs(true);
   });
 
+  // Touch ID로 잠금 해제, 5분간 유지. shortcut: Touch ID 없는 기기는 잠금 없이 통과(앱 수준 잠금일 뿐, 파일 암호화 키와는 별개)
+  let vaultUnlockedUntil = 0;
+  const unlockVault = async () => {
+    if (Date.now() < vaultUnlockedUntil) return true;
+    if (process.platform === 'darwin' && systemPreferences.canPromptTouchID()) {
+      try { await systemPreferences.promptTouchID('보관함의 비밀번호·API 키를 사용합니다'); } catch { return false; }
+    }
+    vaultUnlockedUntil = Date.now() + 5 * 60_000;
+    return true;
+  };
+  ipcMain.handle('vault:list', () => listSecrets());
+  ipcMain.handle('vault:save', (_e, entry) => saveSecret(entry));
+  ipcMain.handle('vault:remove', async (_e, id: string) => { if (await unlockVault()) removeSecret(id); });
+  // 클립보드 복사: 30초 뒤 (아직 그 값이면) 비운다
+  ipcMain.handle('vault:copy', async (_e, id: string, field?: 'secret' | 'username') => {
+    if (!(await unlockVault())) return;
+    const v = revealSecret(id, field);
+    if (!v) return;
+    clipboard.writeText(v);
+    setTimeout(() => { if (clipboard.readText() === v) clipboard.clear(); }, 30000);
+  });
+  // 현재 페이지의 커서 있는 입력칸에 바로 입력 (값은 렌더러를 거치지 않음)
+  ipcMain.handle('vault:fill', async (_e, id: string, field?: 'secret' | 'username') => {
+    if (!(await unlockVault())) return false;
+    const wc = tabs.get(activeTabId)?.view?.webContents;
+    const v = revealSecret(id, field);
+    if (!wc || !v) return false;
+    wc.focus();
+    wc.insertText(v);
+    return true;
+  });
   ipcMain.handle('downloads:list', () =>
     Array.from(downloadItems.values()).sort((a, b) => b.startedAt.localeCompare(a.startedAt)).slice(0, 30)
   );
@@ -1625,7 +1664,34 @@ function registerIpcHandlers() {
   });
 
   // 현재 페이지 대행: 사용자가 보는 탭을 직접 조작한다(조작 위치 표시, 사용자가 직접 입력하면 중단)
-  ipcMain.handle('web:runAgent', async (_e, goal: string, maxSteps = 8) => {
+  const steerQueue: string[] = [];
+  const takeSteer = () => steerQueue.splice(0);
+  ipcMain.handle('kant:link', () => pairWithQR());
+  ipcMain.handle('computer:getMode', () => isComputerMode());
+  ipcMain.handle('computer:setMode', (_e, on: boolean) => {
+    setComputerMode(Boolean(on));
+    const item = Menu.getApplicationMenu()?.getMenuItemById('computer-mode');
+    if (item) item.checked = isComputerMode();
+    return isComputerMode();
+  });
+  // 내 클론(KANT 두뇌·말투): 초안, 배운 것 폰으로 돌려보내기, 상태
+  ipcMain.handle('persona:draft', async (_e, request: string, to?: string) => {
+    if (typeof request !== 'string' || !request.trim()) return { ok: false, error: '무엇을 쓸지 알려 주세요' };
+    try { return { ok: true, ...(await draftAsMe(request.slice(0, 2000), typeof to === 'string' ? to.slice(0, 40) : '')) }; }
+    catch (e) { return { ok: false, error: (e as Error).message }; }
+  });
+  ipcMain.handle('persona:learnEdit', (_e, draft: string, final: string, audience?: string) => {
+    if (typeof draft !== 'string' || typeof final !== 'string' || !final.trim()) return false;
+    return teach({ lines: [editLine(draft.slice(0, 4000), final.slice(0, 4000), typeof audience === 'string' ? audience : '')] });
+  });
+  ipcMain.handle('persona:remember', (_e, note: string) => typeof note === 'string' && teach({ notes: [note.slice(0, 2000)] }));
+  ipcMain.handle('persona:status', () => personaStatus());
+  ipcMain.handle('web:steer', (_e, text: string) => {
+    if (typeof text === 'string' && text.trim()) steerQueue.push(text.trim().slice(0, 800));
+  });
+
+  ipcMain.handle('web:runAgent', async (_e, goal: string, maxSteps = 8, history?: string) => {
+    steerQueue.length = 0;
     return runWebAgentLoop(
       goal,
       maxSteps,
@@ -1651,7 +1717,7 @@ function registerIpcHandlers() {
       (step) => {
         mainWindow?.webContents.send('web:agentStep', step);
       },
-      { visible: true }
+      { visible: true, history, takeSteer }
     );
   });
 
@@ -1705,7 +1771,9 @@ function registerIpcHandlers() {
     goal: string,
     startUrl: string | undefined,
     maxSteps: number,
-    onStep?: (step: WebAgentStep) => void
+    onStep?: (step: WebAgentStep) => void,
+    history?: string,
+    steer?: () => string[]
   ): { job: BackgroundAgentJob; done: Promise<WebAgentResult> } => {
     const id = `bg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
     const active = tabs.get(activeTabId);
@@ -1801,7 +1869,7 @@ function registerIpcHandlers() {
             onStep?.(step);
             broadcastBackgroundJobs();
           },
-          { shouldAbort: () => entry.cancelled }
+          { shouldAbort: () => entry.cancelled, history, takeSteer: steer }
         );
 
         if (wcAlive()) job.currentUrl = bgView.webContents.getURL();
@@ -1837,9 +1905,15 @@ function registerIpcHandlers() {
   };
 
   // 사이트 채팅 패널의 백그라운드 실행: 결과를 기다려 돌려주고, 단계는 현재 페이지 모드와 같은 채널로 보낸다
-  ipcMain.handle('web:runAgentBackground', async (_e, goal: string, maxSteps = 8) => {
-    const { job, done } = startBackgroundJob(goal, undefined, maxSteps, (step) =>
-      mainWindow?.webContents.send('web:agentStep', step)
+  ipcMain.handle('web:runAgentBackground', async (_e, goal: string, maxSteps = 8, history?: string) => {
+    steerQueue.length = 0;
+    const { job, done } = startBackgroundJob(
+      goal,
+      undefined,
+      maxSteps,
+      (step) => mainWindow?.webContents.send('web:agentStep', step),
+      history,
+      takeSteer
     );
     panelBgJobId = job.id;
     const res = await done;
@@ -1868,8 +1942,14 @@ function registerIpcHandlers() {
 
   // KANT(아이폰)가 맡긴 일: 웹 작업은 위의 백그라운드 에이전트로, 조사는 리서치 엔진으로 (kant-bridge.ts)
   startKantBridge({
-    browser: async (goal) => {
+    browser: async (goal, onCapture) => {
       const { job, done } = startBackgroundJob(goal, undefined, 15);
+      onCapture(async () => {
+        const v = backgroundJobs.get(job.id)?.view;
+        if (!v || v.webContents.isDestroyed()) return '';
+        // 폰 화면에 맞춰 줄인다: 한 장 50KB 안팎
+        return (await v.webContents.capturePage()).resize({ width: 900 }).toJPEG(55).toString('base64');
+      });
       const res = await done;
       return { ok: res.ok, result: [res.summary || res.error || '', job.currentUrl ? `마지막 페이지: ${job.currentUrl}` : ''].filter(Boolean).join('\n\n') };
     },
@@ -1877,6 +1957,40 @@ function registerIpcHandlers() {
       const key = getLLMConfig().provider === 'deepseek' ? getResolvedApiKey() : '';
       return key ? { DEEPSEEK_API_KEY: key } : {};
     },
+  });
+
+  // 터미널 에이전트(Claude Code·Codex)용 `swann` CLI 통로: 127.0.0.1 + 토큰 파일 (agent-api.ts)
+  startAgentApi({
+    state: () => ({ tabs: tabOrder.map((id) => tabs.get(id)!.info), activeTabId }),
+    wc: (id) => {
+      const tab = tabs.get(id || activeTabId);
+      if (!tab || tab.info.url.startsWith('emergent://')) return null;
+      const view = ensureTabView(tab);
+      if (!tab.loadedUrl) { tab.loadedUrl = tab.info.url; view.webContents.loadURL(tab.info.url).catch(() => {}); }
+      return { id: tab.info.id, wc: view.webContents };
+    },
+    open: (url) => createTab(url),
+    navigate: (id, url) => navigateTab(id, url),
+    activate: (id) => {
+      const tab = tabs.get(id);
+      if (!tab) return;
+      activeTabId = id;
+      tab.lastActiveAt = Date.now();
+      syncActiveView();
+      scheduleBroadcastTabs(true);
+    },
+    close: (id) => closeTab(id),
+    requestPermission: (req) => {
+      // 사용자는 터미널을 보고 있다: 권한 창이 보이게 브라우저를 앞으로
+      if (mainWindow && !mainWindow.isDestroyed()) { mainWindow.show(); app.focus({ steal: true }); }
+      return requestUserPermission(req);
+    },
+    exec: async (goal, startUrl) => {
+      const { job, done } = startBackgroundJob(goal, startUrl, 15);
+      const res = await done;
+      return { ok: res.ok, result: [res.summary || res.error || '', job.currentUrl ? `마지막 페이지: ${job.currentUrl}` : ''].filter(Boolean).join('\n\n') };
+    },
+    research,
   });
 
   // --- Live Webpage <-> UI Gene Bidirectional Bridge (sensitive-domain guarded) ---

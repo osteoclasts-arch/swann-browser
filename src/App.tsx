@@ -148,6 +148,10 @@ export const App: React.FC = () => {
   const [draggingTabId, setDraggingTabId] = useState<string | null>(null);
   const [downloads, setDownloads] = useState<DownloadItemInfo[]>([]);
   const [downloadsOpen, setDownloadsOpen] = useState(false);
+  const [vaultOpen, setVaultOpen] = useState(false);
+  const [vaultItems, setVaultItems] = useState<Awaited<ReturnType<typeof window.emergent.vault.list>>>([]);
+  const [vaultForm, setVaultForm] = useState({ kind: 'password' as 'password' | 'apikey', label: '', site: '', username: '', secret: '' });
+  const refreshVault = () => window.emergent.vault.list().then(setVaultItems).catch(() => {});
   const [adBlock, setAdBlock] = useState<AdBlockStatus>({ enabled: true, blockedCount: 0 });
   const [showBookmarksBar, setShowBookmarksBar] = useState(true);
   const [addressInput, setAddressInput] = useState('');
@@ -234,6 +238,10 @@ export const App: React.FC = () => {
   const [agentIntervalMin, setAgentIntervalMin] = useState(0);
   // Site Agent: persistent side panel (Aside-style) that works on the current page
   const [siteAgentOpen, setSiteAgentOpen] = useState(false);
+  const [computerMode, setComputerMode] = useState(false);
+  useEffect(() => {
+    void window.emergent.computer.getMode().then(setComputerMode);
+  }, []);
   const [siteAgentGoal, setSiteAgentGoal] = useState('');
   const [siteAgentNeedsKey, setSiteAgentNeedsKey] = useState(false);
   const [sideMode, setSideMode] = useState<'search' | 'ask'>('ask');
@@ -241,6 +249,10 @@ export const App: React.FC = () => {
   const [sideIdeaBusy, setSideIdeaBusy] = useState(false);
   const [sideAsked, setSideAsked] = useState('');
   const [sideStatus, setSideStatus] = useState('');
+  const [sideSuggest, setSideSuggest] = useState<string[]>([]);
+  const siteTurnsRef = useRef<Array<{ goal: string; summary: string; url: string }>>([]);
+  const lastDraftRef = useRef<{ text: string; audience: string } | null>(null); // 내 말투 초안: 바로 다음 "고친 거: …"가 말투 학습이 된다
+  const [steerSent, setSteerSent] = useState<string[]>([]);
   // 어디서 작업할지: 뒤에서(보이지 않는 페이지, 화면 그대로) / 이 페이지(보고 있는 탭을 대신 조작) / 자동
   const [runWhere, setRunWhere] = useState<'auto' | 'background' | 'here'>('auto');
   const [bgResultUrl, setBgResultUrl] = useState('');
@@ -250,6 +262,7 @@ export const App: React.FC = () => {
   const [quickProvider, setQuickProvider] = useState<Exclude<LLMProvider, 'demo'>>('deepseek');
   const [quickModel, setQuickModel] = useState('auto');
   const [quickModels, setQuickModels] = useState<string[]>([]);
+  const [quickStepModel, setQuickStepModel] = useState<string | null>(null); // null = 건드리지 않음
   const [quickRecommended, setQuickRecommended] = useState('');
   const [quickApiKey, setQuickApiKey] = useState('');
 
@@ -909,9 +922,73 @@ export const App: React.FC = () => {
     return /^\s*C/i.test(out) ? 'idea' : /^\s*D/i.test(out) ? 'evolve' : 'task';
   };
 
-  const runSiteAgent = async () => {
-    const goal = siteAgentGoal.trim();
-    if (!goal || agentRunning) return;
+  const runSiteAgent = async (override?: string) => {
+    const goal = (override ?? siteAgentGoal).trim();
+    if (!goal) return;
+    if (agentRunning) {
+      await window.emergent.web.steerAgent(goal);
+      setSteerSent((p) => [...p, goal]);
+      setSiteAgentGoal('');
+      return;
+    }
+    // "KANT 연결해줘"는 에이전트를 돌리지 않고 QR 창을 띄워 바로 연결한다
+    // 아이폰 연결 = KANT 앱 연결. 블루투스·에어드롭·USB로 연결하라는 말이면 제외
+    if (/(kant|칸트|아이폰|iphone|폰)/i.test(goal) && /(연결|붙여|link|페어링)/i.test(goal) && !/(블루투스|bluetooth|에어드롭|airdrop|usb|케이블|미러링)/i.test(goal)) {
+      setSideAsked(goal);
+      setSiteAgentGoal('');
+      setAgentSteps([]);
+      setSideIdea(null);
+      setSideSuggest([]);
+      setAgentSummary('QR 창을 띄웠어요. 아이폰 기본 카메라로 찍고 KANT에서 "연결"을 눌러 주세요.');
+      const ok = await window.emergent.kant.link();
+      setAgentSummary(ok ? 'KANT와 연결했어요. 이제 아이폰 KANT가 맡긴 조사·웹 작업을 이 브라우저에서 실행해요.' : '연결하지 않고 QR 창이 닫혔어요. 다시 시키면 새 QR을 띄워요.');
+      return;
+    }
+    // 내 클론(KANT 두뇌·말투): 초안 → "고친 거: …"는 폰의 말투 학습으로, "기억해: …"는 폰의 두뇌로 간다(iCloud Drive)
+    const fixed = goal.match(/^(?:고친\s*(?:거|글|본)?|수정본|최종본?|이렇게\s*보냈(?:어)?)\s*[:：]\s*([\s\S]+)/);
+    const memo = goal.match(/^(?:기억해(?:\s*둬)?|내\s*클론에\s*(?:넣어|기억해))\s*[:：]\s*([\s\S]+)/);
+    const draftAsk = /(내\s*말투|초안|답장|문자|카톡)/.test(goal) && /(써|쓰|작성|만들|적어)/.test(goal);
+    if ((fixed && lastDraftRef.current) || memo || draftAsk) {
+      setSideAsked(goal);
+      setSiteAgentGoal('');
+      setAgentSteps([]);
+      setSideIdea(null);
+      setSideSuggest([]);
+      if (fixed && lastDraftRef.current) {
+        const ok = await window.emergent.persona.learnEdit(lastDraftRef.current.text, fixed[1].trim(), lastDraftRef.current.audience);
+        lastDraftRef.current = null;
+        setAgentSummary(ok ? '고친 글을 내 말투로 배워 두라고 KANT에 보냈어요. 폰에서 KANT를 열면 반영되고, 이 브라우저 초안에는 지금부터 써요.' : '고친 글을 KANT로 보내지 못했어요.');
+        return;
+      }
+      if (memo) {
+        const ok = await window.emergent.persona.remember(memo[1].trim());
+        setAgentSummary(ok ? 'KANT 클론에 넣으라고 보냈어요. 폰에서 KANT를 열면 두뇌에 정리돼요.' : 'KANT로 보내지 못했어요.');
+        return;
+      }
+      setAgentRunning(true);
+      setAgentSummary('');
+      setSideStatus('내 말투로 쓰는 중');
+      const to = goal.match(/([가-힣A-Za-z0-9]{1,10}?)\s*(?:한테|에게|께)(?=[\s,.]|$)/)?.[1] ?? '';
+      const r = await window.emergent.persona.draft(goal, to);
+      setAgentRunning(false);
+      setSideStatus('');
+      if (!r.ok) {
+        setSiteAgentGoal(goal);
+        if (/AI 연결|API 키/.test(r.error)) setSiteAgentNeedsKey(true);
+        setAgentSummary(r.error);
+        return;
+      }
+      lastDraftRef.current = { text: r.text, audience: r.audience };
+      siteTurnsRef.current.push({ goal, summary: r.text, url: '' });
+      setAgentSummary(
+        r.text +
+          '\n\n— 고쳐서 보냈다면 "고친 거: (보낸 글)"이라고 알려 주세요. 내 말투로 배워 둬요.' +
+          (r.thin ? '\n(내 말투 표본이 아직 적어요. 카톡 대화나 평소 쓴 글을 더 넣으면 더 닮아져요.)' : '')
+      );
+      return;
+    }
+    setSteerSent([]);
+    setSideSuggest([]);
     setAgentRunning(true);
     setAgentSteps([]);
     setAgentSummary('');
@@ -954,11 +1031,15 @@ export const App: React.FC = () => {
         ? `[검색 모드] 페이지에서 클릭·입력·제출 같은 변경은 하지 말고, 지금 페이지와 필요하면 웹 검색으로 정보를 찾아 출처와 함께 답하세요.\n요청: ${goal}`
         : goal;
     const steps = kind === 'search' ? 8 : 15;
+    const history = siteTurnsRef.current
+      .slice(-3)
+      .map((t) => `사용자: ${t.goal.slice(0, 800)}\n에이전트: ${t.summary.slice(0, 800)}${t.url ? `\n마지막 URL: ${t.url}` : ''}`)
+      .join('\n---\n');
     let res;
     if (here) {
-      res = await window.emergent.web.runAgent(task, steps);
+      res = await window.emergent.web.runAgent(task, steps, history || undefined);
     } else {
-      res = await window.emergent.web.runAgentBackground(task, steps);
+      res = await window.emergent.web.runAgentBackground(task, steps, history || undefined);
       if (res.finalUrl && /^https?:/i.test(res.finalUrl)) setBgResultUrl(res.finalUrl);
     }
     setAgentRunning(false);
@@ -966,6 +1047,26 @@ export const App: React.FC = () => {
     if (!res.ok) setSiteAgentGoal(goal);
     if (res.needsApiKey) setSiteAgentNeedsKey(true);
     setAgentSummary(res.ok ? res.summary : res.error || res.summary || '에이전트 실행이 중단되었습니다.');
+    if (res.ok && res.summary) {
+      siteTurnsRef.current.push({ goal, summary: res.summary, url: ('finalUrl' in res ? String(res.finalUrl || '') : '') });
+      setSideSuggest(res.suggestions ?? []);
+    }
+  };
+
+  const newSideChat = () => {
+    siteTurnsRef.current = [];
+    setSteerSent([]);
+    if (agentRunning) window.emergent.web.stopAgent();
+    setAgentRunning(false);
+    setAgentSteps([]);
+    setAgentSummary('');
+    setSideIdea(null);
+    setSideSuggest([]);
+    setSideAsked('');
+    setSideStatus('');
+    setBgResultUrl('');
+    setSiteAgentGoal('');
+    setSiteAgentNeedsKey(false);
   };
 
   // Opens the Ask agents window with the API key form forced visible (also when provider is 'demo').
@@ -981,6 +1082,7 @@ export const App: React.FC = () => {
       provider: quickProvider,
       model: quickModel || 'auto',
       apiKey: quickApiKey.trim() || undefined,
+      stepModel: quickStepModel ?? undefined,
     });
     setQuickApiKey('');
     setShowKeyConnect(false);
@@ -1317,6 +1419,18 @@ export const App: React.FC = () => {
           <span>사이트 채팅</span>
         </button>
 
+        {/* 컴퓨터 제어 모드: 사람만 켠다(에이전트는 이 스위치를 못 누른다). 켜면 KANT에서 맥의 파일·셸·화면을 쓸 수 있다 */}
+        <button
+          className={`ask-agents-pill ${computerMode ? 'active-mode' : ''}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            void window.emergent.computer.setMode(!computerMode).then(setComputerMode);
+          }}
+          title="컴퓨터 제어 모드: 켜면 KANT에서 이 맥의 파일·셸·화면을 쓸 수 있어요"
+        >
+          <span>{computerMode ? '제어 모드 켜짐' : '제어 모드'}</span>
+        </button>
+
         {/* Unified Utility Capsule */}
         <div className="toolbar-capsule">
           <button
@@ -1411,6 +1525,15 @@ export const App: React.FC = () => {
             차단 {adBlock.blockedCount > 0 ? adBlock.blockedCount : ''}
           </button>
 
+          <button
+            className={`capsule-action-btn ${vaultOpen ? 'active' : ''}`}
+            style={{ padding: '0 8px', fontSize: 11 }}
+            onClick={(e) => { e.stopPropagation(); setVaultOpen((v) => !v); refreshVault(); }}
+            title="비밀번호·API 키 보관함 (이 기기에만 암호화 저장)"
+          >
+            보관함
+          </button>
+
           {downloads.length > 0 && (
             <button
               className={`capsule-action-btn ${downloadsOpen ? 'active' : ''}`}
@@ -1470,6 +1593,51 @@ export const App: React.FC = () => {
           >
             ×
           </button>
+        </div>
+      )}
+
+      {vaultOpen && (
+        <div className="proactive-ribbon" style={{ flexDirection: 'column', alignItems: 'stretch', gap: 6 }}>
+          <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
+            <strong style={{ fontSize: 12 }}>보관함</strong>
+            <span style={{ fontSize: 11, color: 'var(--muted)', flex: 1 }}>이 기기에만 암호화 저장 · 서버로 전송 안 됨 · 복사한 값은 30초 후 지워짐 · 입력은 페이지의 커서 위치에 들어감</span>
+            <button className="gene-mini-btn" onClick={() => setVaultOpen(false)}>닫기</button>
+          </div>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+            <select value={vaultForm.kind} onChange={(e) => setVaultForm({ ...vaultForm, kind: e.target.value as 'password' | 'apikey' })}>
+              <option value="password">비밀번호</option>
+              <option value="apikey">API 키</option>
+            </select>
+            <input placeholder="이름 (예: 네이버)" value={vaultForm.label} onChange={(e) => setVaultForm({ ...vaultForm, label: e.target.value })} />
+            <input placeholder="사이트 (선택)" value={vaultForm.site} onChange={(e) => setVaultForm({ ...vaultForm, site: e.target.value })} />
+            {vaultForm.kind === 'password' && (
+              <input placeholder="아이디" value={vaultForm.username} onChange={(e) => setVaultForm({ ...vaultForm, username: e.target.value })} />
+            )}
+            <input type="password" placeholder={vaultForm.kind === 'apikey' ? 'API 키' : '비밀번호'} value={vaultForm.secret} onChange={(e) => setVaultForm({ ...vaultForm, secret: e.target.value })} />
+            <button
+              className="gene-mini-btn"
+              disabled={!vaultForm.label.trim() || !vaultForm.secret}
+              onClick={async () => {
+                await window.emergent.vault.save(vaultForm);
+                setVaultForm({ ...vaultForm, label: '', site: '', username: '', secret: '' });
+                refreshVault();
+              }}
+            >
+              저장
+            </button>
+          </div>
+          {vaultItems.map((it) => (
+            <div key={it.id} style={{ display: 'flex', gap: 6, alignItems: 'center', fontSize: 12 }}>
+              <span style={{ flex: 1 }}>
+                {it.kind === 'apikey' ? '🔑' : '🔒'} {it.label}
+                {it.site ? ` · ${it.site}` : ''}{it.username ? ` · ${it.username}` : ''}
+              </span>
+              {it.username && <button className="gene-mini-btn" onClick={() => window.emergent.vault.fill(it.id, 'username')}>아이디 입력</button>}
+              <button className="gene-mini-btn" onClick={() => window.emergent.vault.fill(it.id)}>{it.kind === 'apikey' ? '키 입력' : '비번 입력'}</button>
+              <button className="gene-mini-btn" onClick={() => window.emergent.vault.copy(it.id)}>복사</button>
+              <button className="gene-mini-btn" onClick={async () => { if (confirm(`'${it.label}' 삭제할까요?`)) { await window.emergent.vault.remove(it.id); refreshVault(); } }}>삭제</button>
+            </div>
+          ))}
         </div>
       )}
 
@@ -2122,6 +2290,9 @@ export const App: React.FC = () => {
           <aside className="site-agent">
             <div className="site-agent-head">
               <strong>사이트 채팅</strong>
+              <button className="gene-mini-btn" style={{ marginLeft: 'auto', marginRight: 8 }} onClick={newSideChat} title="새 채팅">
+                + 새 채팅
+              </button>
               <button className="gene-mini-btn" onClick={() => setSiteAgentOpen(false)} title="닫기">
                 ×
               </button>
@@ -2193,12 +2364,18 @@ export const App: React.FC = () => {
                   </div>
                 </div>
               ))}
+              {steerSent.map((t, i) => (
+                <div key={i} className="site-agent-detail">추가 지시: {t}</div>
+              ))}
               {agentSummary && <div className="site-agent-summary"><Md text={agentSummary} /></div>}
               {bgResultUrl && !agentRunning && (
                 <button type="button" className="btn" onClick={() => window.emergent.tabs.create(bgResultUrl)}>
                   작업한 페이지를 탭으로 열기
                 </button>
               )}
+              {!agentRunning && sideSuggest.map((q) => (
+                <button key={q} type="button" className="btn" onClick={() => runSiteAgent(q)}>{q}</button>
+              ))}
               {siteAgentNeedsKey && (
                 <button type="button" className="btn" onClick={openKeyConnect}>API 키 연결하기</button>
               )}
@@ -2221,17 +2398,15 @@ export const App: React.FC = () => {
                 }}
                 placeholder={sideMode === 'search' ? '찾을 정보를 입력' : '질문이나 할 일을 입력'}
                 rows={3}
-                disabled={agentRunning}
               />
-              {agentRunning ? (
+              {agentRunning && (
                 <button type="button" className="btn" onClick={() => window.emergent.web.stopAgent()}>
                   중지
                 </button>
-              ) : (
-                <button type="submit" className="btn" disabled={!siteAgentGoal.trim()}>
-                  실행
-                </button>
               )}
+              <button type="submit" className="btn" disabled={!siteAgentGoal.trim()}>
+                {agentRunning ? '추가 지시' : '실행'}
+              </button>
             </form>
           </aside>
         )}
@@ -2700,6 +2875,17 @@ export const App: React.FC = () => {
                     연결 & 실행
                   </button>
                 </div>
+                <select
+                  value={quickStepModel ?? llmConfig?.stepModel ?? ''}
+                  onChange={(e) => setQuickStepModel(e.target.value)}
+                  title="에이전트가 클릭·입력을 정하는 단계에 쓸 모델. 가벼운 모델을 고르면 비용이 줄어듭니다."
+                  style={{ height: 34, padding: '0 10px', borderRadius: 999, border: '1px solid rgba(255, 255, 255, 0.92)', background: 'rgba(255, 255, 255, 0.85)', color: 'var(--text)', fontSize: 12.5 }}
+                >
+                  <option value="">단계 판단 모델: 기본 모델과 같음</option>
+                  {quickModels.map((m) => (
+                    <option key={m} value={m}>단계 판단 모델: {m}</option>
+                  ))}
+                </select>
               </form>
             )}
 

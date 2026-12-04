@@ -13,6 +13,7 @@ import { spawn } from 'node:child_process';
 import { app, BrowserWindow, dialog } from 'electron';
 import QRCode from 'qrcode';
 import { isHumanCheckPage } from './web-agent';
+import { jobContext } from './computer-control';
 
 const RELAY = 'https://vnjcnqegufqpwetomxnj.supabase.co/functions/v1/relay';
 const RESEARCH = process.env.SWANN_RESEARCH || path.join(os.homedir(), 'Documents/코딩/swann 클로드/research/research.py');
@@ -20,7 +21,9 @@ const keyFile = () => path.join(app.getPath('userData'), 'kant-bridge.json');
 
 type Job = { id: string; kind: 'research' | 'browser'; goal: string };
 type Run = { ok: boolean; result: string };
-export type BridgeDeps = { browser: (goal: string) => Promise<Run>; env: () => Record<string, string> };
+/** capture: 지금 작업 중인 브라우저 화면(base64 JPEG). 폰에서 '실시간 화면 보기'를 펼쳤을 때만 불린다. */
+export type Capture = () => Promise<string>;
+export type BridgeDeps = { browser: (goal: string, onCapture: (c: Capture) => void) => Promise<Run>; env: () => Record<string, string> };
 
 const readKey = (): string => {
   try {
@@ -110,12 +113,51 @@ async function loop(): Promise<void> {
   }
 }
 
-async function handle(job: Job): Promise<void> {
-  let out: Run;
+const MAX_FILE = 25 * 1024 * 1024;   // shortcut: 한 번에 통째로 올린다, 더 큰 파일은 서버가 받는 방식(분할)을 정한 뒤 늘린다
+
+/** 파일을 이 작업의 첨부로 서버에 올린다. 폰의 KANT 채팅에 나타난다. */
+async function uploadFile(jobId: string, file: string): Promise<string> {
+  const st = fs.statSync(file);
+  if (!st.isFile()) throw new Error('파일이 아니에요(폴더는 보낼 수 없어요).');
+  if (st.size > MAX_FILE) throw new Error('25MB보다 큰 파일은 아직 보낼 수 없어요.');
+  const r = await fetch(`${RELAY}/mac/file/${jobId}`, {
+    method: 'POST',
+    headers: { 'x-mac-key': readKey(), 'x-file-name': encodeURIComponent(path.basename(file)) },
+    body: fs.readFileSync(file),
+    signal: AbortSignal.timeout(120_000),
+  });
+  if (!r.ok) throw new Error(`서버가 파일을 받지 않았어요 (${r.status})`);
+  return `${path.basename(file)} 을(를) KANT 채팅으로 보냈어요.`;
+}
+
+/** 폰이 시키지 않아도 이 맥이 먼저 KANT로 파일을 보낸다(swann send-to-phone). 서버에 일을 하나 만들고, 파일을 붙이고, 끝낸다. */
+export async function sendToPhone(files: string[], note = ''): Promise<string> {
+  if (!readKey()) throw new Error('아직 KANT와 연결되지 않았어요. 메뉴 Swann Browser → "KANT 연결"로 먼저 연결해 주세요.');
+  if (!files.length) throw new Error('보낼 파일을 하나 이상 주세요.');
+  if (files.length > 10) throw new Error('한 번에 10개까지 보낼 수 있어요.');
+  for (const f of files) if (!fs.statSync(f, { throwIfNoEntry: false })?.isFile()) throw new Error(`파일을 찾지 못했어요: ${f}`);
+  const { id } = (await call('/mac/push', { note })) as { id: string };
+  let out: Run = { ok: true, result: note };
   try {
-    out = job.kind === 'research' ? await research(job.goal) : await deps!.browser(job.goal);
+    for (const f of files) await uploadFile(id, f);
   } catch (e) {
     out = { ok: false, result: e instanceof Error ? e.message : String(e) };
+  }
+  await call(`/mac/result/${id}`, out);
+  if (!out.ok) throw new Error(out.result);
+  return `${files.map((f) => path.basename(f)).join(', ')} 을(를) KANT로 보냈어요.`;
+}
+
+async function handle(job: Job): Promise<void> {
+  let out: Run;
+  const live = { capture: null as Capture | null, running: true };
+  if (job.kind === 'browser') void stream(job.id, live);
+  try {
+    out = job.kind === 'research' ? await research(job.goal) : await jobContext.run({ upload: (f) => uploadFile(job.id, f) }, () => deps!.browser(job.goal, (c) => (live.capture = c)));
+  } catch (e) {
+    out = { ok: false, result: e instanceof Error ? e.message : String(e) };
+  } finally {
+    live.running = false;
   }
   for (let i = 0; i < 3; i++) {
     try {
@@ -124,6 +166,20 @@ async function handle(job: Job): Promise<void> {
     } catch {
       await new Promise((r) => setTimeout(r, 5_000));
     }
+  }
+}
+
+/** 폰이 보고 있는 동안만 화면을 보낸다. 안 볼 때는 화면 없이 "보고 있나?"만 가끔 묻는다. */
+async function stream(id: string, live: { capture: Capture | null; running: boolean }): Promise<void> {
+  let watch = false;
+  while (live.running) {
+    const frame: string = watch && live.capture ? await live.capture().catch(() => '') : '';
+    try {
+      watch = (await call(`/mac/frame/${id}`, frame ? { frame } : {})).watch === true;
+    } catch {
+      watch = false;
+    }
+    await new Promise((r) => setTimeout(r, watch ? 700 : 2500));
   }
 }
 

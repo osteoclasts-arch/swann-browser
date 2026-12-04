@@ -1,0 +1,246 @@
+// 터미널 에이전트(Claude Code·Codex)가 `swann` CLI로 이 브라우저를 조종하는 통로. Aside의 CLI와 같은 자리.
+//  - 앱이 켜져 있을 때만, 이 맥 안에서만: 127.0.0.1의 임의 포트 + 매번 새로 만드는 토큰. 둘 다 ~/.swann-browser/agent.json(0600)에 적고 끌 때 지운다.
+//  - 사용자 탭을 그대로 쓴다(로그인 상태 그대로). 은행·로그인 같은 민감 사이트는 읽지도 조작하지도 않는다(웹 에이전트와 같은 규칙).
+//  - 결제·전송·삭제처럼 되돌릴 수 없는 클릭, 폼 제출, 카드번호처럼 보이는 입력은 앱의 권한 창을 거친다. 비밀번호 칸에는 입력하지 않는다.
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import http from 'node:http';
+import crypto from 'node:crypto';
+import { app, type WebContents } from 'electron';
+import type { PermissionDecision, PermissionRequest, TabInfo } from '../shared/types';
+import { inspectWebContents, isSensitiveDomain, maskSensitiveText, markTarget, refScript, trustedClick, SENSITIVE_ACTION_RE } from './web-agent';
+import { getBlockedDomains } from './store';
+import { sendToPhone } from './kant-bridge';
+
+export const AGENT_FILE = path.join(os.homedir(), '.swann-browser', 'agent.json');
+
+export type AgentApiDeps = {
+  state: () => { tabs: TabInfo[]; activeTabId: string };
+  /** 탭의 WebContents(뷰가 없으면 만든다). id를 빼면 활성 탭. */
+  wc: (id?: string) => { id: string; wc: WebContents } | null;
+  open: (url: string) => TabInfo;
+  navigate: (id: string, url: string) => void;
+  activate: (id: string) => void;
+  close: (id: string) => void;
+  /** 권한 창을 띄우기 전에 창을 앞으로 가져온다 */
+  requestPermission: (req: Omit<PermissionRequest, 'id'>) => Promise<PermissionDecision>;
+  exec: (goal: string, startUrl?: string) => Promise<{ ok: boolean; result: string }>;
+  research: (q: string) => Promise<{ ok: boolean; result: string }>;
+};
+
+type Args = Record<string, unknown> & { cmd?: string; tab?: string };
+const str = (v: unknown) => (typeof v === 'string' ? v : v == null ? '' : String(v));
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const SENSITIVE_MSG = '민감한 사이트(은행·결제·로그인)라 읽거나 조작하지 않아요. 이 단계는 사용자에게 Swann 창에서 직접 해 달라고 하세요.';
+
+async function waitLoad(wc: WebContents, ms = 15_000): Promise<void> {
+  if (!wc.isLoading()) await sleep(300); // loadURL 직후엔 아직 isLoading이 false일 수 있다
+  const end = Date.now() + ms;
+  while (wc.isLoading() && Date.now() < end) await sleep(150);
+}
+
+export function startAgentApi(d: AgentApiDeps): void {
+  const token = crypto.randomBytes(24).toString('hex');
+
+  const target = (a: Args) => {
+    const t = d.wc(a.tab ? str(a.tab) : undefined);
+    if (!t) throw new Error(a.tab ? `탭을 찾지 못했어요: ${a.tab}` : '열린 탭이 없어요. 먼저 `swann open <url>`');
+    return t;
+  };
+  const guard = (wc: WebContents) => {
+    if (isSensitiveDomain(wc.getURL(), getBlockedDomains())) throw new Error(SENSITIVE_MSG);
+  };
+  const ask = async (wc: WebContents, action: string, description: string, details: unknown) => {
+    let host = 'any';
+    try { host = new URL(wc.getURL()).hostname; } catch { /* about:blank 등 */ }
+    const decision = await d.requestPermission({
+      riskLevel: 2,
+      category: 'web-action',
+      title: `터미널 에이전트의 민감 액션 승인: ${action} (${host})`,
+      description,
+      details: JSON.stringify(details, null, 2),
+      scopeKey: `cli:${host}:${action}`,
+    });
+    if (decision === 'deny') throw new Error('사용자가 Swann 권한 창에서 거부했어요. 이 단계는 하지 마세요.');
+  };
+  const elInfo = (wc: WebContents, ref: string) =>
+    wc.executeJavaScript(
+      refScript(ref, `return { text: (el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('title') || '').replace(/\\s+/g, ' ').trim().slice(0, 120), type: (el.getAttribute('type') || '').toLowerCase(), auto: (el.getAttribute('autocomplete') || '').toLowerCase(), form: !!(el.form || el.closest('form')), tag: el.tagName.toLowerCase() };`),
+      true
+    ) as Promise<{ text: string; type: string; auto: string; form: boolean; tag: string }>;
+  const mark = (wc: WebContents, ref: string) =>
+    markTarget(wc, refScript(ref, `el.scrollIntoView({ block: 'center' }); return __rect(el);`));
+
+  const commands: Record<string, (a: Args) => Promise<unknown>> = {
+    async tabs() {
+      const s = d.state();
+      return s.tabs.map((t) => ({ id: t.id, active: t.id === s.activeTabId, title: t.title, url: t.url }));
+    },
+    async open(a) {
+      const url = str(a.url);
+      if (!url) throw new Error('url이 필요해요');
+      let id: string;
+      if (a.here) { id = target(a).id; d.navigate(id, url); }
+      else id = d.open(url).id;
+      const t = d.wc(id)!;
+      await waitLoad(t.wc);
+      return { tab: id, url: t.wc.getURL(), title: t.wc.getTitle() };
+    },
+    async use(a) {
+      const id = str(a.tab);
+      if (!d.state().tabs.some((t) => t.id === id)) throw new Error(`탭을 찾지 못했어요: ${id}`);
+      d.activate(id);
+      return { tab: id };
+    },
+    async close(a) {
+      const id = target(a).id;
+      d.close(id);
+      return { closed: id };
+    },
+    async back(a) { const { wc } = target(a); wc.navigationHistory.goBack(); await waitLoad(wc); return { url: wc.getURL() }; },
+    async forward(a) { const { wc } = target(a); wc.navigationHistory.goForward(); await waitLoad(wc); return { url: wc.getURL() }; },
+    async reload(a) { const { wc } = target(a); wc.reload(); await waitLoad(wc); return { url: wc.getURL() }; },
+    async snapshot(a) {
+      const { id, wc } = target(a);
+      guard(wc);
+      const s = await inspectWebContents(id, wc);
+      if (!s) throw new Error('페이지를 읽지 못했어요(로딩 중이거나 내부 페이지).');
+      const lines = (s.elements as unknown as Array<Record<string, unknown>>).map((e) => {
+        const flags = [e.type, e.expanded && `expanded=${e.expanded}`, e.editable && 'editable', e.offscreen && 'offscreen'].filter(Boolean).join(',');
+        return `${e.ref} ${e.role}${flags ? `[${flags}]` : ''} "${e.text}"${e.placeholder && !e.text ? ` ph="${e.placeholder}"` : ''}${e.href ? ` →${e.href}` : ''}`;
+      });
+      return `# ${s.title}\n${s.url}\n\n${lines.join('\n')}\n\n--- 본문 앞부분 ---\n${s.textExcerpt}`;
+    },
+    async text(a) {
+      const { wc } = target(a);
+      guard(wc);
+      const t = (await wc.executeJavaScript(`(document.body?.innerText || '')`, true)) as string;
+      return maskSensitiveText(t).slice(0, 60_000);
+    },
+    async click(a) {
+      const { wc } = target(a);
+      guard(wc);
+      const ref = str(a.ref);
+      const info = await elInfo(wc, ref);
+      if (SENSITIVE_ACTION_RE.test(info.text) || info.type === 'submit') await ask(wc, 'click', `"${info.text}" 버튼을 누르려 해요.`, { ref, ...info });
+      await mark(wc, ref);
+      const before = wc.getURL();
+      let trusted = false;
+      try { trusted = await trustedClick(wc, ref); } catch { trusted = false; }
+      // 클릭으로 페이지가 바뀌면 확인 스크립트가 실패한다: 그건 클릭이 된 것
+      const moved = () => wc.isLoading() || wc.getURL() !== before;
+      if (!trusted && !moved()) {
+        try { await wc.executeJavaScript(refScript(ref, `el.scrollIntoView({ block: 'center' }); el.click();`), true); }
+        catch (e) { if (!moved()) throw e; }
+      }
+      await waitLoad(wc, 8000);
+      return { clicked: ref, text: info.text, trusted, url: wc.getURL() };
+    },
+    async type(a) {
+      const { wc } = target(a);
+      guard(wc);
+      const ref = str(a.ref), text = str(a.text), submit = Boolean(a.submit);
+      const info = await elInfo(wc, ref);
+      if (info.type === 'password' || /password|one-time-code/.test(info.auto)) throw new Error('비밀번호·인증번호 칸에는 입력하지 않아요. 사용자에게 직접 입력해 달라고 하세요.');
+      if (/^cc-|card/.test(info.auto) || /\b(?:\d[ -]*?){13,19}\b/.test(text)) throw new Error('카드번호 같은 결제 정보는 입력하지 않아요. 사용자에게 맡기세요.');
+      if (submit) await ask(wc, 'submit', `입력하고 제출(Enter)하려 해요: "${text.slice(0, 80)}"`, { ref, ...info, text });
+      await mark(wc, ref);
+      const editable = (await wc.executeJavaScript(
+        refScript(ref, `el.scrollIntoView({ block: 'center' }); el.focus();
+          if (el.isContentEditable) { el.ownerDocument.execCommand('selectAll'); return true; }
+          const desc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value');
+          if (desc && desc.set) desc.set.call(el, ${JSON.stringify(text)}); else el.value = ${JSON.stringify(text)};
+          el.dispatchEvent(new Event('input', { bubbles: true }));
+          el.dispatchEvent(new Event('change', { bubbles: true }));
+          return false;`),
+        true
+      )) as boolean;
+      if (editable && text) await wc.insertText(text);
+      if (submit) {
+        wc.sendInputEvent({ type: 'keyDown', keyCode: 'Return' });
+        wc.sendInputEvent({ type: 'char', keyCode: '\r' });
+        wc.sendInputEvent({ type: 'keyUp', keyCode: 'Return' });
+        await waitLoad(wc, 8000);
+      }
+      return { typed: ref, submitted: submit, url: wc.getURL() };
+    },
+    async press(a) {
+      const { wc } = target(a);
+      guard(wc);
+      const key = str(a.key) || 'Enter';
+      const k = key === 'Enter' ? 'Return' : key;
+      if (k === 'Return' && (await wc.executeJavaScript(`!!(document.activeElement && (document.activeElement.form || document.activeElement.closest?.('form')))`, true)))
+        await ask(wc, 'submit', '폼에서 Enter를 눌러 제출하려 해요.', { key });
+      wc.sendInputEvent({ type: 'keyDown', keyCode: k });
+      if (k === 'Return') wc.sendInputEvent({ type: 'char', keyCode: '\r' });
+      wc.sendInputEvent({ type: 'keyUp', keyCode: k });
+      await waitLoad(wc, 8000);
+      return { pressed: key, url: wc.getURL() };
+    },
+    async scroll(a) {
+      const { wc } = target(a);
+      const dy = Number(a.dy) || 600;
+      return wc.executeJavaScript(`(window.scrollBy(0, ${dy}), { scrollY: Math.round(scrollY), max: document.documentElement.scrollHeight - innerHeight })`, true);
+    },
+    async screenshot(a) {
+      const { wc } = target(a);
+      guard(wc);
+      let img = await wc.capturePage(undefined, { stayHidden: true });
+      // 창이 다른 Space에 있거나 가려져 있으면 첫 캡처가 비곤 한다: 한 번 그리게 한 뒤 다시
+      for (let i = 0; img.isEmpty() && i < 3; i++) { wc.invalidate(); await sleep(400); img = await wc.capturePage(undefined, { stayHidden: true }); }
+      if (img.isEmpty()) throw new Error('화면이 비어 있어요. Swann 창이 다른 데스크톱(Space)에 있거나 최소화돼 있으면 못 찍어요. `swann use <tab>`으로 탭을 앞으로 가져오고, 사용자에게 창을 보이게 해 달라고 하세요.');
+      const file = str(a.path) || path.join(os.tmpdir(), `swann-${Date.now()}.png`);
+      fs.writeFileSync(file, img.toPNG());
+      return { path: file, ...img.getSize() };
+    },
+    async exec(a) {
+      const goal = str(a.goal);
+      if (!goal) throw new Error('할 일(goal)이 필요해요');
+      return d.exec(goal, str(a.url) || undefined);
+    },
+    async research(a) {
+      const q = str(a.q);
+      if (!q) throw new Error('질문이 필요해요');
+      return d.research(q);
+    },
+    async 'send-to-phone'(a) {
+      const files = Array.isArray(a.files) ? a.files.map(str) : [];
+      return sendToPhone(files, str(a.note));
+    },
+  };
+
+  const server = http.createServer((req, res) => {
+    const send = (code: number, body: unknown) => res.writeHead(code, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+    // 웹 페이지가 localhost로 찔러 보는 것(DNS rebinding·CSRF)을 막는다: Origin이 붙은 요청과 다른 Host는 거절
+    if (req.method !== 'POST' || req.url !== '/v1' || req.headers.origin || !/^127\.0\.0\.1:\d+$/.test(req.headers.host || '')) return send(403, { ok: false, error: 'forbidden' });
+    const auth = Buffer.from(req.headers.authorization || '');
+    const want = Buffer.from(`Bearer ${token}`);
+    if (auth.length !== want.length || !crypto.timingSafeEqual(auth, want)) return send(401, { ok: false, error: 'bad token' });
+    let raw = '';
+    req.on('data', (b) => { raw += b; if (raw.length > 1_000_000) req.destroy(); });
+    req.on('end', async () => {
+      try {
+        const a = JSON.parse(raw || '{}') as Args;
+        const fn = commands[str(a.cmd)];
+        if (!fn) return send(400, { ok: false, error: `모르는 명령: ${a.cmd}. 가능한 것: ${Object.keys(commands).join(', ')}` });
+        send(200, { ok: true, result: await fn(a) });
+      } catch (e) {
+        send(200, { ok: false, error: e instanceof Error ? e.message : String(e) });
+      }
+    });
+  });
+  server.requestTimeout = 0; // exec·research는 몇 분 걸린다
+  server.listen(0, '127.0.0.1', () => {
+    const port = (server.address() as { port: number }).port;
+    fs.mkdirSync(path.dirname(AGENT_FILE), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(AGENT_FILE, JSON.stringify({ port, token, pid: process.pid }), { mode: 0o600 });
+    fs.chmodSync(AGENT_FILE, 0o600);
+  });
+  app.on('will-quit', () => {
+    server.close();
+    try {
+      if (JSON.parse(fs.readFileSync(AGENT_FILE, 'utf8')).pid === process.pid) fs.unlinkSync(AGENT_FILE);
+    } catch { /* 이미 없음 */ }
+  });
+}

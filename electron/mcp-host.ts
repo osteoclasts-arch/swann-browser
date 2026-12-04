@@ -8,6 +8,7 @@ import {
   MACOS_MCP_SERVER_NAME,
   MACOS_MCP_TOOLS,
 } from './macos-control';
+import { callComputerTool, COMPUTER_MCP_SERVER_ID, COMPUTER_MCP_TOOLS, isComputerMode } from './computer-control';
 import type {
   GeneExportBundle,
   GeneSecurityAudit,
@@ -357,6 +358,7 @@ export function listAllMcpTools(): McpToolInfo[] {
   const tools: McpToolInfo[] = [
     ...BUILTIN_TOOLS,
     ...(process.platform === 'darwin' ? MACOS_MCP_TOOLS : []),
+    ...(isComputerMode() ? COMPUTER_MCP_TOOLS : []),
   ];
   for (const client of clients.values()) {
     if (client.connected) tools.push(...client.tools);
@@ -372,6 +374,7 @@ export async function callMcpTool(
   if (serverId === MACOS_MCP_SERVER_ID) {
     return callMacosTool(toolName, args);
   }
+  if (serverId === COMPUTER_MCP_SERVER_ID) return callComputerTool(toolName, args);
   if (serverId === 'emergent-local') {
     fs.mkdirSync(NOTES_DIR, { recursive: true });
     if (toolName === 'list_notes') {

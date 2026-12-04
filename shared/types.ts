@@ -104,6 +104,7 @@ export interface LLMConfig {
   hasApiKey: boolean;
   keyDecryptFailed?: boolean;
   ollamaUrl?: string;
+  stepModel?: string; // 웹 에이전트 단계 판단용 가벼운 모델(비우면 기본 모델)
 }
 
 export interface SaveLLMConfigInput {
@@ -111,6 +112,7 @@ export interface SaveLLMConfigInput {
   model: string;
   apiKey?: string;
   ollamaUrl?: string;
+  stepModel?: string; // undefined면 기존 값 유지, ''면 해제
 }
 
 export type ApiUsageOperation = 'plan' | 'evolve' | 'migrate' | 'agent' | 'classify' | 'complete' | 'ask';
@@ -432,6 +434,7 @@ export interface WebAgentResult {
   ok: boolean;
   summary: string;
   steps: WebAgentStep[];
+  suggestions?: string[];
   needsApiKey?: boolean;
   error?: string;
 }
@@ -495,6 +498,13 @@ export interface EmergentBridge {
     setSplit: (tabId: string | null) => Promise<void>;
     onUpdate: (cb: (state: { tabs: TabInfo[]; activeTabId: string; splitTabId?: string | null }) => void) => () => void;
   };
+  vault: {
+    list: () => Promise<{ id: string; kind: 'password' | 'apikey'; label: string; site?: string; username?: string }[]>;
+    save: (e: { kind: 'password' | 'apikey'; label: string; site?: string; username?: string; secret: string }) => Promise<void>;
+    remove: (id: string) => Promise<void>;
+    copy: (id: string, field?: 'secret' | 'username') => Promise<void>;
+    fill: (id: string, field?: 'secret' | 'username') => Promise<boolean>;
+  };
   downloads: {
     list: () => Promise<DownloadItemInfo[]>;
     open: (id: string) => Promise<void>;
@@ -544,6 +554,17 @@ export interface EmergentBridge {
     resetOverride: () => Promise<void>;
     onUpdate: (cb: (override: ShellOverrideConfig | null) => void) => () => void;
   };
+  kant: { link: () => Promise<boolean> };
+  computer: { getMode: () => Promise<boolean>; setMode: (on: boolean) => Promise<boolean> };
+  persona: {
+    draft: (request: string, to?: string) => Promise<{ ok: true; text: string; to: string; audience: string; thin: boolean } | { ok: false; error: string }>;
+    learnEdit: (draft: string, final: string, audience?: string) => Promise<boolean>;
+    remember: (note: string) => Promise<boolean>;
+    status: () => Promise<
+      | { ok: true; exportedAt: string; nodes: number; samples: number; people: number; pending: number }
+      | { ok: false; error: string }
+    >;
+  };
   web: {
     inspectActive: () => Promise<PageSnapshot | null>;
     captureScreenshot: () => Promise<EvolutionAttachment | null>;
@@ -551,8 +572,9 @@ export interface EmergentBridge {
     cancelPickElement: () => Promise<void>;
     findInPage: (text: string, forward?: boolean) => Promise<void>;
     stopFindInPage: () => Promise<void>;
-    runAgent: (goal: string, maxSteps?: number) => Promise<WebAgentResult>;
-    runAgentBackground: (goal: string, maxSteps?: number) => Promise<WebAgentResult & { jobId?: string; finalUrl?: string }>;
+    runAgent: (goal: string, maxSteps?: number, history?: string) => Promise<WebAgentResult>;
+    runAgentBackground: (goal: string, maxSteps?: number, history?: string) => Promise<WebAgentResult & { jobId?: string; finalUrl?: string }>;
+    steerAgent: (text: string) => Promise<void>;
     stopAgent: () => Promise<void>;
     startBackgroundAgent: (goal: string, startUrl?: string, maxSteps?: number) => Promise<BackgroundAgentJob>;
     listBackgroundAgents: () => Promise<BackgroundAgentJob[]>;
