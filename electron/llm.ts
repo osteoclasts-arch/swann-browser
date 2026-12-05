@@ -1,3 +1,7 @@
+import { execFile, spawn } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
   compileGeneSource,
   getLLMConfig,
@@ -135,10 +139,48 @@ const FALLBACK_LATEST_MODELS: Record<LLMProvider, string[]> = {
   gemini: ['gemini-4-neon', 'gemini-4-carbon', 'gemini-3.8-flash', 'gemini-2.5-flash'],
   anthropic: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5', 'claude-sonnet-4-5'],
   deepseek: ['deepseek-flash'],
-  openai: ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6.1-terra', 'gpt-5', 'gpt-4.1'],
+  openai: ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6-luna', 'gpt-6.1-terra', 'gpt-5', 'gpt-4.1'],
   ollama: ['qwen2.5-coder:7b', 'llama3.3'],
+  antigravity: ['gemini-4-neon-medium', 'gemini-4-carbon-medium', 'gemini-4-neon-high', 'claude-sonnet-5-5-medium'],
   demo: ['built-in-demo'],
 };
+
+function resolveAgyBinary(): string | null {
+  const home = os.homedir();
+  const candidates = [
+    process.env.AGY_BIN,
+    path.join(home, '.local', 'bin', 'agy'),
+    '/opt/homebrew/bin/agy',
+    '/usr/local/bin/agy',
+  ].filter(Boolean) as string[];
+  for (const c of candidates) {
+    try {
+      if (fs.existsSync(c)) return c;
+    } catch {
+      // ignore
+    }
+  }
+  return 'agy';
+}
+
+function listAgyModels(): Promise<string[]> {
+  const bin = resolveAgyBinary() || 'agy';
+  return new Promise((resolve, reject) => {
+    execFile(bin, ['models'], { timeout: 8000, maxBuffer: 512 * 1024 }, (err, stdout, stderr) => {
+      if (err) {
+        reject(new Error(`Antigravity CLI (agy) 실행 실패: ${(stderr || err.message).trim()}`));
+        return;
+      }
+      const ids = stdout
+        .split('\n')
+        .map((l) => l.trim())
+        .filter((l) => l && !/^fetching/i.test(l))
+        .map((l) => l.split(/\s+/)[0])
+        .filter((id) => /^[a-z0-9][a-z0-9._-]+$/i.test(id));
+      resolve(ids);
+    });
+  });
+}
 
 const chatUrl = (p: LLMProvider) => (p === 'deepseek' ? 'https://api.deepseek.com/chat/completions' : 'https://api.openai.com/v1/chat/completions');
 
@@ -210,6 +252,17 @@ export async function fetchAvailableModels(
       const list = (data.models || []).map((m) => m.name);
       const best = list.find((n) => /coder|qwen|claude|llama|deepseek/i.test(n)) || list[0] || fallback[0];
       return { models: list.length ? list : fallback, recommended: best };
+    }
+
+    if (provider === 'antigravity') {
+      const list = await listAgyModels();
+      const best =
+        list.find((id) => /^gemini-4-neon-medium$/i.test(id)) ||
+        list.find((id) => /^gemini-4-carbon-medium$/i.test(id)) ||
+        list.find((id) => /medium|low/i.test(id)) ||
+        list[0] ||
+        fallback[0];
+      return { models: list.length ? list.slice(0, 30) : fallback, recommended: best };
     }
   } catch (err) {
     return { models: fallback, recommended: fallback[0], error: err instanceof Error ? err.message : String(err) };
@@ -283,6 +336,7 @@ export interface LLMCallMeta {
   operation?: ApiUsageOperation;
   label?: string;
   images?: LLMImageAttachment[];
+  noRoleModel?: boolean; // true면 역할별 모델을 무시하고 기본(큰) 모델을 쓴다
 }
 
 function formatRelevantMemories(query: string, activeUrl?: string): string {
@@ -323,6 +377,10 @@ function extractImageAttachments(attachments?: EvolutionAttachment[]): LLMImageA
     }));
 }
 
+// userPrompt 앞부분(자주 안 바뀌는 코드)과 뒷부분(요청·오류)을 나누는 표식.
+// Anthropic은 앞부분을 캐시하고, 나머지 프로바이더는 그냥 이어 붙인다.
+const CACHE_MARK = '\u0000CACHE\u0000';
+
 async function invokeProviderStream(
   provider: LLMProvider,
   model: string,
@@ -335,6 +393,9 @@ async function invokeProviderStream(
 ): Promise<{ text: string; usage: StreamUsage }> {
   const usage: StreamUsage = { inputTokens: 0, outputTokens: 0 };
   const imgs = images && images.length > 0 ? images : [];
+  const markAt = userPrompt.indexOf(CACHE_MARK);
+  const cachePrefix = markAt >= 0 ? userPrompt.slice(0, markAt) : '';
+  if (markAt >= 0) userPrompt = cachePrefix + userPrompt.slice(markAt + CACHE_MARK.length);
 
   if (provider === 'gemini') {
     if (!apiKey) throw new Error('Gemini API key is not configured.');
@@ -384,7 +445,12 @@ async function invokeProviderStream(
             })),
             { type: 'text', text: userPrompt },
           ]
-        : userPrompt;
+        : cachePrefix.length > 2000
+          ? [
+              { type: 'text', text: cachePrefix, cache_control: { type: 'ephemeral' } },
+              { type: 'text', text: userPrompt.slice(cachePrefix.length) },
+            ]
+          : userPrompt;
     const res = await fetch('https://api.anthropic.com/v1/messages', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
@@ -392,7 +458,7 @@ async function invokeProviderStream(
         model,
         max_tokens: 8192,
         stream: true,
-        system: systemPrompt,
+        system: [{ type: 'text', text: systemPrompt, cache_control: { type: 'ephemeral' } }],
         messages: [{ role: 'user', content: userContent }],
       }),
     });
@@ -506,6 +572,115 @@ async function invokeProviderStream(
     return { text, usage };
   }
 
+  if (provider === 'antigravity') {
+    const bin = resolveAgyBinary() || 'agy';
+    const combinedPrompt = [
+      'Follow the SYSTEM INSTRUCTIONS below strictly. Do NOT call any workspace, shell, file, or browser tools; respond directly in plain text.',
+      '',
+      '<SYSTEM_INSTRUCTIONS>',
+      systemPrompt,
+      '</SYSTEM_INSTRUCTIONS>',
+      '',
+      '<USER_REQUEST>',
+      userPrompt,
+      '</USER_REQUEST>',
+    ].join('\n');
+
+    const args = ['--output-format', 'stream-json', '--disable-slash-commands'];
+    if (model && model !== 'auto') args.push('--model', model);
+    args.push('--print', combinedPrompt);
+
+    return await new Promise<{ text: string; usage: StreamUsage }>((resolve, reject) => {
+      const child = spawn(bin, args, {
+        cwd: os.tmpdir(),
+        env: {
+          ...process.env,
+          PATH: `${path.join(os.homedir(), '.local', 'bin')}:/opt/homebrew/bin:/usr/local/bin:${process.env.PATH || ''}`,
+        },
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+
+      let buf = '';
+      let acc = '';
+      let finalResponse = '';
+      let stderrText = '';
+      let lastEmit = 0;
+      let streamError = '';
+
+      child.stdout.setEncoding('utf8');
+      child.stdout.on('data', (chunk: string) => {
+        buf += chunk;
+        let idx = buf.indexOf('\n');
+        while (idx !== -1) {
+          const line = buf.slice(0, idx).trim();
+          buf = buf.slice(idx + 1);
+          if (line) {
+            try {
+              const ev = JSON.parse(line) as {
+                event?: string;
+                step_update?: {
+                  step_type?: string;
+                  text_delta?: string;
+                  usage?: { input_tokens?: number; output_tokens?: number };
+                };
+                result?: {
+                  status?: string;
+                  response?: string;
+                  error?: string;
+                  usage?: { input_tokens?: number; output_tokens?: number };
+                };
+              };
+              if (ev.event === 'step_update' && ev.step_update?.step_type === 'agent_response') {
+                if (ev.step_update.text_delta) {
+                  acc += ev.step_update.text_delta;
+                  if (onToken && Date.now() - lastEmit > 80) {
+                    lastEmit = Date.now();
+                    onToken(acc);
+                  }
+                }
+                if (ev.step_update.usage?.input_tokens) usage.inputTokens = ev.step_update.usage.input_tokens;
+                if (ev.step_update.usage?.output_tokens) usage.outputTokens = ev.step_update.usage.output_tokens;
+              } else if (ev.event === 'result' && ev.result) {
+                if (ev.result.response) finalResponse = ev.result.response;
+                if (ev.result.usage?.input_tokens) usage.inputTokens = ev.result.usage.input_tokens;
+                if (ev.result.usage?.output_tokens) usage.outputTokens = ev.result.usage.output_tokens;
+                if (ev.result.status && ev.result.status !== 'SUCCESS') {
+                  streamError = ev.result.error || `Antigravity CLI status: ${ev.result.status}`;
+                }
+              }
+            } catch {
+              // ignore non-JSON diagnostic lines
+            }
+          }
+          idx = buf.indexOf('\n');
+        }
+      });
+
+      child.stderr.setEncoding('utf8');
+      child.stderr.on('data', (chunk: string) => {
+        stderrText += chunk;
+      });
+
+      child.on('error', (err) => {
+        reject(new Error(`Antigravity CLI (${bin}) 실행 실패: ${err.message}`));
+      });
+
+      child.on('close', (code) => {
+        const text = (acc || finalResponse).trim();
+        if (onToken && text) onToken(text);
+        if (streamError) {
+          reject(new Error(streamError));
+          return;
+        }
+        if (code !== 0 && !text) {
+          reject(new Error(`Antigravity CLI 종료(${code}): ${(stderrText || 'unknown error').trim().slice(0, 400)}`));
+          return;
+        }
+        resolve({ text, usage });
+      });
+    });
+  }
+
   throw new Error(`Unsupported provider: ${provider}`);
 }
 
@@ -542,7 +717,8 @@ export async function callLLMStream(
   const apiKey = getResolvedApiKey();
   if (cfg.provider === 'demo') throw new Error('DEMO_MODE');
 
-  const effectiveModel = await resolveModelName(cfg.provider, cfg.model, apiKey, cfg.ollamaUrl);
+  const roleModel = meta?.operation && !meta.noRoleModel ? (cfg.roleModels as Record<string, string> | undefined)?.[meta.operation] : undefined;
+  const effectiveModel = await resolveModelName(cfg.provider, roleModel || cfg.model, apiKey, cfg.ollamaUrl);
   try {
     const out = await invokeProviderStream(cfg.provider, effectiveModel, apiKey, cfg.ollamaUrl, systemPrompt, userPrompt, onToken, meta?.images);
     finalizeAndRecordUsage(cfg.provider, effectiveModel, systemPrompt, userPrompt, out.text, out.usage, meta);
@@ -756,6 +932,47 @@ export async function callLLMVision(
   return callLLM(systemPrompt, userPrompt);
 }
 
+const PATCH_RE = /<<<<<<< SEARCH\r?\n([\s\S]*?)\r?\n=======\r?\n([\s\S]*?)\r?\n?>>>>>>> REPLACE/g;
+
+// 기존 Gene 수정은 SEARCH/REPLACE 조각만 받아 로컬에서 적용한다(출력 토큰 절약).
+// 반환: 적용된 코드, 패치가 없으면 null, 실패하면 Error.
+function applyPatches(raw: string, base: string): string | Error | null {
+  const patches = [...raw.matchAll(PATCH_RE)];
+  if (patches.length === 0) return null;
+  let code = base;
+  for (const [, search, replace] of patches) {
+    const n = code.split(search).length - 1;
+    if (n === 1) {
+      code = code.replace(search, () => replace);
+      continue;
+    }
+    // 정확히 안 맞으면 들여쓰기·줄끝 공백 차이만 무시하고 한 곳만 맞는지 본다(재시도 한 번을 아낀다)
+    const fuzzy = n === 0 ? fuzzyReplace(code, search, replace) : null;
+    if (fuzzy === null) {
+      return new Error(`SEARCH block matched ${n} times (must be exactly 1). Copy it verbatim from the current code, with more surrounding lines if ambiguous:\n${search.slice(0, 200)}`);
+    }
+    code = fuzzy;
+  }
+  return code;
+}
+
+function fuzzyReplace(code: string, search: string, replace: string): string | null {
+  const lines = code.split('\n');
+  const sLines = search.split('\n');
+  const norm = (l: string) => l.trim();
+  const hits: number[] = [];
+  for (let i = 0; i + sLines.length <= lines.length; i++) {
+    if (sLines.every((l, k) => norm(l) === norm(lines[i + k]))) hits.push(i);
+  }
+  if (hits.length !== 1) return null;
+  const at = hits[0];
+  const indent = (l: string) => l.length - l.trimStart().length;
+  const delta = indent(lines[at]) - indent(sLines[0]);
+  const fixed = replace.split('\n').map((l) => (!l.trim() ? l : delta >= 0 ? ' '.repeat(delta) + l : l.slice(Math.min(-delta, indent(l)))));
+  lines.splice(at, sLines.length, ...fixed);
+  return lines.join('\n');
+}
+
 export function parseEvolutionResponse(raw: string): GeneratedGenePayload {
   const jsonMatch = raw.match(/```json\b\s*([\s\S]*?)```/i);
   const codeMatch =
@@ -828,7 +1045,8 @@ export async function classifyItems(
   try {
     const text = await callLLM(
       'Classify browser tabs into 2~5 concise topic groups. Return ONLY valid JSON mapping tab id to group name.',
-      `${instruction ? `Instruction: ${instruction}\n` : ''}Tabs:\n${JSON.stringify(items)}`
+      `${instruction ? `Instruction: ${instruction}\n` : ''}Tabs:\n${JSON.stringify(items)}`,
+      { operation: 'classify', label: 'tabs' }
     );
     const s = text.indexOf('{');
     const e = text.lastIndexOf('}');
@@ -909,8 +1127,10 @@ EXTEND, DON'T REDESIGN: If the request adds to or changes something an installed
 
 // 시안이 기존 Gene을 확장할 수 있게 설치된 UI Gene의 실제 코드를 보여 준다.
 // shortcut: 코드 합계 40k자에서 자름, Gene이 많아지면 슬롯이 같은 것만 고르도록 바꿀 것
-function formatInstalledUiGenes(genes: Awaited<ReturnType<typeof loadAllGenes>>): string {
-  const ui = genes.filter((g) => g.manifest.enabled !== false && g.manifest.kind.includes('ui'));
+function formatInstalledUiGenes(genes: Awaited<ReturnType<typeof loadAllGenes>>, slot?: SlotName): string {
+  const all = genes.filter((g) => g.manifest.enabled !== false && g.manifest.kind.includes('ui'));
+  // 슬롯이 정해졌으면 그 슬롯의 Gene 코드만 보낸다(나머지는 이름만)
+  const ui = slot && all.some((g) => g.manifest.slots.mount === slot) ? all.filter((g) => g.manifest.slots.mount === slot) : all;
   if (ui.length === 0) return 'Installed UI Genes: none';
   let budget = 40000;
   return (
@@ -973,7 +1193,7 @@ export async function planEvolution(
     req.pickedElement ? `Picked DOM Element: ${JSON.stringify(req.pickedElement)}` : '',
     existing
       ? `Editing Existing Gene (extendsGeneId must be "${existing.manifest.id}"): ${existing.manifest.name} (slot=${existing.manifest.slots.mount}, permissions=${existing.manifest.permissions.join(',')}, description=${existing.manifest.description}). Preserve its existing functionality, slot and look unless the user asked to change them.\nCurrent code:\n${existing.code}`
-      : formatInstalledUiGenes(existingGenes),
+      : formatInstalledUiGenes(existingGenes, req.targetSlot),
     req.approvedPlan
       ? `Previous Draft Plan (user wants to revise it):\n${JSON.stringify({ ...req.approvedPlan, mockupHtml: undefined })}`
       : '',
@@ -1132,6 +1352,16 @@ export async function evolveGene(
     });
 
     const userPrompt = [
+      existing
+        ? `Modify existing Gene:\nManifest: ${JSON.stringify(existing.manifest)}\nCode:\n${existing.code}\n\nOUTPUT FOR THIS EDIT (saves tokens — do NOT re-output the whole file): after the json block, output ONLY the changed parts as one or more blocks in a \`\`\`patch fence:\n<<<<<<< SEARCH\n(exact lines copied from the current code; must match exactly once, include enough context lines)\n=======\n(replacement lines)\n>>>>>>> REPLACE\nChange ONLY what the request needs: keep every other line byte-identical (no reformatting, renaming, reordering or refactoring of untouched code). Use a full \`\`\`tsx block instead only if more than ~40% of the file changes.`
+        : `Installed Genes & Emergent Capabilities: ${JSON.stringify(existingGenes.map((g) => ({ id: g.manifest.id, name: g.manifest.name, slot: g.manifest.slots.mount, provides: g.manifest.provides, subscribes: g.manifest.subscribes, emits: g.manifest.emits })))}`,
+      (() => {
+        const tools = listAllMcpTools();
+        return tools.length > 0
+          ? `Connected Live MCP Tools: ${JSON.stringify(tools.slice(0, 35).map((t) => ({ serverId: t.serverId, name: t.name, description: t.description?.slice(0, 90) })))}`
+          : '';
+      })(),
+      CACHE_MARK,
       `User Request: ${req.prompt}`,
       req.approvedPlan
         ? `APPROVED MINI-PRD & VISUAL DESIGN (implement this EXACT specification and visual layout!):\nTitle: ${req.approvedPlan.title}\nSummary: ${req.approvedPlan.summary}\nTarget Slot: ${req.approvedPlan.targetSlot}\nBehavior Steps:\n- ${req.approvedPlan.behaviorSteps.join('\n- ')}\nPermissions: ${req.approvedPlan.permissions.join(', ')}\nApproved Visual Mockup HTML (dashed var(--accent) outlines only mark the new parts; do not render those outlines):\n${req.approvedPlan.mockupHtml}`
@@ -1145,16 +1375,9 @@ export async function evolveGene(
       formatRelevantMemories(req.prompt, req.activeTabUrl),
       formatTextAttachments(req.attachments),
       req.contextTabs?.length ? `Open Tabs: ${JSON.stringify(req.contextTabs.slice(0, 15))}` : '',
-      existing
-        ? `Modify existing Gene:\nManifest: ${JSON.stringify(existing.manifest)}\nCode:\n${existing.code}`
-        : `Installed Genes & Emergent Capabilities: ${JSON.stringify(existingGenes.map((g) => ({ id: g.manifest.id, name: g.manifest.name, slot: g.manifest.slots.mount, provides: g.manifest.provides, subscribes: g.manifest.subscribes, emits: g.manifest.emits })))}`,
-      (() => {
-        const tools = listAllMcpTools();
-        return tools.length > 0
-          ? `Connected Live MCP Tools: ${JSON.stringify(tools.slice(0, 35).map((t) => ({ serverId: t.serverId, name: t.name, description: t.description?.slice(0, 90) })))}`
-          : '';
-      })(),
-      lastError ? `Previous attempt FAILED validation. Fix this exact error:\n${lastError}\nPrevious code:\n${lastBadCode}` : '',
+      lastError
+        ? `Previous attempt FAILED validation. Fix this exact error:\n${lastError}${lastBadCode && !existing ? `\nPrevious code:\n${lastBadCode}` : existing ? '\nPatch against the Code above again (SEARCH/REPLACE).' : ''}`
+        : '',
     ]
       .filter(Boolean)
       .join('\n\n');
@@ -1171,7 +1394,7 @@ export async function evolveGene(
             streamPreview: acc.slice(-420),
           });
         },
-        { operation: 'evolve', label: req.prompt.slice(0, 60), images: extractImageAttachments(req.attachments) }
+        { operation: 'evolve', label: req.prompt.slice(0, 60), images: extractImageAttachments(req.attachments), noRoleModel: attempt >= maxAttempts }
       );
 
       const payload = parseEvolutionResponse(raw);
@@ -1207,7 +1430,17 @@ export async function evolveGene(
         return { ok: true, action: 'delete', deletedNames, usedDemo: false };
       }
 
-      const code = (payload.code || '').trim();
+      let code = (payload.code || '').trim();
+      if (existing) {
+        // 패치가 있으면 우선한다: 패치 안의 'export default' 줄을 파서가 전체 코드로 오인할 수 있다
+        const patched = applyPatches(raw, existing.code);
+        if (patched instanceof Error) {
+          lastError = patched.message;
+          lastBadCode = '';
+          continue;
+        }
+        if (patched !== null) code = patched.trim();
+      }
       lastBadCode = code;
       if (!code) {
         lastError =

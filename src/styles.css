@@ -736,11 +736,12 @@ pre {
   box-shadow: var(--glass-shadow);
 }
 
+/* 콘텐츠 위에 띄우지 않고 카드 맨 위에 자리를 잡아 뒤 기능을 가리지 않게 한다 */
 .rail-gene-actions {
-  position: absolute;
-  top: 9px;
-  right: 9px;
-  z-index: 20;
+  position: static;
+  flex: 0 0 auto;
+  justify-content: flex-end;
+  padding: 5px 8px 2px;
   display: flex;
   gap: 4px;
   opacity: 0;
@@ -1234,11 +1235,39 @@ pre {
 .seg-btn.active { background: var(--surface); box-shadow: 0 0 0 1px var(--border); }
 .apple-switch[aria-checked='true'] { background: var(--g1); }
 .url-input, .glass-select, .vibe-textarea { background: var(--surface); border: 1px solid var(--border); box-shadow: none; }
-.site-agent-form textarea { background: var(--bg); border-color: transparent; border-radius: 14px; }
+.site-agent-form textarea { background: var(--bg); border: 1px solid transparent; border-radius: 14px; transition: background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease; }
+.site-agent-form textarea:focus { outline: none; background: var(--surface); border-color: var(--g1); box-shadow: 0 0 0 3px var(--accent-soft); }
 .badge.shield { background: var(--accent-soft); color: var(--accent); }
-.btn { display: inline-flex; align-items: center; justify-content: center; height: 34px; padding: 0 16px; border: 0; border-radius: 999px; background: var(--text); color: #fff; font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; }
-.btn:hover { opacity: 0.85; }
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; height: 34px; padding: 0 16px; border: 1px solid transparent; border-radius: 999px; background: var(--text); color: #fff; font: inherit; font-size: 13px; font-weight: 500; cursor: pointer; transition: opacity 0.15s ease, background 0.15s ease, border-color 0.15s ease, color 0.15s ease; }
+.btn:hover:not(:disabled) { opacity: 0.86; }
 .btn:disabled { opacity: 0.35; cursor: default; }
+.btn.secondary { background: var(--bg); color: var(--text); border-color: var(--border); }
+.btn.secondary:hover:not(:disabled) { opacity: 1; background: #ececec; }
+.btn.ghost { background: transparent; color: var(--muted); border-color: var(--border); }
+.btn.ghost:hover:not(:disabled) { opacity: 1; background: var(--bg); color: var(--text); }
+.btn.danger { background: rgba(255, 59, 48, 0.10); color: var(--danger); border-color: rgba(255, 59, 48, 0.22); }
+.btn.danger:hover:not(:disabled) { opacity: 1; background: rgba(255, 59, 48, 0.16); }
+
+.site-agent-head .gene-mini-btn { height: 26px; min-width: 26px; padding: 0 9px; border: 1px solid var(--border); background: var(--surface); box-shadow: none; font-weight: 500; }
+.site-agent-head .gene-mini-btn:hover { background: var(--bg); color: var(--text); }
+
+.site-msg-actions { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+.site-copy-btn { display: inline-flex; align-items: center; gap: 5px; height: 26px; padding: 0 9px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface); color: var(--muted); font: inherit; font-size: 11.5px; font-weight: 500; cursor: pointer; transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease; }
+.site-copy-btn:hover { background: var(--bg); color: var(--text); border-color: #dcdcdc; }
+.site-copy-btn.copied { background: var(--accent-soft); color: var(--accent); border-color: rgba(34, 197, 94, 0.30); }
+
+.site-open-tab-btn { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; padding: 8px 12px; border-radius: 12px; border: 1px solid rgba(34, 197, 94, 0.26); background: var(--accent-soft); color: var(--accent); font: inherit; font-size: 12.5px; font-weight: 500; cursor: pointer; text-align: left; transition: background 0.15s ease, border-color 0.15s ease; }
+.site-open-tab-btn:hover { background: rgba(34, 197, 94, 0.18); border-color: rgba(34, 197, 94, 0.42); }
+
+.site-suggest-list { display: flex; flex-direction: column; gap: 6px; margin-top: 2px; }
+.site-suggest-chip { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; padding: 8px 12px; border-radius: 12px; border: 1px solid var(--border); background: var(--surface); color: var(--text); font: inherit; font-size: 12.5px; font-weight: 450; line-height: 1.35; cursor: pointer; text-align: left; transition: background 0.15s ease, border-color 0.15s ease, color 0.15s ease; }
+.site-suggest-chip:hover { background: var(--bg); border-color: #d6d6d6; }
+.site-btn-arrow { flex: none; font-size: 13px; color: var(--muted); transition: transform 0.15s ease, color 0.15s ease; }
+.site-open-tab-btn .site-btn-arrow { color: var(--accent); }
+.site-suggest-chip:hover .site-btn-arrow { color: var(--accent); transform: translateX(2px); }
+
+.site-agent-form-actions { display: flex; align-items: center; gap: 6px; }
+.site-submit-btn { flex: 1; }
 
 .site-agent-head{flex-wrap:wrap;row-gap:10px}
 .site-agent-head strong{white-space:nowrap;font-size:15px}
@@ -1250,3 +1279,19 @@ pre {
 .site-chat-dots{width:8px;height:8px;border-radius:50%;background:var(--g1,#22c55e);animation:chatPulse 1s ease-in-out infinite}
 @keyframes chatIn{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:none}}
 @keyframes chatPulse{0%,100%{opacity:.25;transform:scale(.8)}50%{opacity:1;transform:scale(1)}}
+
+/* 작업 계획 카드: 일반·창발 계획을 나란히 보고 고른다 */
+.plan-opt { border: 1px solid rgba(128,128,128,.35); border-radius: 12px; padding: 10px 12px; margin: 8px 0; cursor: pointer; }
+.plan-opt.picked { border-color: #59c26a; box-shadow: 0 0 0 1px #59c26a inset; }
+.plan-opt.idle { cursor: default; opacity: .8; }
+.plan-opt-head { display: flex; gap: 8px; align-items: center; margin-bottom: 4px; }
+.plan-steps { margin: 6px 0 6px 18px; padding: 0; }
+.plan-steps li { margin: 2px 0; }
+.plan-edit { width: 100%; box-sizing: border-box; border-radius: 10px; padding: 8px 10px; font: inherit; resize: vertical; }
+.plan-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
+
+/* work 모드 첨부 칩 */
+.attach-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
+.attach-chip { font-size: 12px; padding: 4px 8px; border-radius: 999px; background: rgba(89,194,106,.16); display: inline-flex; gap: 6px; align-items: center; }
+.attach-chip.bad { background: rgba(220,120,60,.18); }
+.attach-chip button { border: 0; background: none; cursor: pointer; font-size: 13px; line-height: 1; padding: 0; }

@@ -15,6 +15,13 @@ import { sendToPhone } from './kant-bridge';
 
 export const AGENT_FILE = path.join(os.homedir(), '.swann-browser', 'agent.json');
 
+// 터미널 에이전트 권한 단계. 앱 메뉴에서만 바꾼다(CLI로는 못 올림). 저장하지 않아서 앱을 다시 켜면 'ask'로 돌아간다.
+// 'allow-all'이어도 민감 사이트·비밀번호·카드번호 차단은 그대로다(권한 창이 아니라 거절이라서).
+export type CliPermissionLevel = 'ask' | 'allow-all';
+let cliLevel: CliPermissionLevel = 'ask';
+export const getCliPermissionLevel = () => cliLevel;
+export const setCliPermissionLevel = (l: CliPermissionLevel) => { cliLevel = l; };
+
 export type AgentApiDeps = {
   state: () => { tabs: TabInfo[]; activeTabId: string };
   /** 탭의 WebContents(뷰가 없으면 만든다). id를 빼면 활성 탭. */
@@ -34,10 +41,32 @@ const str = (v: unknown) => (typeof v === 'string' ? v : v == null ? '' : String
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const SENSITIVE_MSG = '민감한 사이트(은행·결제·로그인)라 읽거나 조작하지 않아요. 이 단계는 사용자에게 Swann 창에서 직접 해 달라고 하세요.';
 
-async function waitLoad(wc: WebContents, ms = 15_000): Promise<void> {
-  if (!wc.isLoading()) await sleep(300); // loadURL 직후엔 아직 isLoading이 false일 수 있다
-  const end = Date.now() + ms;
-  while (wc.isLoading() && Date.now() < end) await sleep(150);
+// 메인 프레임의 문서 이동만 기다린다. iframe·광고·스트리밍 응답은 isLoading()을 오래 붙잡아 두지만
+// 에이전트에겐 상관없다. grace 안에 문서 이동이 시작되지 않으면(SPA 제출·클릭) 바로 돌아간다.
+function waitLoad(wc: WebContents, ms = 15_000, grace = 300): Promise<void> {
+  return new Promise((resolve) => {
+    let started = wc.isLoadingMainFrame();
+    let done = false;
+    const onStart = (_e: unknown, _url: string, isInPlace: boolean, isMainFrame: boolean) => {
+      if (isMainFrame && !isInPlace) started = true;
+    };
+    const onFrame = (_e: unknown, isMainFrame: boolean) => { if (isMainFrame) finish(); };
+    const onFail = (_e: unknown, _c: number, _d: string, _u: string, isMainFrame: boolean) => { if (isMainFrame) finish(); };
+    const finish = () => {
+      if (done) return;
+      done = true;
+      clearTimeout(cap); clearTimeout(g);
+      wc.off('did-start-navigation', onStart);
+      wc.off('did-frame-finish-load', onFrame);
+      wc.off('did-fail-load', onFail);
+      resolve();
+    };
+    wc.on('did-start-navigation', onStart);
+    wc.on('did-frame-finish-load', onFrame);
+    wc.on('did-fail-load', onFail);
+    const g = setTimeout(() => { if (!started && !wc.isLoadingMainFrame()) finish(); }, grace);
+    const cap = setTimeout(finish, ms);
+  });
 }
 
 export function startAgentApi(d: AgentApiDeps): void {
@@ -52,6 +81,7 @@ export function startAgentApi(d: AgentApiDeps): void {
     if (isSensitiveDomain(wc.getURL(), getBlockedDomains())) throw new Error(SENSITIVE_MSG);
   };
   const ask = async (wc: WebContents, action: string, description: string, details: unknown) => {
+    if (cliLevel === 'allow-all') return;
     let host = 'any';
     try { host = new URL(wc.getURL()).hostname; } catch { /* about:blank 등 */ }
     const decision = await d.requestPermission({
@@ -69,8 +99,8 @@ export function startAgentApi(d: AgentApiDeps): void {
       refScript(ref, `return { text: (el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('title') || '').replace(/\\s+/g, ' ').trim().slice(0, 120), type: (el.getAttribute('type') || '').toLowerCase(), auto: (el.getAttribute('autocomplete') || '').toLowerCase(), form: !!(el.form || el.closest('form')), tag: el.tagName.toLowerCase() };`),
       true
     ) as Promise<{ text: string; type: string; auto: string; form: boolean; tag: string }>;
-  const mark = (wc: WebContents, ref: string) =>
-    markTarget(wc, refScript(ref, `el.scrollIntoView({ block: 'center' }); return __rect(el);`));
+  const mark = (wc: WebContents, ref: string, label?: string) =>
+    markTarget(wc, refScript(ref, `el.scrollIntoView({ block: 'center' }); return __rect(el);`), label);
 
   const commands: Record<string, (a: Args) => Promise<unknown>> = {
     async tabs() {
@@ -145,7 +175,7 @@ export function startAgentApi(d: AgentApiDeps): void {
       if (info.type === 'password' || /password|one-time-code/.test(info.auto)) throw new Error('비밀번호·인증번호 칸에는 입력하지 않아요. 사용자에게 직접 입력해 달라고 하세요.');
       if (/^cc-|card/.test(info.auto) || /\b(?:\d[ -]*?){13,19}\b/.test(text)) throw new Error('카드번호 같은 결제 정보는 입력하지 않아요. 사용자에게 맡기세요.');
       if (submit) await ask(wc, 'submit', `입력하고 제출(Enter)하려 해요: "${text.slice(0, 80)}"`, { ref, ...info, text });
-      await mark(wc, ref);
+      await mark(wc, ref, 'Swann 에이전트가 입력하는 곳');
       const editable = (await wc.executeJavaScript(
         refScript(ref, `el.scrollIntoView({ block: 'center' }); el.focus();
           if (el.isContentEditable) { el.ownerDocument.execCommand('selectAll'); return true; }

@@ -170,7 +170,7 @@ export async function callComputerTool(
       }
       case 'computer_type': {
         needAccessibility();
-        const prev = clipboard.readText();
+        const prev = await clipboard.readText();
         clipboard.writeText(String(args.text ?? ''));
         try {
           await execFileAsync('/usr/bin/osascript', ['-e', 'tell application "System Events" to keystroke "v" using command down'], { timeout: 10_000 });

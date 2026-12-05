@@ -28,6 +28,8 @@ import type {
   WebAgentStep,
   AskProgress,
   AskResult,
+  WorkPlan,
+  AttachmentInfo,
 } from '../shared/types';
 
 const SLOT_LABELS: Record<SlotName, { title: string; desc: string }> = {
@@ -66,6 +68,7 @@ const QUICK_PROVIDER_LABELS: Record<Exclude<LLMProvider, 'demo'>, string> = {
   openai: 'OpenAI',
   deepseek: 'DeepSeek',
   ollama: 'Ollama (로컬)',
+  antigravity: 'Antigravity CLI (로컬)',
 };
 
 // 에이전트 답의 ##제목·**굵게**·목록을 표시한다. 먼저 HTML을 이스케이프하므로 페이지 글이 태그로 해석되지 않는다
@@ -81,6 +84,46 @@ const Md: React.FC<{ text: string }> = ({ text }) => {
     )
     .join('<br>');
   return <div className="md" dangerouslySetInnerHTML={{ __html: html }} />;
+};
+
+const CopyBtn: React.FC<{ text: string; label?: string }> = ({ text, label = '복사' }) => {
+  const [copied, setCopied] = useState(false);
+  const onCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      document.execCommand('copy');
+      ta.remove();
+    }
+    setCopied(true);
+    window.setTimeout(() => setCopied(false), 1600);
+  };
+  return (
+    <button
+      type="button"
+      className={`site-copy-btn ${copied ? 'copied' : ''}`}
+      onClick={() => void onCopy()}
+      title="답변 복사"
+    >
+      {copied ? (
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <polyline points="20 6 9 17 4 12" />
+        </svg>
+      ) : (
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+          <rect x="9" y="9" width="13" height="13" rx="2" />
+          <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
+        </svg>
+      )}
+      <span>{copied ? '복사됨' : label}</span>
+    </button>
+  );
 };
 
 const SparkleIcon: React.FC<{ size?: number }> = ({ size = 16 }) => (
@@ -244,13 +287,55 @@ export const App: React.FC = () => {
   }, []);
   const [siteAgentGoal, setSiteAgentGoal] = useState('');
   const [siteAgentNeedsKey, setSiteAgentNeedsKey] = useState(false);
-  const [sideMode, setSideMode] = useState<'search' | 'ask'>('ask');
+  const [sideMode, setSideMode] = useState<'search' | 'ask' | 'work'>(() => (localStorage.getItem('swann.sideMode') as 'search' | 'ask' | 'work') || 'ask');
   const [sideIdea, setSideIdea] = useState<AskResult | null>(null);
   const [sideIdeaBusy, setSideIdeaBusy] = useState(false);
   const [sideAsked, setSideAsked] = useState('');
   const [sideStatus, setSideStatus] = useState('');
   const [sideSuggest, setSideSuggest] = useState<string[]>([]);
   const siteTurnsRef = useRef<Array<{ goal: string; summary: string; url: string }>>([]);
+  // 지난 대화(화면용): 새 질문을 보내도 위에 그대로 남는다. 새 채팅에서만 비운다
+  const siteLogRef = useRef<HTMLDivElement>(null);
+  // 계획 먼저: 복잡한 일이면 일반·창발 계획을 보여 주고 사용자가 고른 계획으로 실행한다
+  type PlanDraft = {
+    files: string;   // 확정 때 다시 넘길 첨부 내용
+    goal: string;
+    reason: string;
+    consensus: WorkPlan | null;
+    emergent: WorkPlan | null;
+    emergentBusy: boolean;
+    error: string;
+    picked: 'consensus' | 'emergent';
+    text: string;   // 고를 수 있는 계획의 단계(한 줄에 하나) — 사용자가 고친다
+  };
+  const [planDraft, setPlanDraft] = useState<PlanDraft | null>(null);
+  // work 모드 첨부: 글자로 바꿔서 에이전트에 넘긴다(최대 5개, 파일당 15MB)
+  const [workFiles, setWorkFiles] = useState<AttachmentInfo[]>([]);
+  const [attachBusy, setAttachBusy] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+  const addFiles = async (list: FileList | File[]) => {
+    const files = Array.from(list).slice(0, Math.max(0, 5 - workFiles.length));
+    if (files.length === 0) return;
+    setAttachBusy(true);
+    const done: AttachmentInfo[] = [];
+    for (const f of files) {
+      if (f.size > 15 * 1024 * 1024) {
+        done.push({ name: f.name, kind: 'unsupported', text: '', note: '15MB보다 커서 읽지 못했어요' });
+        continue;
+      }
+      const b64 = await new Promise<string>((res) => {
+        const r = new FileReader();
+        r.onload = () => res(String(r.result).split(',')[1] || '');
+        r.onerror = () => res('');
+        r.readAsDataURL(f);
+      });
+      done.push(await window.emergent.attach.extract(f.name || 'image.png', b64));
+    }
+    setWorkFiles((p) => [...p, ...done].slice(0, 5));
+    setAttachBusy(false);
+  };
+  const [autoPlan, setAutoPlan] = useState(() => localStorage.getItem('swann.autoPlan') !== '0');
+  const [pastTurns, setPastTurns] = useState<Array<{ goal: string; summary: string; idea?: AskResult }>>([]);
   const lastDraftRef = useRef<{ text: string; audience: string } | null>(null); // 내 말투 초안: 바로 다음 "고친 거: …"가 말투 학습이 된다
   const [steerSent, setSteerSent] = useState<string[]>([]);
   // 어디서 작업할지: 뒤에서(보이지 않는 페이지, 화면 그대로) / 이 페이지(보고 있는 탭을 대신 조작) / 자동
@@ -922,8 +1007,25 @@ export const App: React.FC = () => {
     return /^\s*C/i.test(out) ? 'idea' : /^\s*D/i.test(out) ? 'evolve' : 'task';
   };
 
-  const runSiteAgent = async (override?: string) => {
-    const goal = (override ?? siteAgentGoal).trim();
+  useEffect(() => {
+    const el = siteLogRef.current;
+    if (el) el.scrollTop = el.scrollHeight;   // 대화가 길어져도 새 질문·답이 보이게
+  }, [pastTurns.length, sideAsked, agentSummary, sideIdea, agentSteps.length, sideIdeaBusy]);
+  // 에이전트·아이디어 엔진에 넘기는 이전 대화(맥락). 최근 6턴
+  const buildHistory = () =>
+    siteTurnsRef.current
+      .slice(-6)
+      .map((t) => `사용자: ${t.goal.slice(0, 1000)}\n답: ${t.summary.slice(0, 1200)}${t.url ? `\n마지막 URL: ${t.url}` : ''}`)
+      .join('\n---\n');
+  // 지금 화면의 질문·답을 지난 대화로 넘긴다. 실패해서 입력칸에 되돌려진 질문은 넘기지 않는다
+  const archiveTurn = () => {
+    if (!sideAsked || (!agentSummary && !sideIdea) || siteAgentGoal.trim() === sideAsked) return;
+    setPastTurns((p) => [...p, { goal: sideAsked, summary: agentSummary, idea: sideIdea ?? undefined }].slice(-20));
+  };
+  const runSiteAgent = async (override?: string, opts?: { plan?: string; files?: string }) => {
+    let goal = (override ?? siteAgentGoal).trim();
+    const forcePlan = /^(계획|plan)\s*[:：]/i.test(goal);   // "계획: …"으로 시작하면 복잡도 판정 없이 계획부터
+    if (forcePlan) goal = goal.replace(/^(계획|plan)\s*[:：]\s*/i, '');
     if (!goal) return;
     if (agentRunning) {
       await window.emergent.web.steerAgent(goal);
@@ -931,6 +1033,14 @@ export const App: React.FC = () => {
       setSiteAgentGoal('');
       return;
     }
+    archiveTurn();
+    setPlanDraft(null);
+    // work 모드 첨부(글자로 바꾼 것). 에이전트가 단계마다 목표를 다시 읽으니 전체 12,000자까지만 붙인다
+    const filesBlock =
+      opts?.files ??
+      (sideMode === 'work' ? workFiles.filter((f) => f.text).map((f) => `[첨부 파일: ${f.name}]\n${f.text.slice(0, 6000)}`).join('\n\n').slice(0, 12000) : '');
+    const fileNames = opts?.files === undefined && sideMode === 'work' ? workFiles.map((f) => f.name).join(', ') : '';
+    const goalForPlan = filesBlock ? `${goal}\n\n[첨부 파일 내용 일부]\n${filesBlock.slice(0, 3000)}` : goal;
     // "KANT 연결해줘"는 에이전트를 돌리지 않고 QR 창을 띄워 바로 연결한다
     // 아이폰 연결 = KANT 앱 연결. 블루투스·에어드롭·USB로 연결하라는 말이면 제외
     if (/(kant|칸트|아이폰|iphone|폰)/i.test(goal) && /(연결|붙여|link|페어링)/i.test(goal) && !/(블루투스|bluetooth|에어드롭|airdrop|usb|케이블|미러링)/i.test(goal)) {
@@ -987,6 +1097,7 @@ export const App: React.FC = () => {
       );
       return;
     }
+    if (opts?.files === undefined) setWorkFiles([]);
     setSteerSent([]);
     setSideSuggest([]);
     setAgentRunning(true);
@@ -995,11 +1106,13 @@ export const App: React.FC = () => {
     setSiteAgentNeedsKey(false);
     setSideIdea(null);
     // 누르는 즉시 보낸 글을 대화창에 올리고 입력칸을 비운다(실패하면 되돌려 다시 보낼 수 있게)
-    setSideAsked(goal);
+    setSideAsked(fileNames ? `${goal}\n📎 ${fileNames}` : goal);
     setSiteAgentGoal('');
-    setSideStatus(sideMode === 'search' ? '검색하는 중' : '요청을 파악하는 중');
+    setSideStatus(sideMode === 'search' ? '검색하는 중' : sideMode === 'ask' ? '' : '요청을 파악하는 중');
     // ask는 "질문"과 "작업 요청" 두 뜻을 모두 받는다: 아이디어·전략 질문이면 창발 엔진, 그 밖(작업·사실 확인)은 에이전트
-    const kind = sideMode === 'search' ? 'search' : await classifyAsk(goal);
+    // 모드는 사용자가 고른다: 리서치=읽고 찾아 출처와 답 / ask=창발적 아이디어 / work=대신 해내기(복잡하면 계획부터)
+    const kind: 'search' | 'idea' | 'task' | 'evolve' =
+      sideMode === 'search' ? 'search' : sideMode === 'ask' ? 'idea' : opts?.plan !== undefined ? 'task' : (await classifyAsk(goal)) === 'evolve' ? 'evolve' : 'task';
     setSideStatus(kind === 'idea' ? '' : kind === 'evolve' ? '' : '에이전트가 작업하는 중');
     if (kind === 'evolve') {
       setAgentRunning(false);
@@ -1008,11 +1121,13 @@ export const App: React.FC = () => {
     }
     if (kind === 'idea') {
       setSideIdeaBusy(true);
-      const r = await window.emergent.ask.run(goal);
+      const hist = buildHistory();
+      const r = await window.emergent.ask.run(goal, hist);
       setSideIdeaBusy(false);
       setAgentRunning(false);
       if (r.ok) {
         setSideIdea(r.result);
+        siteTurnsRef.current.push({ goal, summary: r.result.best.body, url: '' });
       } else {
         setSiteAgentGoal(goal);
         if (/AI 연결|API 키/.test(r.error)) setSiteAgentNeedsKey(true);
@@ -1020,21 +1135,46 @@ export const App: React.FC = () => {
       }
       return;
     }
+    // 복잡한 일이면 먼저 계획을 세워 보여 준다(판정은 Flash). 사용자가 고르고 고쳐서 확정하면 그 계획으로 다시 이 함수가 돈다
+    if (kind === 'task' && opts?.plan === undefined && (forcePlan || autoPlan)) {
+      let reason = '직접 계획을 요청하셨어요';
+      if (!forcePlan) {
+        setSideStatus('계획이 필요한 일인지 판단하는 중');
+        const a = await window.emergent.plan.assess(goalForPlan, buildHistory());
+        if (a.ok && !a.complex) reason = '';
+        else if (a.ok) reason = a.reason;
+        else reason = '';   // 판정이 실패하면 계획 없이 바로 실행(막지 않는다)
+      }
+      if (reason) {
+        setAgentRunning(false);
+        setSideStatus('');
+        const hist = buildHistory();
+        setPlanDraft({ files: filesBlock, goal, reason, consensus: null, emergent: null, emergentBusy: true, error: '', picked: 'consensus', text: '' });
+        void window.emergent.plan.consensus(goalForPlan, hist).then((r) => {
+          setPlanDraft((d) => (d && d.goal === goal ? (r.ok ? { ...d, consensus: r.plan, text: d.text || r.plan.steps.join('\n') } : { ...d, error: r.error }) : d));
+        });
+        void window.emergent.plan.emergent(goalForPlan, hist).then((r) => {
+          setPlanDraft((d) => (d && d.goal === goal ? { ...d, emergentBusy: false, emergent: r.ok ? r.plan : null, error: r.ok ? d.error : d.error || r.error } : d));
+        });
+        return;
+      }
+      setSideStatus('에이전트가 작업하는 중');
+    }
     // 자동: 지금 보는 페이지를 가리키는 말이 있으면 이 페이지에서, 아니면 화면을 건드리지 않게 뒤에서
     const here =
       runWhere === 'here' ||
       (runWhere === 'auto' && /(이\s*페이지|이\s*화면|여기|지금\s*(보는|화면|페이지)|현재\s*(페이지|화면)|이\s*(글|사이트|탭)|this page|current page|here)/i.test(goal));
     setBgResultUrl('');
     setSideStatus(here ? '이 페이지에서 작업하는 중' : '뒤에서 작업하는 중 · 화면은 그대로');
+    const goalWithFiles = filesBlock ? `${goal}\n\n[사용자가 첨부한 파일 내용 — 글자로 바꾼 것]\n${filesBlock}` : goal;
     const task =
       kind === 'search'
         ? `[검색 모드] 페이지에서 클릭·입력·제출 같은 변경은 하지 말고, 지금 페이지와 필요하면 웹 검색으로 정보를 찾아 출처와 함께 답하세요.\n요청: ${goal}`
-        : goal;
-    const steps = kind === 'search' ? 8 : 15;
-    const history = siteTurnsRef.current
-      .slice(-3)
-      .map((t) => `사용자: ${t.goal.slice(0, 800)}\n에이전트: ${t.summary.slice(0, 800)}${t.url ? `\n마지막 URL: ${t.url}` : ''}`)
-      .join('\n---\n');
+        : opts?.plan
+          ? `${goalWithFiles}\n\n[사용자가 확정한 작업 계획: 이 순서와 방식을 따르되, 막히면 조정하고 바꾼 이유를 요약에 남기세요]\n${opts.plan}`
+          : goalWithFiles;
+    const steps = kind === 'search' ? 8 : opts?.plan ? 22 : 15;
+    const history = buildHistory();
     let res;
     if (here) {
       res = await window.emergent.web.runAgent(task, steps, history || undefined);
@@ -1054,7 +1194,9 @@ export const App: React.FC = () => {
   };
 
   const newSideChat = () => {
+    setPlanDraft(null);
     siteTurnsRef.current = [];
+    setPastTurns([]);
     setSteerSent([]);
     if (agentRunning) window.emergent.web.stopAgent();
     setAgentRunning(false);
@@ -1077,7 +1219,7 @@ export const App: React.FC = () => {
 
   const handleQuickConnectKey = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (quickProvider !== 'ollama' && !quickApiKey.trim()) return;
+    if (quickProvider !== 'ollama' && quickProvider !== 'antigravity' && !quickApiKey.trim()) return;
     await window.emergent.ai.saveConfig({
       provider: quickProvider,
       model: quickModel || 'auto',
@@ -2290,7 +2432,15 @@ export const App: React.FC = () => {
           <aside className="site-agent">
             <div className="site-agent-head">
               <strong>사이트 채팅</strong>
-              <button className="gene-mini-btn" style={{ marginLeft: 'auto', marginRight: 8 }} onClick={newSideChat} title="새 채팅">
+              <button
+                className="gene-mini-btn"
+                style={{ marginLeft: 'auto', marginRight: 8 }}
+                onClick={() => setAutoPlan((v) => { localStorage.setItem('swann.autoPlan', v ? '0' : '1'); return !v; })}
+                title="복잡한 일은 시키기 전에 계획부터 세워 보여 줘요(계획: 으로 시작하면 항상 계획부터)"
+              >
+                계획 {autoPlan ? '켬' : '끔'}
+              </button>
+              <button className="gene-mini-btn" style={{ marginRight: 8 }} onClick={newSideChat} title="새 채팅">
                 + 새 채팅
               </button>
               <button className="gene-mini-btn" onClick={() => setSiteAgentOpen(false)} title="닫기">
@@ -2298,19 +2448,26 @@ export const App: React.FC = () => {
               </button>
               <div className="site-agent-modes">
               <span className="mode-switch" role="tablist" aria-label="에이전트 모드">
-                <button type="button" role="tab" aria-selected={sideMode === 'search'} className={sideMode === 'search' ? 'on' : ''} onClick={() => setSideMode('search')}>
-                  검색
-                </button>
-                <button
-                  type="button"
-                  role="tab"
-                  aria-selected={sideMode === 'ask'}
-                  className={sideMode === 'ask' ? 'on' : ''}
-                  title="질문이면 창발적 아이디어, 작업 요청이면 대신 수행"
-                  onClick={() => setSideMode('ask')}
-                >
-                  ask
-                </button>
+                {([
+                  ['search', '리서치', '페이지는 건드리지 않고 읽고 검색해서 출처와 함께 답해요'],
+                  ['ask', 'ask', '질문하면 뻔한 답 바깥의 창발적 아이디어를 내요'],
+                  ['work', 'work', '일을 대신 해내요. 복잡한 일은 계획부터 세워 보여 줘요'],
+                ] as const).map(([m, label, tip]) => (
+                  <button
+                    key={m}
+                    type="button"
+                    role="tab"
+                    aria-selected={sideMode === m}
+                    className={sideMode === m ? 'on' : ''}
+                    title={tip}
+                    onClick={() => {
+                      setSideMode(m);
+                      localStorage.setItem('swann.sideMode', m);
+                    }}
+                  >
+                    {label}
+                  </button>
+                ))}
               </span>
               <span className="mode-switch" role="tablist" aria-label="작업 위치">
                 {([
@@ -2334,7 +2491,29 @@ export const App: React.FC = () => {
               </span>
               </div>
             </div>
-            <div className="site-agent-log">
+            <div className="site-agent-log" ref={siteLogRef}>
+              {pastTurns.map((t, i) => (
+                <React.Fragment key={i}>
+                  <div className="site-chat-me">{t.goal}</div>
+                  {t.idea && (
+                    <div className="site-agent-summary">
+                      <div className="site-agent-detail">창발적 아이디어 · {t.idea.best.strategy}</div>
+                      <Md text={t.idea.best.body} />
+                      <div className="site-msg-actions">
+                        <CopyBtn text={t.idea.best.body} />
+                      </div>
+                    </div>
+                  )}
+                  {t.summary && (
+                    <div className="site-agent-summary">
+                      <Md text={t.summary} />
+                      <div className="site-msg-actions">
+                        <CopyBtn text={t.summary} />
+                      </div>
+                    </div>
+                  )}
+                </React.Fragment>
+              ))}
               {sideAsked && <div className="site-chat-me">{sideAsked}</div>}
               {agentRunning && sideStatus && agentSteps.length === 0 && (
                 <div className="site-chat-status"><span className="site-chat-dots" />{sideStatus}…</div>
@@ -2343,7 +2522,9 @@ export const App: React.FC = () => {
                 <p className="site-agent-empty">
                   {sideMode === 'search'
                     ? '찾을 정보를 적어 보세요. 페이지는 건드리지 않고 읽고 검색만 합니다. 예: "이 제품 최저가가 얼마야?"'
-                    : '질문하면 뻔한 답 바깥의 아이디어를, 일을 시키면 대신 해내고, 화면을 바꿔 달라면 바로 고칩니다. 예: "이 서비스로 돈 버는 방법은?", "이 페이지 핵심만 요약해줘", "이 사이트 광고 숨겨줘"'}
+                    : sideMode === 'ask'
+                      ? '질문하면 뻔한 답 바깥의 창발적 아이디어를 냅니다. 일을 시키려면 work 모드로 바꿔 주세요. 예: "이 서비스로 돈 버는 방법은?"'
+                      : '일을 시키면 대신 해냅니다. 복잡한 일은 일반 계획과 창발 계획을 먼저 보여 드리고, 화면을 바꿔 달라면 바로 고칩니다. 예: "쿠팡·다나와에서 노트북 가격 비교해서 표로", "이 사이트 광고 숨겨줘"'}
                 </p>
               )}
               {sideIdeaBusy && <div className="site-chat-status"><span className="site-chat-dots" />{askProgress?.message ?? '창발적 아이디어를 만드는 중'}…</div>}
@@ -2353,6 +2534,9 @@ export const App: React.FC = () => {
                     창발적 아이디어 · {sideIdea.best.strategy} · 새로움 {sideIdea.best.N.toFixed(2)} · 품질 {sideIdea.best.Q.toFixed(2)} · {sideIdea.seconds}초
                   </div>
                   <Md text={sideIdea.best.body} />
+                  <div className="site-msg-actions">
+                    <CopyBtn text={sideIdea.best.body} />
+                  </div>
                 </div>
               )}
               {agentSteps.map((s) => (
@@ -2367,15 +2551,89 @@ export const App: React.FC = () => {
               {steerSent.map((t, i) => (
                 <div key={i} className="site-agent-detail">추가 지시: {t}</div>
               ))}
-              {agentSummary && <div className="site-agent-summary"><Md text={agentSummary} /></div>}
+              {agentSummary && (
+                <div className="site-agent-summary">
+                  <Md text={agentSummary} />
+                  <div className="site-msg-actions">
+                    <CopyBtn text={agentSummary} />
+                  </div>
+                </div>
+              )}
+              {planDraft && (
+                <div className="site-agent-summary plan-draft">
+                  <strong>계획을 먼저 세웠어요</strong>
+                  <div className="site-agent-detail">{planDraft.reason}</div>
+                  {(['consensus', 'emergent'] as const).map((k) => {
+                    const p = k === 'consensus' ? planDraft.consensus : planDraft.emergent;
+                    const busy = k === 'consensus' ? !p && !planDraft.error : planDraft.emergentBusy;
+                    return (
+                      <div
+                        key={k}
+                        className={`plan-opt ${planDraft.picked === k ? 'picked' : ''} ${p ? '' : 'idle'}`}
+                        onClick={() => {
+                          if (!p) return;
+                          setPlanDraft((d) => (d ? { ...d, picked: k, text: p.steps.join('\n') } : d));
+                          setRunWhere(p.where);
+                        }}
+                      >
+                        <div className="plan-opt-head">
+                          <span className="badge accent">{k === 'consensus' ? '일반 계획' : '창발 계획'}</span>
+                          {p && <strong>{p.title}</strong>}
+                        </div>
+                        {busy && <div className="site-chat-status"><span className="site-chat-dots" />{k === 'consensus' ? '계획 세우는 중' : '뻔한 계획의 숨은 전제를 깨는 중(20~40초)'}…</div>}
+                        {!busy && !p && <div className="site-agent-detail">{k === 'consensus' ? planDraft.error || '계획을 만들지 못했어요' : '창발 계획을 만들지 못했어요. 일반 계획으로 진행할 수 있어요.'}</div>}
+                        {p && (
+                          <>
+                            <div className="site-agent-detail">{p.why}</div>
+                            <ol className="plan-steps">{p.steps.map((s, i) => <li key={i}>{s}</li>)}</ol>
+                            <div className="site-agent-detail">
+                              {p.where === 'here' ? '이 페이지에서' : '뒤에서'} · {p.estimate}{p.risks ? ` · 주의: ${p.risks}` : ''}
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    );
+                  })}
+                  <div className="site-agent-detail">고른 계획의 단계를 아래에서 고칠 수 있어요(한 줄에 한 단계).</div>
+                  <textarea
+                    className="plan-edit"
+                    rows={Math.min(12, Math.max(4, planDraft.text.split('\n').length + 1))}
+                    value={planDraft.text}
+                    onChange={(e) => setPlanDraft((d) => (d ? { ...d, text: e.target.value } : d))}
+                  />
+                  <div className="plan-actions">
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={!planDraft.text.trim()}
+                      onClick={() => {
+                        const steps = planDraft.text.split('\n').map((l) => l.replace(/^\s*\d+[.)]\s*/, '').trim()).filter(Boolean);
+                        void runSiteAgent(planDraft.goal, { plan: steps.map((s, i) => `${i + 1}. ${s}`).join('\n'), files: planDraft.files });
+                      }}
+                    >
+                      이 계획으로 실행
+                    </button>
+                    <button type="button" className="btn secondary" onClick={() => void runSiteAgent(planDraft.goal, { plan: '', files: planDraft.files })}>계획 없이 바로 실행</button>
+                    <button type="button" className="btn ghost" onClick={() => setPlanDraft(null)}>취소</button>
+                  </div>
+                </div>
+              )}
               {bgResultUrl && !agentRunning && (
-                <button type="button" className="btn" onClick={() => window.emergent.tabs.create(bgResultUrl)}>
-                  작업한 페이지를 탭으로 열기
+                <button type="button" className="site-open-tab-btn" onClick={() => window.emergent.tabs.create(bgResultUrl)}>
+                  <span>작업한 페이지를 탭으로 열기</span>
+                  <span className="site-btn-arrow" aria-hidden="true">↗</span>
                 </button>
               )}
-              {!agentRunning && sideSuggest.map((q) => (
-                <button key={q} type="button" className="btn" onClick={() => runSiteAgent(q)}>{q}</button>
-              ))}
+              {!agentRunning && sideSuggest.length > 0 && (
+                <div className="site-suggest-list">
+                  {sideSuggest.map((q) => (
+                    <button key={q} type="button" className="site-suggest-chip" onClick={() => runSiteAgent(q)}>
+                      <span>{q}</span>
+                      <span className="site-btn-arrow" aria-hidden="true">→</span>
+                    </button>
+                  ))}
+                </div>
+              )}
               {siteAgentNeedsKey && (
                 <button type="button" className="btn" onClick={openKeyConnect}>API 키 연결하기</button>
               )}
@@ -2387,26 +2645,67 @@ export const App: React.FC = () => {
                 runSiteAgent();
               }}
             >
+              {sideMode === 'work' && (workFiles.length > 0 || attachBusy) && (
+                <div className="attach-chips">
+                  {workFiles.map((f, i) => (
+                    <span key={i} className={`attach-chip ${f.text ? '' : 'bad'}`} title={f.note || `${f.text.length.toLocaleString()}자 읽음`}>
+                      📎 {f.name}{f.note ? ` · ${f.note}` : ''}
+                      <button type="button" onClick={() => setWorkFiles((p) => p.filter((_, j) => j !== i))} aria-label="첨부 빼기">×</button>
+                    </span>
+                  ))}
+                  {attachBusy && <span className="attach-chip">읽는 중…</span>}
+                </div>
+              )}
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                hidden
+                accept=".txt,.md,.csv,.tsv,.json,.xml,.html,.log,.yaml,.yml,.js,.ts,.tsx,.py,.java,.c,.cpp,.swift,.go,.sql,.sh,.pdf,image/*"
+                onChange={(e) => {
+                  if (e.target.files) void addFiles(e.target.files);
+                  e.target.value = '';
+                }}
+              />
               <textarea
                 value={siteAgentGoal}
                 onChange={(e) => setSiteAgentGoal(e.target.value)}
+                onPaste={(e) => {
+                  if (sideMode === 'work' && e.clipboardData.files.length > 0) {
+                    e.preventDefault();
+                    void addFiles(e.clipboardData.files);
+                  }
+                }}
+                onDrop={(e) => {
+                  if (sideMode === 'work' && e.dataTransfer.files.length > 0) {
+                    e.preventDefault();
+                    void addFiles(e.dataTransfer.files);
+                  }
+                }}
                 onKeyDown={(e) => {
                   if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
                     e.preventDefault();
                     runSiteAgent();
                   }
                 }}
-                placeholder={sideMode === 'search' ? '찾을 정보를 입력' : '질문이나 할 일을 입력'}
+                placeholder={sideMode === 'search' ? '찾을 정보를 입력' : sideMode === 'ask' ? '질문을 입력' : '시킬 일을 입력'}
                 rows={3}
               />
-              {agentRunning && (
-                <button type="button" className="btn" onClick={() => window.emergent.web.stopAgent()}>
-                  중지
+              <div className="site-agent-form-actions">
+                {agentRunning && (
+                  <button type="button" className="btn danger" onClick={() => window.emergent.web.stopAgent()}>
+                    중지
+                  </button>
+                )}
+                {sideMode === 'work' && !agentRunning && (
+                  <button type="button" className="btn secondary" disabled={attachBusy || workFiles.length >= 5} onClick={() => fileInputRef.current?.click()} title="파일·사진 첨부(텍스트·PDF·사진, 사진은 글자를 읽어 넘겨요)">
+                    📎 첨부
+                  </button>
+                )}
+                <button type="submit" className="btn site-submit-btn" disabled={!siteAgentGoal.trim()}>
+                  {agentRunning ? '추가 지시' : '실행'}
                 </button>
-              )}
-              <button type="submit" className="btn" disabled={!siteAgentGoal.trim()}>
-                {agentRunning ? '추가 지시' : '실행'}
-              </button>
+              </div>
             </form>
           </aside>
         )}
@@ -2860,7 +3159,7 @@ export const App: React.FC = () => {
                       </option>
                     ))}
                   </select>
-                  {quickProvider !== 'ollama' && (
+                  {quickProvider !== 'ollama' && quickProvider !== 'antigravity' && (
                     <input
                       className="url-input"
                       style={{ flex: 1.4, height: 34 }}

@@ -131,6 +131,12 @@ const api: EmergentBridge = {
     },
   },
   kant: { link: () => ipcRenderer.invoke('kant:link') as Promise<boolean> },
+  attach: { extract: (name: string, base64: string) => ipcRenderer.invoke('attach:extract', name, base64) },
+  plan: {
+    assess: (goal: string, history: string) => ipcRenderer.invoke('plan:assess', goal, history),
+    consensus: (goal: string, history: string) => ipcRenderer.invoke('plan:consensus', goal, history),
+    emergent: (goal: string, history: string) => ipcRenderer.invoke('plan:emergent', goal, history),
+  },
   computer: {
     getMode: () => ipcRenderer.invoke('computer:getMode') as Promise<boolean>,
     setMode: (on: boolean) => ipcRenderer.invoke('computer:setMode', on) as Promise<boolean>,
@@ -226,7 +232,7 @@ const api: EmergentBridge = {
     rollback: (hash?: string) => ipcRenderer.invoke('timemachine:rollback', hash),
   },
   ask: {
-    run: (question: string) => ipcRenderer.invoke('ask:run', question),
+    run: (question: string, context?: string) => ipcRenderer.invoke('ask:run', question, context),
     onProgress: (cb: (progress: AskProgress) => void) => {
       const listener = (_: Electron.IpcRendererEvent, progress: AskProgress) => cb(progress);
       ipcRenderer.on('ask:progress', listener);

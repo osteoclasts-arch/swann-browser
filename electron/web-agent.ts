@@ -566,21 +566,31 @@ export async function trustedClick(wc: WebContents, ref: string): Promise<boolea
   return Boolean(await wc.executeJavaScript(refScript(ref, `return Boolean(el.ownerDocument.defaultView.__swannClick);`), true).catch(() => false));
 }
 
-// 조작할 위치를 0.35초 먼저 보여준다(사용자가 무엇을 누르는지 볼 수 있게). rectExpr는 페이지 안에서 DOMRect를 돌려주는 식.
-export async function markTarget(wc: WebContents, rectExpr: string): Promise<void> {
+// 조작할 위치를 잠깐 먼저 보여준다(사용자가 무엇을 누르는지 볼 수 있게). rectExpr는 페이지 안에서 DOMRect를 돌려주는 식.
+// 박스 위에 라벨을 달고, holdMs 뒤에는 페이지 안에서 스스로 지운다(스크롤·SPA에서 엉뚱한 곳에 남지 않게).
+export async function markTarget(wc: WebContents, rectExpr: string, label = 'Swann 에이전트가 클릭하려는 곳', holdMs = 1500): Promise<void> {
   await wc
     .executeJavaScript(
       `(() => {
         const r = ${rectExpr};
         if (!r) return;
         let m = document.getElementById('__swann_mark');
-        if (!m) { m = document.createElement('div'); m.id = '__swann_mark'; document.documentElement.appendChild(m); }
+        if (!m) {
+          m = document.createElement('div'); m.id = '__swann_mark';
+          const t = document.createElement('span'); m.appendChild(t);
+          document.documentElement.appendChild(m);
+        }
         m.style.cssText = 'position:fixed;z-index:2147483646;pointer-events:none;border:2px solid #22c55e;border-radius:8px;background:rgba(34,197,94,.14);box-shadow:0 0 0 4px rgba(34,197,94,.22);transition:all 120ms ease;left:' + (r.left - 3) + 'px;top:' + (r.top - 3) + 'px;width:' + (r.width + 6) + 'px;height:' + (r.height + 6) + 'px';
+        const t = m.firstChild;
+        t.textContent = ${JSON.stringify(label)};
+        t.style.cssText = 'position:absolute;left:-2px;' + (r.top > 28 ? 'bottom:100%;margin-bottom:4px' : 'top:100%;margin-top:4px') + ';white-space:nowrap;padding:2px 8px;border-radius:6px;background:#16a34a;color:#fff;font:600 11px/16px -apple-system,system-ui,sans-serif;box-shadow:0 2px 6px rgba(0,0,0,.2)';
+        clearTimeout(window.__swannMarkTimer);
+        window.__swannMarkTimer = setTimeout(() => m.remove(), ${Math.max(300, holdMs)});
       })()`,
       true
     )
     .catch(() => {});
-  await new Promise((r) => setTimeout(r, 350));
+  await new Promise((r) => setTimeout(r, 200));
 }
 
 export async function runWebAgentLoop(
@@ -762,7 +772,7 @@ async function runLoop(
             : `${userPrompt}\n\n이전 응답을 JSON으로 파싱하지 못했습니다(${parseErr}). 설명 없이 유효한 JSON 객체 하나만 다시 출력하세요.`,
           (screenShot ?? visionCapture)?.base64,
           'image/jpeg',
-          cfg.stepModel
+          cfg.stepModel || cfg.roleModels?.agent
         );
         const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
         const body = (fenced ? fenced[1] : raw).trim();
@@ -880,7 +890,7 @@ async function runLoop(
     try {
       if (opts?.visible && active?.wc) {
         if (['click', 'type', 'hover', 'select', 'drag', 'scrollTo'].includes(plan.action) && plan.ref && REF_RE.test(plan.ref)) {
-          await markTarget(active.wc, `(() => { ${AGENT_PAGE_HELPERS_JS} const el = __find(${JSON.stringify(plan.ref)}); if (!el) return null; el.scrollIntoView({ block: 'center' }); return __rect(el); })()`);
+          await markTarget(active.wc, `(() => { ${AGENT_PAGE_HELPERS_JS} const el = __find(${JSON.stringify(plan.ref)}); if (!el) return null; el.scrollIntoView({ block: 'center' }); return __rect(el); })()`, plan.action === 'type' ? 'Swann 에이전트가 입력하는 곳' : undefined);
         } else if (plan.action === 'clickPoint' && typeof plan.x === 'number' && typeof plan.y === 'number' && visionCapture) {
           const px = Math.max(0, Math.min(1, plan.x / visionCapture.width));
           const py = Math.max(0, Math.min(1, plan.y / visionCapture.height));

@@ -44,9 +44,11 @@ import {
 } from './store';
 import { askResearch } from './ask-engine';
 import { pairWithQR, research, startKantBridge } from './kant-bridge';
-import { startAgentApi } from './agent-api';
+import { startAgentApi, getCliPermissionLevel, setCliPermissionLevel } from './agent-api';
 import { draftAsMe, teach, editLine, personaStatus } from './persona';
 import { isComputerMode, setComputerMode } from './computer-control';
+import { assessGoal, consensusPlan, emergentPlan } from './plan-engine';
+import { extractAttachment } from './attachments';
 import {
   callLLM,
   classifyItems,
@@ -1028,6 +1030,13 @@ function installApplicationMenu() {
               { type: 'separator' as const },
               { label: 'KANT 연결 (아이폰으로 QR 찍기)…', click: () => void pairWithQR() },
               { id: 'computer-mode', label: '컴퓨터 제어 모드 (KANT에서 파일·셸 사용)', type: 'checkbox' as const, checked: isComputerMode(), click: (m: Electron.MenuItem) => setComputerMode(m.checked) },
+              {
+                label: '터미널 에이전트(swann CLI) 권한',
+                submenu: [
+                  { label: '민감한 동작마다 묻기', type: 'radio' as const, checked: getCliPermissionLevel() === 'ask', click: () => setCliPermissionLevel('ask') },
+                  { label: '모두 허용 (벤치마크용, 앱을 끄면 꺼짐)', type: 'radio' as const, checked: getCliPermissionLevel() === 'allow-all', click: () => setCliPermissionLevel('allow-all') },
+                ],
+              },
               { type: 'separator' as const },
               { role: 'hide' as const },
               { role: 'hideOthers' as const },
@@ -1309,7 +1318,7 @@ function registerIpcHandlers() {
     if (!tab) return;
     const nextMuted = !tab.info.muted;
     tab.info.muted = nextMuted;
-    if (tab.view && !tab.view.webContents.isDestroyed()) {
+    if (tab.view?.webContents && !tab.view.webContents.isDestroyed()) {
       tab.view.webContents.setAudioMuted(nextMuted);
     }
     scheduleBroadcastTabs(true);
@@ -1344,7 +1353,7 @@ function registerIpcHandlers() {
     const v = revealSecret(id, field);
     if (!v) return;
     clipboard.writeText(v);
-    setTimeout(() => { if (clipboard.readText() === v) clipboard.clear(); }, 30000);
+    setTimeout(async () => { if ((await clipboard.readText()) === v) clipboard.clear(); }, 30000);
   });
   // 현재 페이지의 커서 있는 입력칸에 바로 입력 (값은 렌더러를 거치지 않음)
   ipcMain.handle('vault:fill', async (_e, id: string, field?: 'secret' | 'username') => {
@@ -1667,6 +1676,17 @@ function registerIpcHandlers() {
   const steerQueue: string[] = [];
   const takeSteer = () => steerQueue.splice(0);
   ipcMain.handle('kant:link', () => pairWithQR());
+  for (const [ch, fn] of [['assess', assessGoal], ['consensus', consensusPlan], ['emergent', emergentPlan]] as const) {
+    ipcMain.handle(`plan:${ch}`, async (_e, goal: string, history: string) => {
+      try {
+        const r = await fn(String(goal ?? ''), String(history ?? ''));
+        return ch === 'assess' ? { ok: true, ...(r as object) } : { ok: true, plan: r };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    });
+  }
+  ipcMain.handle('attach:extract', (_e, name: string, base64: string) => extractAttachment(name, base64));
   ipcMain.handle('computer:getMode', () => isComputerMode());
   ipcMain.handle('computer:setMode', (_e, on: boolean) => {
     setComputerMode(Boolean(on));
@@ -2161,9 +2181,9 @@ function registerIpcHandlers() {
     (_e, provider: LLMProvider, apiKey?: string, ollamaUrl?: string) =>
       fetchAvailableModels(provider, apiKey, ollamaUrl)
   );
-  ipcMain.handle('ask:run', async (_e, question: string) => {
+  ipcMain.handle('ask:run', async (_e, question: string, context?: string) => {
     try {
-      const result = await askResearch(String(question ?? ''), (p) => mainWindow?.webContents.send('ask:progress', p));
+      const result = await askResearch(String(question ?? ''), (p) => mainWindow?.webContents.send('ask:progress', p), String(context ?? ''));
       return { ok: true, result };
     } catch (err) {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
@@ -2401,7 +2421,7 @@ function startTabMemorySampler() {
     let changed = false;
     for (const tab of tabs.values()) {
       let nextMB = 0;
-      if (tab.view && !tab.view.webContents.isDestroyed()) {
+      if (tab.view?.webContents && !tab.view.webContents.isDestroyed()) {
         const pid = tab.view.webContents.getOSProcessId();
         nextMB = memByPid.get(pid) ?? 0;
       }

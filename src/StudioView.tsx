@@ -32,6 +32,7 @@ const PROVIDER_DEFAULTS: Record<LLMProvider, { label: string; defaultModel: stri
   openai: { label: 'OpenAI (BYOK)', defaultModel: 'auto', needsKey: true },
   deepseek: { label: 'DeepSeek (BYOK)', defaultModel: 'auto', needsKey: true },
   ollama: { label: 'Ollama 로컬 모델', defaultModel: 'auto', needsKey: false },
+  antigravity: { label: 'Antigravity CLI (로컬 agy)', defaultModel: 'auto', needsKey: false },
 };
 
 export const StudioView: React.FC<StudioViewProps> = ({
@@ -67,6 +68,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
   // Settings form state + Live Model Discovery
   const [provider, setProvider] = useState<LLMProvider>(llmConfig.provider);
   const [model, setModel] = useState(llmConfig.model);
+  const [roleModels, setRoleModels] = useState<Record<string, string>>(llmConfig.roleModels || {});
   const [availableModels, setAvailableModels] = useState<string[]>([]);
   const [recommendedModel, setRecommendedModel] = useState('');
   const [fetchingModels, setFetchingModels] = useState(false);
@@ -76,6 +78,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
   useEffect(() => {
     setProvider(llmConfig.provider);
     setModel(llmConfig.model);
+    setRoleModels(llmConfig.roleModels || {});
     setOllamaUrl(llmConfig.ollamaUrl || 'http://localhost:11434');
   }, [llmConfig]);
 
@@ -310,6 +313,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
       model,
       apiKey: apiKey || undefined,
       ollamaUrl,
+      roleModels: Object.fromEntries(Object.entries(roleModels).filter(([, v]) => v)),
     });
     setApiKey('');
     await onRefreshConfig();
@@ -1486,6 +1490,31 @@ export const StudioView: React.FC<StudioViewProps> = ({
                 </select>
               )}
             </label>
+
+            {provider !== 'demo' && (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 13 }}>
+                <span>역할별 모델 (비우면 위 기본 모델 사용)</span>
+                {([['plan', '시안 (plan)'], ['evolve', '코딩 (evolve)'], ['agent', '웹 에이전트'], ['ask', '질문 엔진 (ask)'], ['classify', '탭 분류'], ['complete', '일반 호출 (sdk.ai)']] as const).map(([role, label]) => (
+                  <label key={role} style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                    <span style={{ width: 130, color: 'var(--muted)' }}>{label}</span>
+                    <select
+                      className="glass-select"
+                      style={{ flex: 1 }}
+                      value={roleModels[role] || ''}
+                      onChange={(e) => setRoleModels({ ...roleModels, [role]: e.target.value })}
+                    >
+                      <option value="">기본 모델</option>
+                      {availableModels.map((m) => (
+                        <option key={m} value={m}>{m}</option>
+                      ))}
+                      {roleModels[role] && !availableModels.includes(roleModels[role]) && (
+                        <option value={roleModels[role]}>{roleModels[role]}</option>
+                      )}
+                    </select>
+                  </label>
+                ))}
+              </div>
+            )}
 
             {PROVIDER_DEFAULTS[provider].needsKey && (
               <label style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13 }}>

@@ -17,6 +17,7 @@ import type {
   GeneExportBundle,
   GeneManifest,
   LLMConfig,
+  RoleModels,
   LLMProvider,
   MemoryItem,
   MemoryKind,
@@ -47,6 +48,7 @@ interface PersistedConfig {
   provider: LLMProvider;
   model: string;
   stepModel?: string;
+  roleModels?: RoleModels;
   vaultApiKeys?: Partial<Record<LLMProvider, string>>;
   encryptedApiKey?: string;
   plainApiKey?: string;
@@ -61,6 +63,7 @@ const DEFAULT_MODELS: Record<LLMProvider, string> = {
   openai: 'auto',
   deepseek: 'auto',
   ollama: 'auto',
+  antigravity: 'auto',
   demo: 'built-in-demo',
 };
 
@@ -589,10 +592,11 @@ export function getLLMConfig(): LLMConfig {
   return {
     provider: conf.provider,
     model: conf.model || DEFAULT_MODELS[conf.provider],
-    hasApiKey: conf.provider === 'ollama' || conf.provider === 'demo' ? true : Boolean(key),
+    hasApiKey: conf.provider === 'ollama' || conf.provider === 'antigravity' || conf.provider === 'demo' ? true : Boolean(key),
     keyDecryptFailed,
     ollamaUrl: conf.ollamaUrl || 'http://localhost:11434',
     stepModel: conf.stepModel || undefined,
+    roleModels: conf.roleModels,
   };
 }
 
@@ -604,6 +608,7 @@ export function saveLLMConfig(input: SaveLLMConfigInput): LLMConfig {
     model: input.model.trim() || DEFAULT_MODELS[input.provider],
     ollamaUrl: input.ollamaUrl?.trim() || prev.ollamaUrl || 'http://localhost:11434',
     stepModel: input.stepModel === undefined ? prev.stepModel : input.stepModel.trim(),
+    roleModels: input.roleModels === undefined ? prev.roleModels : input.roleModels,
     updateRepo: prev.updateRepo,
     blockedDomains: prev.blockedDomains,
     vaultApiKeys: { ...(prev.vaultApiKeys || {}) },
@@ -1057,7 +1062,7 @@ export async function checkForOpenSourceUpdate(
 // --- Coding & Agent API Usage Aggregation ---
 
 function getModelRatesPerMillion(provider: LLMProvider, model: string): { input: number; output: number } {
-  if (provider === 'ollama' || provider === 'demo') return { input: 0, output: 0 };
+  if (provider === 'ollama' || provider === 'antigravity' || provider === 'demo') return { input: 0, output: 0 };
   const m = model.toLowerCase();
   if (provider === 'anthropic') {
     if (m.includes('opus')) return { input: 15, output: 75 };

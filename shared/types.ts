@@ -96,7 +96,10 @@ export interface TimeMachineEntry {
   date: string;
 }
 
-export type LLMProvider = 'gemini' | 'anthropic' | 'openai' | 'deepseek' | 'ollama' | 'demo';
+export type LLMProvider = 'gemini' | 'anthropic' | 'openai' | 'deepseek' | 'ollama' | 'antigravity' | 'demo';
+
+export type ModelRole = 'plan' | 'evolve' | 'agent' | 'ask' | 'classify' | 'complete';
+export type RoleModels = Partial<Record<ModelRole, string>>;
 
 export interface LLMConfig {
   provider: LLMProvider;
@@ -105,6 +108,7 @@ export interface LLMConfig {
   keyDecryptFailed?: boolean;
   ollamaUrl?: string;
   stepModel?: string; // 웹 에이전트 단계 판단용 가벼운 모델(비우면 기본 모델)
+  roleModels?: RoleModels; // 역할별 모델(없는 역할은 기본 모델)
 }
 
 export interface SaveLLMConfigInput {
@@ -113,6 +117,7 @@ export interface SaveLLMConfigInput {
   apiKey?: string;
   ollamaUrl?: string;
   stepModel?: string; // undefined면 기존 값 유지, ''면 해제
+  roleModels?: RoleModels; // undefined면 기존 값 유지
 }
 
 export type ApiUsageOperation = 'plan' | 'evolve' | 'migrate' | 'agent' | 'classify' | 'complete' | 'ask';
@@ -477,6 +482,24 @@ export interface PermissionRequest {
   scopeKey: string;
 }
 
+/** work 모드 첨부를 글자로 바꾼 결과 */
+export interface AttachmentInfo {
+  name: string;
+  kind: 'text' | 'image' | 'pdf' | 'unsupported';
+  text: string;
+  note: string;
+}
+
+/** 일을 시키기 전에 사용자가 고르고 고치는 작업 계획 */
+export interface WorkPlan {
+  title: string;
+  why: string;
+  steps: string[];
+  where: 'background' | 'here';
+  estimate: string;
+  risks: string;
+}
+
 export type PermissionDecision = 'deny' | 'allow-once' | 'allow-always';
 
 export interface EmergentBridge {
@@ -555,6 +578,12 @@ export interface EmergentBridge {
     onUpdate: (cb: (override: ShellOverrideConfig | null) => void) => () => void;
   };
   kant: { link: () => Promise<boolean> };
+  attach: { extract: (name: string, base64: string) => Promise<AttachmentInfo> };
+  plan: {
+    assess: (goal: string, history: string) => Promise<{ ok: true; complex: boolean; reason: string } | { ok: false; error: string }>;
+    consensus: (goal: string, history: string) => Promise<{ ok: true; plan: WorkPlan } | { ok: false; error: string }>;
+    emergent: (goal: string, history: string) => Promise<{ ok: true; plan: WorkPlan } | { ok: false; error: string }>;
+  };
   computer: { getMode: () => Promise<boolean>; setMode: (on: boolean) => Promise<boolean> };
   persona: {
     draft: (request: string, to?: string) => Promise<{ ok: true; text: string; to: string; audience: string; thin: boolean } | { ok: false; error: string }>;
@@ -620,7 +649,7 @@ export interface EmergentBridge {
     rollback: (hash?: string) => Promise<{ ok: boolean; genes: CompiledGene[]; error?: string }>;
   };
   ask: {
-    run: (question: string) => Promise<{ ok: true; result: AskResult } | { ok: false; error: string }>;
+    run: (question: string, context?: string) => Promise<{ ok: true; result: AskResult } | { ok: false; error: string }>;
     onProgress: (cb: (progress: AskProgress) => void) => () => void;
   };
   ai: {
