@@ -15,7 +15,16 @@ import { promisify } from 'node:util';
 import { app, BrowserWindow, dialog, powerMonitor, powerSaveBlocker } from 'electron';
 import QRCode from 'qrcode';
 import { isHumanCheckPage } from './web-agent';
-import { jobContext, type JobInputFile, type PhoneAskOpts } from './computer-control';
+import {
+  hasAccessibilityPermission,
+  hasScreenRecordingPermission,
+  isComputerMode,
+  jobContext,
+  openMacPermissionSettings,
+  setComputerMode,
+  type JobInputFile,
+  type PhoneAskOpts,
+} from './computer-control';
 import { getLLMConfig, getResolvedApiKey } from './store';
 import type { MacCursor } from '../shared/types';
 
@@ -288,16 +297,57 @@ const readKey = (): string => {
   }
 };
 
+export const isKantLinked = (): boolean => Boolean(readKey());
+
 let started = false;
 let deps: BridgeDeps | null = null;
 
 let pairing: BrowserWindow | null = null;
 
-const pairPage = (qr: string) => `<!doctype html><meta charset="utf-8"><title>KANT 연결</title>
-<style>:root{color-scheme:light dark}body{margin:0;font:15px -apple-system,sans-serif;text-align:center;padding:28px 24px;background:Canvas;color:CanvasText}
-img{width:260px;height:260px;background:#fff;padding:12px;border-radius:16px}h1{font-size:19px;margin:0 0 18px}p{opacity:.75;line-height:1.5;margin:18px 0 0}</style>
+const pairPage = (qr: string) => {
+  const screenOk = hasScreenRecordingPermission();
+  const axOk = hasAccessibilityPermission();
+  const compOn = isComputerMode();
+  const isMac = process.platform === 'darwin';
+  const badge = (ok: boolean) =>
+    ok
+      ? '<span class="badge ok">허용됨 ✓</span>'
+      : '<span class="badge warn">설정 필요</span>';
+  const setupChecklist = isMac
+    ? `<div class="guide">
+  <div class="guide-head">맥 컨트롤 사전 설정 (최초 1회)</div>
+  <div class="guide-row">
+    <div><b>1. 화면 및 시스템 오디오 녹음</b><div class="sub">Swann Browser 켜기 → <b>종료 및 다시 열기</b> 필수</div></div>
+    <div class="acts">${badge(screenOk)} <a class="btn" href="swann-action://open-screen">설정 열기</a></div>
+  </div>
+  <div class="guide-row">
+    <div><b>2. 손쉬운 사용</b><div class="sub">클릭·입력 등 맥 제어 권한</div></div>
+    <div class="acts">${badge(axOk)} <a class="btn" href="swann-action://open-accessibility">설정 열기</a></div>
+  </div>
+  <div class="guide-row">
+    <div><b>3. 컴퓨터 제어 모드</b><div class="sub">폰에서 맥 앱·파일 제어 허용</div></div>
+    <div class="acts">${badge(compOn)} ${compOn ? '' : '<a class="btn" href="swann-action://enable-computer">켜기</a>'}</div>
+  </div>
+  ${!screenOk ? '<div class="relaunch-bar"><a class="btn primary" href="swann-action://relaunch">화면 기록 켰다면 지금 재시작</a> <a class="btn" href="swann-action://refresh">상태 새로고침</a></div>' : ''}
+</div>`
+    : '';
+  return `<!doctype html><meta charset="utf-8"><title>KANT 연결</title>
+<style>:root{color-scheme:light dark}body{margin:0;font:14px -apple-system,sans-serif;text-align:center;padding:22px 20px;background:Canvas;color:CanvasText}
+img{width:220px;height:220px;background:#fff;padding:10px;border-radius:14px}h1{font-size:18px;margin:0 0 14px}p{opacity:.78;line-height:1.45;margin:12px 0 0;font-size:13px}
+.guide{margin-top:16px;text-align:left;border:1px solid color-mix(in srgb,CanvasText 14%,transparent);border-radius:12px;padding:12px 13px;background:color-mix(in srgb,CanvasText 4%,transparent)}
+.guide-head{font-weight:700;font-size:13px;margin-bottom:8px}
+.guide-row{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:6px 0;border-top:1px solid color-mix(in srgb,CanvasText 9%,transparent);font-size:12.5px}
+.sub{font-size:11.5px;opacity:.7;margin-top:2px}
+.acts{display:flex;align-items:center;gap:6px;flex-shrink:0}
+.badge{font-size:11px;font-weight:700;padding:2px 7px;border-radius:999px}
+.badge.ok{background:#16a34a22;color:#16a34a}.badge.warn{background:#ea580c22;color:#ea580c}
+.btn{font-size:11.5px;font-weight:600;padding:4px 9px;border-radius:7px;text-decoration:none;color:CanvasText;border:1px solid color-mix(in srgb,CanvasText 22%,transparent);background:Canvas}
+.btn.primary{background:#2563eb;color:#fff;border-color:#2563eb}
+.relaunch-bar{margin-top:8px;padding-top:8px;border-top:1px solid color-mix(in srgb,CanvasText 9%,transparent);display:flex;gap:6px;justify-content:flex-end}
+</style>
 <h1>아이폰으로 이 QR을 찍어 주세요</h1><img src="${qr}" alt="KANT 연결 QR 코드">
-<p>아이폰 기본 카메라로 비추면 KANT가 열려요.<br>KANT에서 <b>연결</b>을 누르면 이 창이 닫혀요.</p>`;
+<p>아이폰 기본 카메라로 비추면 KANT가 열려요.<br>KANT에서 <b>연결</b>을 누르면 이 창이 닫혀요.</p>${setupChecklist}`;
+};
 
 /** 메뉴·사이드 패널에서: 이 맥이 키를 직접 만들고 그 해시만 QR로 보인다. 폰이 해시를 자기 계정에 묶으면 이 키가 통하기 시작한다.
  *  연결되면 true, 창을 닫거나 10분이 지나면 false. */
@@ -309,8 +359,20 @@ export async function pairWithQR(): Promise<boolean> {
   const key = 'kmac_' + crypto.randomBytes(24).toString('hex');
   const hash = crypto.createHash('sha256').update(key).digest('hex');
   const qr = await QRCode.toDataURL(`kant://pair?h=${hash}`, { margin: 1, width: 520 });
-  const win = (pairing = new BrowserWindow({ width: 400, height: 520, resizable: false, title: 'KANT 연결', webPreferences: { sandbox: true, contextIsolation: true } }));
-  await win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(pairPage(qr))).catch(() => {});
+  const winHeight = process.platform === 'darwin' ? 680 : 520;
+  const win = (pairing = new BrowserWindow({ width: 440, height: winHeight, resizable: false, title: 'KANT 연결', webPreferences: { sandbox: true, contextIsolation: true } }));
+  const loadGuideHTML = () => win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(pairPage(qr))).catch(() => {});
+  win.webContents.on('will-navigate', (e, url) => {
+    if (!url.startsWith('swann-action://')) return;
+    e.preventDefault();
+    if (url.endsWith('open-screen')) openMacPermissionSettings('screen');
+    else if (url.endsWith('open-accessibility')) openMacPermissionSettings('accessibility');
+    else if (url.endsWith('enable-computer')) setComputerMode(true);
+    else if (url.endsWith('relaunch')) { app.relaunch(); app.exit(0); return; }
+    setTimeout(() => { if (!win.isDestroyed()) void loadGuideHTML(); }, 400);
+  });
+  win.on('focus', () => { if (!win.isDestroyed()) void loadGuideHTML(); });
+  await loadGuideHTML();
   const end = Date.now() + 10 * 60_000;   // 창을 열어 둔 채 잊어도 서버를 계속 두드리지 않는다
   try {
     while (!win.isDestroyed() && Date.now() < end) {

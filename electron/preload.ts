@@ -157,6 +157,14 @@ const api: EmergentBridge = {
       ipcRenderer.on('kant:powerUpdated', listener);
       return () => ipcRenderer.removeListener('kant:powerUpdated', listener);
     },
+    getPermissions: () => ipcRenderer.invoke('kant:getPermissions'),
+    openPermission: (kind: 'screen' | 'accessibility') => ipcRenderer.invoke('kant:openPermission', kind) as Promise<boolean>,
+    relaunch: () => ipcRenderer.invoke('kant:relaunch') as Promise<void>,
+    onOpenSetupGuide: (cb: () => void) => {
+      const listener = () => cb();
+      ipcRenderer.on('kant:openSetupGuide', listener);
+      return () => ipcRenderer.removeListener('kant:openSetupGuide', listener);
+    },
   },
   attach: { extract: (name: string, base64: string) => ipcRenderer.invoke('attach:extract', name, base64) },
   plan: {

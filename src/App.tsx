@@ -403,11 +403,54 @@ export const App: React.FC = () => {
   const [siteAgentOpen, setSiteAgentOpen] = useState(false);
   const [computerMode, setComputerMode] = useState(false);
   const [preventSleep, setPreventSleep] = useState(true);
-  useEffect(() => {
-    void window.emergent.computer.getMode().then(setComputerMode);
-    void window.emergent.kant.getPower().then((p) => setPreventSleep(p.preventSleep));
-    return window.emergent.kant.onPowerUpdate(setPreventSleep);
+  const [macSetupOpen, setMacSetupOpen] = useState(false);
+  const [macPerms, setMacPerms] = useState<{
+    platform: string;
+    screen: boolean;
+    accessibility: boolean;
+    computerMode: boolean;
+    linked: boolean;
+    preventSleep: boolean;
+  } | null>(null);
+  const refreshMacPerms = useCallback(async () => {
+    try {
+      const p = await window.emergent.kant.getPermissions();
+      setMacPerms(p);
+      setComputerMode(p.computerMode);
+      setPreventSleep(p.preventSleep);
+      return p;
+    } catch {
+      return null;
+    }
   }, []);
+  useEffect(() => {
+    void refreshMacPerms().then((p) => {
+      if (
+        p &&
+        p.platform === 'darwin' &&
+        (!p.screen || !p.accessibility) &&
+        localStorage.getItem('swann.macSetupDismissed') !== '1'
+      ) {
+        setMacSetupOpen(true);
+      }
+    });
+    const offPower = window.emergent.kant.onPowerUpdate(setPreventSleep);
+    const offGuide = window.emergent.kant.onOpenSetupGuide(() => {
+      void refreshMacPerms();
+      setMacSetupOpen(true);
+    });
+    return () => {
+      offPower();
+      offGuide();
+    };
+  }, [refreshMacPerms]);
+  useEffect(() => {
+    if (!macSetupOpen) return;
+    const id = window.setInterval(() => {
+      void refreshMacPerms();
+    }, 1200);
+    return () => window.clearInterval(id);
+  }, [macSetupOpen, refreshMacPerms]);
   const [siteAgentGoal, setSiteAgentGoal] = useState('');
   const [siteAgentNeedsKey, setSiteAgentNeedsKey] = useState(false);
   const [sideMode, setSideMode] = useState<'search' | 'ask' | 'work'>(() => (localStorage.getItem('swann.sideMode') as 'search' | 'ask' | 'work') || 'ask');
@@ -894,6 +937,8 @@ export const App: React.FC = () => {
       if (e.key === 'Escape') {
         if (tabContextMenu) {
           setTabContextMenu(null);
+        } else if (macSetupOpen) {
+          setMacSetupOpen(false);
         } else if (commandPaletteOpen) {
           setCommandPaletteOpen(false);
         } else if (findBarOpen) {
@@ -913,7 +958,7 @@ export const App: React.FC = () => {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [tabContextMenu, commandPaletteOpen, inspectMode, vibeModal.open, evolving, planning, vibeAgentRunning, findBarOpen, domPicking, closeVibeModal]);
+  }, [tabContextMenu, macSetupOpen, commandPaletteOpen, inspectMode, vibeModal.open, evolving, planning, vibeAgentRunning, findBarOpen, domPicking, closeVibeModal]);
 
   // Phase 3: Emit live browser lifecycle events onto EmergentBus for cross-Gene emergence
   useEffect(() => {
@@ -1000,10 +1045,11 @@ export const App: React.FC = () => {
       inspectMode ||
       vibeModal.open ||
       Boolean(permissionReq) ||
+      macSetupOpen ||
       commandPaletteOpen ||
       Boolean(tabContextMenu);
     window.emergent.viewport.setVisible(!overlayBlocking);
-  }, [inspectMode, vibeModal.open, permissionReq, commandPaletteOpen, tabContextMenu]);
+  }, [inspectMode, vibeModal.open, permissionReq, macSetupOpen, commandPaletteOpen, tabContextMenu]);
 
   useEffect(() => {
     if (!urlFocused || askMode) {
@@ -2193,6 +2239,16 @@ export const App: React.FC = () => {
             {computerMode ? t(locale, 'controlModeOn') : t(locale, 'controlMode')}
           </button>
           <button
+            className={`pill-btn quiet ${macPerms && (!macPerms.screen || !macPerms.accessibility) ? 'active-mode' : ''}`}
+            onClick={() => {
+              void refreshMacPerms();
+              setMacSetupOpen(true);
+            }}
+            title="맥 컨트롤 · KANT 초기 권한 설정 가이드 열기"
+          >
+            {macPerms && (!macPerms.screen || !macPerms.accessibility) ? '권한 설정 ⚠' : '맥 설정 가이드'}
+          </button>
+          <button
             className={`pill-btn quiet ${preventSleep ? 'active-mode' : ''}`}
             onClick={() => void window.emergent.kant.setPreventSleep(!preventSleep).then(setPreventSleep)}
             title="절전 방지: 켜면 KANT 연결 중 맥이 잠자기 모드로 들어가지 않아요"
@@ -3147,7 +3203,7 @@ export const App: React.FC = () => {
                       · {t(locale, 'tabsLabel')} {tabs.length} · {t(locale, 'activeGenesLabel')} {activeGenes.length}
                     </p>
 
-                    <div style={{ marginTop: 6 }}>
+                    <div style={{ marginTop: 6, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
                       <button
                         className="ask-agents-pill hero-lg"
                         disabled={evolving}
@@ -3161,6 +3217,17 @@ export const App: React.FC = () => {
                           <path d="M6 9l6 6 6-6" />
                         </IconSvg>
                       </button>
+                      {macPerms?.platform === 'darwin' && (!macPerms.screen || !macPerms.accessibility || !macPerms.linked) && (
+                        <button
+                          className="pill-btn primary"
+                          onClick={() => {
+                            void refreshMacPerms();
+                            setMacSetupOpen(true);
+                          }}
+                        >
+                          {!macPerms.screen || !macPerms.accessibility ? '맥 컨트롤 권한 설정 (1회)' : 'KANT · 맥 연결 가이드'}
+                        </button>
+                      )}
                     </div>
                   </div>
 
@@ -5223,6 +5290,150 @@ export const App: React.FC = () => {
                 onClick={() => handlePermissionDecision('allow-always')}
               >
                 {t(locale, 'permAllowAlways')}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* First-Run / Mac Control Permission & KANT Pairing Setup Guide Modal */}
+      {macSetupOpen && (
+        <div className="vibe-modal-backdrop" style={{ zIndex: 1180 }} onClick={() => setMacSetupOpen(false)}>
+          <div
+            className="vibe-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label="맥 컨트롤 · 초기 권한 가이드"
+            style={{ maxWidth: 560, gap: 12 }}
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+              <div>
+                <strong style={{ fontSize: 16.5 }}>맥 컨트롤 · KANT 초기 설정 가이드</strong>
+                <div style={{ fontSize: 12.5, color: 'var(--muted)', marginTop: 3 }}>
+                  폰에서 맥 작업을 시킬 때 시스템 오류 창이 뜨지 않도록 최초 1회 권한을 허용해 주세요.
+                </div>
+              </div>
+              <button className="pill-btn quiet" onClick={() => void refreshMacPerms()}>
+                새로고침
+              </button>
+            </div>
+
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+              <div className="card" style={{ padding: 12, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <strong style={{ fontSize: 13.5 }}>1. 화면 및 시스템 오디오 녹음</strong>
+                    <span className={`badge ${macPerms?.screen ? 'accent' : 'danger'}`}>
+                      {macPerms?.screen ? '허용됨 ✓' : '설정 필요'}
+                    </span>
+                  </div>
+                  <span style={{ fontSize: 12, color: 'var(--muted)', lineHeight: 1.4 }}>
+                    폰 실시간 화면 보기와 맥 앱 제어에 필수예요. 목록에서 <b>Swann Browser</b>를 켠 뒤
+                    macOS가 묻는 <b>‘종료 및 다시 열기’</b>를 꼭 눌러 주세요.
+                  </span>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 6, flexShrink: 0 }}>
+                  <button
+                    className="pill-btn primary"
+                    onClick={() => void window.emergent.kant.openPermission('screen')}
+                  >
+                    설정 열기
+                  </button>
+                  {!macPerms?.screen && (
+                    <button
+                      className="pill-btn"
+                      onClick={() => void window.emergent.kant.relaunch()}
+                      title="권한 스위치를 켠 뒤 앱을 다시 시작해 적용합니다"
+                    >
+                      지금 재시작
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              <div className="card" style={{ padding: 12, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <strong style={{ fontSize: 13.5 }}>2. 손쉬운 사용 (Accessibility)</strong>
+                    <span className={`badge ${macPerms?.accessibility ? 'accent' : 'danger'}`}>
+                      {macPerms?.accessibility ? '허용됨 ✓' : '설정 필요'}
+                    </span>
+                  </div>
+                  <span style={{ fontSize: 12, color: 'var(--muted)', lineHeight: 1.4 }}>
+                    클릭·드래그·키보드 입력·UI 탐색으로 다른 맥 앱을 대신 조작할 때 필요해요.
+                  </span>
+                </div>
+                <button
+                  className="pill-btn primary"
+                  style={{ flexShrink: 0 }}
+                  onClick={() => void window.emergent.kant.openPermission('accessibility')}
+                >
+                  설정 열기
+                </button>
+              </div>
+
+              <div className="card" style={{ padding: 12, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                    <strong style={{ fontSize: 13.5 }}>3. 컴퓨터 제어 모드 &amp; KANT 연결</strong>
+                    <span className={`badge ${macPerms?.computerMode && macPerms?.linked ? 'accent' : ''}`}>
+                      {macPerms?.computerMode ? '제어 켜짐' : '제어 꺼짐'} · {macPerms?.linked ? 'KANT 연결됨' : 'QR 미연결'}
+                    </span>
+                  </div>
+                  <span style={{ fontSize: 12, color: 'var(--muted)', lineHeight: 1.4 }}>
+                    메뉴나 상단 ⋯ 도구에서 컴퓨터 제어 모드와 절전 방지를 켜 두고, 아이폰 KANT QR과 연결하세요.
+                  </span>
+                </div>
+                <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+                  <button
+                    className={`pill-btn ${computerMode ? 'active-mode' : ''}`}
+                    onClick={() => {
+                      void window.emergent.computer.setMode(!computerMode).then((next) => {
+                        setComputerMode(next);
+                        void refreshMacPerms();
+                      });
+                    }}
+                  >
+                    {computerMode ? '제어 끄기' : '제어 켜기'}
+                  </button>
+                  <button
+                    className="pill-btn"
+                    onClick={() => {
+                      setMacSetupOpen(false);
+                      void window.emergent.kant.link().then(() => void refreshMacPerms());
+                    }}
+                  >
+                    QR 연결
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, marginTop: 4 }}>
+              <button
+                className="pill-btn quiet"
+                onClick={() => {
+                  try {
+                    localStorage.setItem('swann.macSetupDismissed', '1');
+                  } catch {}
+                  setMacSetupOpen(false);
+                }}
+              >
+                다시 자동으로 안 띄우기
+              </button>
+              <button
+                className="pill-btn primary"
+                onClick={() => {
+                  if (macPerms?.screen && macPerms?.accessibility) {
+                    try {
+                      localStorage.setItem('swann.macSetupDismissed', '1');
+                    } catch {}
+                  }
+                  setMacSetupOpen(false);
+                }}
+              >
+                확인
               </button>
             </div>
           </div>

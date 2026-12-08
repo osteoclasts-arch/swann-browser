@@ -7,7 +7,7 @@ import path from 'node:path';
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { app, clipboard, nativeImage, screen, systemPreferences } from 'electron';
+import { app, clipboard, nativeImage, screen, shell, systemPreferences } from 'electron';
 import type { MacCursor, McpToolInfo } from '../shared/types';
 import { sendToPhone } from './kant-bridge';
 
@@ -27,10 +27,56 @@ export function isComputerMode(): boolean {
   }
 }
 
-/** 켤 때 손쉬운 사용 권한이 없으면 macOS 허용 창을 띄운다(앱이 대신 켤 수는 없다). 메뉴와 화면 스위치가 같이 쓴다. */
+let setupGuideHandler: (() => void) | null = null;
+let lastSetupNotifyAt = 0;
+
+export function setSetupGuideHandler(fn: (() => void) | null): void {
+  setupGuideHandler = fn;
+}
+
+export function notifyMacSetupNeeded(): void {
+  const now = Date.now();
+  if (now - lastSetupNotifyAt < 25_000) return;
+  lastSetupNotifyAt = now;
+  try {
+    setupGuideHandler?.();
+  } catch {
+    // ignore
+  }
+}
+
+export function hasScreenRecordingPermission(): boolean {
+  if (process.platform !== 'darwin') return true;
+  return systemPreferences.getMediaAccessStatus('screen') === 'granted';
+}
+
+export function hasAccessibilityPermission(): boolean {
+  if (process.platform !== 'darwin') return true;
+  return systemPreferences.isTrustedAccessibilityClient(false);
+}
+
+export function openMacPermissionSettings(kind: 'screen' | 'accessibility'): void {
+  if (process.platform !== 'darwin') return;
+  if (kind === 'accessibility') {
+    systemPreferences.isTrustedAccessibilityClient(true);
+    void shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility');
+  } else {
+    void shell.openExternal('x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture');
+  }
+}
+
+/** 켤 때 손쉬운 사용 · 화면 기록 권한이 없으면 설정 가이드를 띄워 미리 허용할 수 있게 한다. */
 export function setComputerMode(on: boolean): void {
   fs.writeFileSync(modeFile(), JSON.stringify({ on }), { mode: 0o600 });
-  if (on && process.platform === 'darwin') systemPreferences.isTrustedAccessibilityClient(true);
+  if (on && process.platform === 'darwin') {
+    const hasAx = hasAccessibilityPermission();
+    const hasScreen = hasScreenRecordingPermission();
+    if (!hasAx) systemPreferences.isTrustedAccessibilityClient(true);
+    if (!hasAx || !hasScreen) {
+      lastSetupNotifyAt = 0;
+      notifyMacSetupNeeded();
+    }
+  }
   if (!on) {
     globalScreenOverride = null;
     setScreenOverride(null);
@@ -70,8 +116,12 @@ export function clearLastScreenBase64(): void {
 let previewInFlight: Promise<string> | null = null;
 const MAX_PREVIEW_B64 = 380_000;
 
-/** 아이폰 '실시간 화면 보기' 전용 맥 데스크톱 캡처(900px JPEG). computer_click이 쓰는 screenOverride 좌표는 건드리지 않는다. */
+/** 아이폰 '실시간 화면 보기' 전용 맥 데스크톱 캡처(900px JPEG). 화면 기록 권한이 없을 때는 screencapture를 반복 호출해 OS 팝업이 도배되지 않게 건너뛴다. */
 export function captureDesktopPreviewBase64(): Promise<string> {
+  if (!hasScreenRecordingPermission()) {
+    notifyMacSetupNeeded();
+    return Promise.resolve(lastScreenBase64 || '');
+  }
   if (previewInFlight) return previewInFlight;
   previewInFlight = (async () => {
     const full = path.join(os.tmpdir(), `swann-preview-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.jpg`);
@@ -104,6 +154,10 @@ export function captureDesktopPreviewBase64(): Promise<string> {
 
 /** 주 모니터(또는 지정 영역)를 캡처해 첨부용으로 둔다. region을 주면 고해상도 확대 캡처가 된다. */
 async function snap(region?: ScreenRegion): Promise<ScreenShot> {
+  if (!hasScreenRecordingPermission()) {
+    notifyMacSetupNeeded();
+    throw new Error('화면 기록 권한이 없어요. 시스템 설정 → 개인정보 보호 및 보안 → 화면 및 시스템 오디오 녹음에서 Swann Browser를 켠 뒤 앱을 "종료 및 다시 열기" 해 주세요.');
+  }
   const b = screen.getPrimaryDisplay().bounds;
   const r: ScreenRegion = region
     ? {
@@ -123,7 +177,10 @@ async function snap(region?: ScreenRegion): Promise<ScreenShot> {
   try {
     await execFileAsync('/usr/sbin/screencapture', scArgs, { timeout: 10_000 });
     const img = nativeImage.createFromPath(full);
-    if (img.isEmpty()) throw new Error('화면을 캡처하지 못했어요. 시스템 설정 → 개인정보 보호 및 보안 → 화면 및 시스템 오디오 녹화에서 Swann(Electron)을 허용해 주세요.');
+    if (img.isEmpty()) {
+      notifyMacSetupNeeded();
+      throw new Error('화면을 캡처하지 못했어요. 시스템 설정 → 개인정보 보호 및 보안 → 화면 및 시스템 오디오 녹음에서 Swann Browser를 켜고 다시 열어 주세요.');
+    }
     const maxW = region ? 1280 : 1024;
     const small = img.getSize().width > maxW ? img.resize({ width: maxW, quality: 'good' }) : img;
     const { width, height } = small.getSize();
@@ -199,7 +256,10 @@ function emitCursor(patch: Partial<MacCursor> & { action?: string; tool?: string
 
 const needAccessibility = () => {
   if (process.platform !== 'darwin') throw new Error('macOS 전용 기능이에요.');
-  if (!systemPreferences.isTrustedAccessibilityClient(false)) throw new Error('손쉬운 사용 권한이 없어요. 시스템 설정 → 개인정보 보호 및 보안 → 손쉬운 사용에서 Swann(Electron)을 켜 주세요.');
+  if (!systemPreferences.isTrustedAccessibilityClient(false)) {
+    notifyMacSetupNeeded();
+    throw new Error('손쉬운 사용 권한이 없어요. 시스템 설정 → 개인정보 보호 및 보안 → 손쉬운 사용에서 Swann Browser를 켜 주세요.');
+  }
 };
 
 const KEY_CODES: Record<string, number> = { return: 36, enter: 36, tab: 48, space: 49, delete: 51, backspace: 51, escape: 53, esc: 53, left: 123, right: 124, down: 125, up: 126 };

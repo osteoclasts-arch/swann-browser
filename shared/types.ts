@@ -642,6 +642,17 @@ export interface EmergentBridge {
     setLoginLaunch: (on: boolean) => Promise<boolean>;
     enableNetworkWake: () => Promise<{ ok: boolean; womp: boolean; powernap: boolean; error?: string }>;
     onPowerUpdate: (cb: (preventSleep: boolean) => void) => () => void;
+    getPermissions: () => Promise<{
+      platform: string;
+      screen: boolean;
+      accessibility: boolean;
+      computerMode: boolean;
+      linked: boolean;
+      preventSleep: boolean;
+    }>;
+    openPermission: (kind: 'screen' | 'accessibility') => Promise<boolean>;
+    relaunch: () => Promise<void>;
+    onOpenSetupGuide: (cb: () => void) => () => void;
   };
   attach: { extract: (name: string, base64: string) => Promise<AttachmentInfo> };
   plan: {

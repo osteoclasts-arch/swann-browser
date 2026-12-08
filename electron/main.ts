@@ -54,6 +54,7 @@ import {
   enableNetworkWake,
   getLoginLaunch,
   getSystemPowerCaps,
+  isKantLinked,
   isPreventSleep,
   pairWithQR,
   research,
@@ -64,7 +65,16 @@ import {
 } from './kant-bridge';
 import { startAgentApi, getCliPermissionLevel, setCliPermissionLevel } from './agent-api';
 import { draftAsMe, teach, editLine, personaStatus } from './persona';
-import { captureDesktopPreviewBase64, clearLastScreenBase64, isComputerMode, setComputerMode } from './computer-control';
+import {
+  captureDesktopPreviewBase64,
+  clearLastScreenBase64,
+  hasAccessibilityPermission,
+  hasScreenRecordingPermission,
+  isComputerMode,
+  openMacPermissionSettings,
+  setComputerMode,
+  setSetupGuideHandler,
+} from './computer-control';
 import { assessGoal, consensusPlan, emergentPlan } from './plan-engine';
 import { extractAttachment } from './attachments';
 import {
@@ -1770,6 +1780,15 @@ function installApplicationMenu() {
               { role: 'about' as const },
               { type: 'separator' as const },
               { label: 'KANT 연결 (아이폰으로 QR 찍기)…', click: () => void pairWithQR() },
+              {
+                label: '맥 컨트롤 · 초기 권한 가이드…',
+                click: () => {
+                  if (mainWindow && !mainWindow.isDestroyed()) {
+                    mainWindow.show();
+                    mainWindow.webContents.send('kant:openSetupGuide');
+                  }
+                },
+              },
               { id: 'computer-mode', label: '컴퓨터 제어 모드 (KANT에서 파일·셸 사용)', type: 'checkbox' as const, checked: isComputerMode(), click: (m: Electron.MenuItem) => setComputerMode(m.checked) },
               { id: 'prevent-sleep', label: '절전 방지 (KANT 연결 중 잠자기 막기)', type: 'checkbox' as const, checked: isPreventSleep(), click: (m: Electron.MenuItem) => setPreventSleep(m.checked) },
               { id: 'login-launch', label: '로그인 시 Swann 자동 실행', type: 'checkbox' as const, checked: getLoginLaunch(), click: (m: Electron.MenuItem) => setLoginLaunch(m.checked) },
@@ -2686,6 +2705,27 @@ function registerIpcHandlers() {
     return next;
   });
   ipcMain.handle('kant:enableNetworkWake', () => enableNetworkWake());
+  ipcMain.handle('kant:getPermissions', () => ({
+    platform: process.platform,
+    screen: hasScreenRecordingPermission(),
+    accessibility: hasAccessibilityPermission(),
+    computerMode: isComputerMode(),
+    linked: isKantLinked(),
+    preventSleep: isPreventSleep(),
+  }));
+  ipcMain.handle('kant:openPermission', (_e, kind: 'screen' | 'accessibility') => {
+    openMacPermissionSettings(kind === 'accessibility' ? 'accessibility' : 'screen');
+    return true;
+  });
+  ipcMain.handle('kant:relaunch', () => {
+    app.relaunch();
+    app.exit(0);
+  });
+  setSetupGuideHandler(() => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('kant:openSetupGuide');
+    }
+  });
   for (const [ch, fn] of [['assess', assessGoal], ['consensus', consensusPlan], ['emergent', emergentPlan]] as const) {
     ipcMain.handle(`plan:${ch}`, async (_e, goal: string, history: string) => {
       try {
@@ -3023,6 +3063,47 @@ function registerIpcHandlers() {
     }
   });
 
+  const inferStartUrlFromGoal = (goal: string): string | null => {
+    const clean = goal
+      .replace(/^\[맥 (?:컨트롤 전용|브라우저 전용|파일 작업|앱 작업)\][^:\n]*:\s*/i, '')
+      .replace(/\n\n\[(?:사용자가 확정한 작업 계획|암호화 보관함 로그인 정보|로그인·인증·선택 진행 규칙|범용 맥 컨트롤 규칙|아이폰 첨부 파일 다운로드 완료)[\s\S]*$/i, '')
+      .trim();
+    const urlHit = clean.match(/https?:\/\/[^\s"'<>)\]]+/i)?.[0];
+    if (urlHit && isHttpOrHttpsUrl(urlHit)) return urlHit;
+    const compact = clean.toLowerCase().replace(/\s+/g, '');
+    const map: Array<[string, string]> = [
+      ['네이버메일', 'https://mail.naver.com'],
+      ['mail.naver.com', 'https://mail.naver.com'],
+      ['네이버예약', 'https://booking.naver.com'],
+      ['네이버지도', 'https://map.naver.com'],
+      ['네이버쇼핑', 'https://shopping.naver.com'],
+      ['네이버', 'https://www.naver.com'],
+      ['복지로', 'https://www.bokjiro.go.kr'],
+      ['기초생활', 'https://www.bokjiro.go.kr'],
+      ['청년월세', 'https://www.bokjiro.go.kr'],
+      ['정부24', 'https://www.gov.kr'],
+      ['홈택스', 'https://www.hometax.go.kr'],
+      ['k-startup', 'https://www.k-startup.go.kr'],
+      ['케이스타트업', 'https://www.k-startup.go.kr'],
+      ['유튜브', 'https://www.youtube.com'],
+      ['youtube', 'https://www.youtube.com'],
+      ['쿠팡', 'https://www.coupang.com'],
+      ['깃허브', 'https://github.com'],
+      ['github', 'https://github.com'],
+      ['지메일', 'https://mail.google.com'],
+      ['gmail', 'https://mail.google.com'],
+      ['캐치테이블', 'https://app.catchtable.co.kr'],
+      ['배민', 'https://www.baemin.com'],
+      ['다이소몰', 'https://www.daisomall.co.kr'],
+      ['무신사', 'https://www.musinsa.com'],
+      ['컬리', 'https://www.kurly.com'],
+      ['야놀자', 'https://www.yanolja.com'],
+      ['인스타', 'https://www.instagram.com'],
+      ['노션', 'https://www.notion.so'],
+    ];
+    return map.find(([k]) => compact.includes(k))?.[1] || null;
+  };
+
   const startBackgroundJob = (
     goal: string,
     startUrl: string | undefined,
@@ -3036,9 +3117,11 @@ function registerIpcHandlers() {
     const id = `bg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
     const isMacControl = /^\[맥 (?:컨트롤|앱|파일)/.test(goal);
     const active = tabs.get(activeTabId);
+    const inferredStart = isMacControl ? null : inferStartUrlFromGoal(goal);
     const resolvedStart = isMacControl
       ? 'about:blank'
       : startUrl?.trim() ||
+        inferredStart ||
         (active?.info.url && /^https?:\/\//i.test(active.info.url)
           ? active.info.url
           : 'https://www.google.com');
@@ -3109,7 +3192,7 @@ function registerIpcHandlers() {
       try {
         if (!isMacControl) {
           await bgView.webContents.loadURL(normalizeUrl(resolvedStart)).catch(() => {});
-          await new Promise((r) => setTimeout(r, 400));
+          await new Promise((r) => setTimeout(r, 150));
         }
 
         const res = await runWebAgentLoop(
