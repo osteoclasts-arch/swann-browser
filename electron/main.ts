@@ -1,7 +1,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { app, BrowserWindow, clipboard, ipcMain, Menu, session, shell, systemPreferences, WebContentsView } from 'electron';
+import crypto from 'node:crypto';
+import { execFile } from 'node:child_process';
+import { pathToFileURL } from 'node:url';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, session, shell, systemPreferences, WebContentsView } from 'electron';
 import {
   checkForOpenSourceUpdate,
   commitSnapshot,
@@ -21,6 +24,7 @@ import {
   listMemory,
   loadAllGenes,
   loadShellOverride,
+  loadTabBarMode,
   recordHabitVisit,
   removeGene,
   removeMemory,
@@ -32,6 +36,8 @@ import {
   saveGene,
   saveLLMConfig,
   saveMemory,
+  saveTabBarMode,
+  sanitizeTier2Css,
   searchMemory,
   setBlockedDomains,
   setGeneStorageValue,
@@ -43,10 +49,22 @@ import {
   revealSecret,
 } from './store';
 import { askResearch } from './ask-engine';
-import { pairWithQR, research, startKantBridge } from './kant-bridge';
+import {
+  deleteRemoteThread,
+  enableNetworkWake,
+  getLoginLaunch,
+  getSystemPowerCaps,
+  isPreventSleep,
+  pairWithQR,
+  research,
+  setLoginLaunch,
+  setPreventSleep,
+  startKantBridge,
+  stopPowerAssertions,
+} from './kant-bridge';
 import { startAgentApi, getCliPermissionLevel, setCliPermissionLevel } from './agent-api';
 import { draftAsMe, teach, editLine, personaStatus } from './persona';
-import { isComputerMode, setComputerMode } from './computer-control';
+import { captureDesktopPreviewBase64, clearLastScreenBase64, isComputerMode, setComputerMode } from './computer-control';
 import { assessGoal, consensusPlan, emergentPlan } from './plan-engine';
 import { extractAttachment } from './attachments';
 import {
@@ -73,12 +91,15 @@ import { getProactiveSuggestionsWithAI } from './observer';
 import {
   cancelDomPickerOnWebContents,
   describeElementAtPoint,
+  detectGoogleAuthNotice,
   inspectWebContents,
   isSensitiveDomain,
   maskSensitiveText,
   pickDomElementOnWebContents,
   runWebAgentLoop,
   stopWebAgent,
+  trackGoogleAuthEntry,
+  trackGoogleSiteUrl,
   urlMatchesPatterns,
 } from './web-agent';
 import type {
@@ -92,6 +113,7 @@ import type {
   EvolutionRequest,
   GeneExportBundle,
   GeneManifest,
+  GoogleAuthNotice,
   UpdateInfo,
   HistoryEntry,
   LLMProvider,
@@ -111,6 +133,8 @@ app.setName('Swann Browser');
 
 // Use Chromium's native macOS Metal compositor + VideoToolbox hardware video decoding
 app.commandLine.appendSwitch('enable-smooth-scrolling');
+app.commandLine.appendSwitch('disable-background-timer-throttling');
+app.commandLine.appendSwitch('disable-renderer-backgrounding');
 if (process.platform === 'darwin') {
   app.commandLine.appendSwitch('enable-features', 'VideoToolboxVideoDecoder');
 }
@@ -119,20 +143,109 @@ interface ManagedTab {
   info: TabInfo;
   view: WebContentsView | null;
   loadedUrl: string;
+  intendedUrl?: string;
   lastActiveAt: number;
+  webGeneSyncGen: number;
   injectedCssKeys: Map<string, string>;
   injectedJsVersions: Map<string, string>;
+  lastGoogleEntryUrl?: string;
+  lastGoogleSiteUrl?: string;
+  googleAuthNotice?: GoogleAuthNotice | null;
 }
 
 let isSafeMode = process.argv.includes('--safe-mode');
-// Keep WebContentsView border radius at 0 so macOS CoreAnimation uses direct hardware video overlay (no offscreen 60fps alpha mask!)
-const VIEW_BORDER_RADIUS = 0;
+// Match .viewport-container inner curve (16px outer radius - 1px border)
+const VIEW_BORDER_RADIUS = 15;
 const MAX_LIVE_BACKGROUND_VIEWS = 5;
 const PERMISSIONS_PATH = path.join(EMERGENT_HOME, 'permissions.json');
 const SESSION_PATH = path.join(EMERGENT_HOME, 'session.json');
 const HISTORY_PATH = path.join(EMERGENT_HOME, 'history.json');
 const BOOKMARKS_PATH = path.join(EMERGENT_HOME, 'bookmarks.json');
+const DOWNLOADS_PATH = path.join(EMERGENT_HOME, 'downloads.json');
 const WATCHDOG_PATH = path.join(EMERGENT_HOME, 'watchdog.json');
+
+function writeFileAtomic(filePath: string, data: string, mode?: number): void {
+  ensureStorageInitialized();
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpPath, data, mode !== undefined ? { encoding: 'utf8', mode } : 'utf8');
+  fs.renameSync(tmpPath, filePath);
+}
+
+function canonicalJson(val: unknown): string {
+  if (val === null || typeof val !== 'object') return JSON.stringify(val);
+  if (Array.isArray(val)) return `[${val.map(canonicalJson).join(',')}]`;
+  const entries = Object.entries(val as Record<string, unknown>)
+    .filter(([, v]) => v !== undefined)
+    .sort(([a], [b]) => a.localeCompare(b));
+  return `{${entries.map(([k, v]) => `${JSON.stringify(k)}:${canonicalJson(v)}`).join(',')}}`;
+}
+
+function shortHash(input: string): string {
+  return crypto.createHash('sha256').update(input).digest('hex').slice(0, 12);
+}
+
+function isHttpOrHttpsUrl(rawUrl: string): boolean {
+  try {
+    const u = new URL(rawUrl);
+    return u.protocol === 'http:' || u.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function getValidatedDevUrl(): string | null {
+  const raw = process.env.VITE_DEV_SERVER_URL;
+  if (!raw) return null;
+  try {
+    const u = new URL(raw);
+    if (u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1')) {
+      return u.toString();
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
+
+const TRUSTED_DIST_FILE_URL = pathToFileURL(path.join(__dirname, '../dist/index.html')).href;
+
+function isTrustedShellUrl(rawUrl: string): boolean {
+  const devUrl = getValidatedDevUrl();
+  if (devUrl) {
+    try {
+      const u = new URL(rawUrl);
+      const d = new URL(devUrl);
+      return (u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1') && u.origin === d.origin);
+    } catch {
+      return false;
+    }
+  }
+  try {
+    const u = new URL(rawUrl);
+    return u.protocol === 'file:' && u.href.split('#')[0].split('?')[0] === TRUSTED_DIST_FILE_URL;
+  } catch {
+    return false;
+  }
+}
+
+function assertTrustedSender(e: Electron.IpcMainInvokeEvent | Electron.IpcMainEvent): void {
+  const frameUrl = e.senderFrame?.url || '';
+  const fromMainWin = mainWindow && !mainWindow.isDestroyed() && e.sender === mainWindow.webContents;
+  if (!fromMainWin || !isTrustedShellUrl(frameUrl)) {
+    throw new Error('Untrusted IPC sender');
+  }
+}
+
+function handleTrusted<T extends unknown[], R>(
+  channel: string,
+  handler: (e: Electron.IpcMainInvokeEvent, ...args: T) => R
+) {
+  ipcMain.handle(channel, (e, ...args) => {
+    assertTrustedSender(e);
+    return handler(e, ...(args as T));
+  });
+}
 
 interface WatchdogState {
   crashTimestamps: number[];
@@ -186,15 +299,71 @@ let viewportBounds: ViewportBounds = { x: 10, y: 94, width: 1200, height: 700 };
 let lastAppliedBounds: ViewportBounds | null = null;
 let lastAppliedSplitBounds: ViewportBounds | null = null;
 let viewportVisible = true;
+let htmlFullscreenTabId: string | null = null;
+let wasOsFullscreenBeforeHtml = false;
 let lastGeneMutationAt = 0;
 let tabsBroadcastTimer: NodeJS.Timeout | null = null;
 let sessionSaveTimer: NodeJS.Timeout | null = null;
+let tabMemoryTimer: NodeJS.Timeout | null = null;
+let updateWatcherTimeout: NodeJS.Timeout | null = null;
+let updateWatcherTimer: NodeJS.Timeout | null = null;
+let pageSelectionTimer: NodeJS.Timeout | null = null;
+let cleanupBackgroundAgentsOnQuit: (() => void) | null = null;
+let incognitoPartitionName: string | null = null;
+let popupGoogleAuthState: { win: BrowserWindow; entryUrl: string; siteUrl: string; notice: GoogleAuthNotice | null } | null = null;
+let lastSentGoogleAuthKey = 'null';
+
+function isGoogleErrorTitle(title: string): boolean {
+  return /^(?:Error 400\b|400\.)|Bad Request/i.test((title || '').trim());
+}
+
+function syncGoogleAuthNotice() {
+  const active = tabs.get(activeTabId);
+  const notice = active?.googleAuthNotice || popupGoogleAuthState?.notice || null;
+  const key = notice ? `${notice.reason}:${notice.openUrl}:${notice.retryUrl || ''}:${Boolean(notice.isPopup)}` : 'null';
+  if (key === lastSentGoogleAuthKey) return;
+  lastSentGoogleAuthKey = key;
+  mainWindow?.webContents.send('system:googleAuthNotice', notice);
+}
 
 // Built-in Fast Network Ad & Tracker Blocker + Download Manager state
 let adBlockEnabled = true;
 let adBlockCount = 0;
 let adBlockNotifyTimer: NodeJS.Timeout | null = null;
 const downloadItems = new Map<string, DownloadItemInfo>();
+const activeDownloadRefs = new Map<string, Electron.DownloadItem>();
+const incognitoDownloadIds = new Set<string>();
+
+function loadPersistedDownloads(): void {
+  ensureStorageInitialized();
+  if (!fs.existsSync(DOWNLOADS_PATH)) return;
+  try {
+    const parsed = JSON.parse(fs.readFileSync(DOWNLOADS_PATH, 'utf8')) as DownloadItemInfo[];
+    if (!Array.isArray(parsed)) return;
+    for (const item of parsed.slice(0, 50)) {
+      if (item && typeof item.id === 'string') {
+        downloadItems.set(item.id, {
+          ...item,
+          state: item.state === 'progressing' ? 'interrupted' : item.state,
+        });
+      }
+    }
+  } catch {
+    // ignore malformed downloads.json
+  }
+}
+
+function savePersistedDownloads(): void {
+  try {
+    const persisted = Array.from(downloadItems.values())
+      .filter((d) => d.state !== 'progressing' && !incognitoDownloadIds.has(d.id))
+      .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
+      .slice(0, 50);
+    writeFileAtomic(DOWNLOADS_PATH, JSON.stringify(persisted, null, 2));
+  } catch {
+    // ignore
+  }
+}
 
 const AD_BLOCK_HOSTS = [
   'doubleclick.net',
@@ -230,6 +399,7 @@ function isBlockedAdUrl(rawUrl: string): boolean {
 }
 
 function isOAuthOrPopupWindow(url: string, disposition: string, features: string): boolean {
+  if (!isHttpOrHttpsUrl(url)) return false;
   if (disposition === 'new-window' && /width=|height=|popup/i.test(features || '')) return true;
   if (/accounts\.google\.com|kauth\.kakao\.com|nid\.naver\.com|appleid\.apple\.com|login\.microsoftonline\.com|auth0\.com|okta\.com|github\.com\/login\/oauth/i.test(url)) {
     return true;
@@ -240,7 +410,7 @@ function isOAuthOrPopupWindow(url: string, disposition: string, features: string
 function broadcastDownloads() {
   const list = Array.from(downloadItems.values())
     .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
-    .slice(0, 30);
+    .slice(0, 50);
   mainWindow?.webContents.send('downloads:updated', list);
 }
 
@@ -270,16 +440,18 @@ interface PersistedSession {
 function saveSessionNow() {
   if (tabOrder.length === 0) return;
   try {
-    ensureStorageInitialized();
-    const list = tabOrder
+    const visibleTabs = tabOrder
       .map((id) => tabs.get(id)?.info)
-      .filter((t): t is TabInfo => Boolean(t))
-      .map((t) => ({ url: t.url, title: t.title }));
-    const activeIndex = Math.max(0, tabOrder.indexOf(activeTabId));
-    fs.writeFileSync(
+      .filter((t): t is TabInfo => Boolean(t) && !t.incognito);
+    if (visibleTabs.length === 0) return;
+    const list = visibleTabs.map((t) => ({ url: t.url, title: t.title }));
+    const activeTab = tabs.get(activeTabId)?.info;
+    const activeIndex = activeTab && !activeTab.incognito
+      ? Math.max(0, visibleTabs.findIndex((t) => t.id === activeTab.id))
+      : 0;
+    writeFileAtomic(
       SESSION_PATH,
-      JSON.stringify({ tabs: list, activeIndex } satisfies PersistedSession, null, 2),
-      'utf8'
+      JSON.stringify({ tabs: list, activeIndex } satisfies PersistedSession, null, 2)
     );
   } catch {
     // ignore session write failure
@@ -309,7 +481,7 @@ function loadHistory(): HistoryEntry[] {
 }
 
 function recordHistory(url: string, title: string) {
-  if (!url || url.startsWith('emergent://')) return;
+  if (!url || url.startsWith('emergent://') || url.startsWith('data:text/html')) return;
   const list = loadHistory();
   const existing = list.find((h) => h.url === url);
   if (existing) {
@@ -321,7 +493,34 @@ function recordHistory(url: string, title: string) {
   }
   if (list.length > 500) list.length = 500;
   try {
-    fs.writeFileSync(HISTORY_PATH, JSON.stringify(list, null, 2), 'utf8');
+    writeFileAtomic(HISTORY_PATH, JSON.stringify(list, null, 2));
+  } catch {
+    // ignore
+  }
+}
+
+function listHistory(): HistoryEntry[] {
+  return loadHistory()
+    .slice()
+    .sort((a, b) => b.visitedAt - a.visitedAt)
+    .slice(0, 500);
+}
+
+function removeHistoryEntry(url: string): HistoryEntry[] {
+  const next = loadHistory().filter((h) => h.url !== url);
+  historyCache = next;
+  try {
+    writeFileAtomic(HISTORY_PATH, JSON.stringify(next, null, 2));
+  } catch {
+    // ignore
+  }
+  return next.slice().sort((a, b) => b.visitedAt - a.visitedAt).slice(0, 500);
+}
+
+function clearHistory(): void {
+  historyCache = [];
+  try {
+    writeFileAtomic(HISTORY_PATH, '[]');
   } catch {
     // ignore
   }
@@ -352,12 +551,116 @@ function toggleBookmark(url: string, title: string): { bookmarked: boolean; book
   let bookmarked = false;
   if (idx >= 0) {
     list.splice(idx, 1);
-  } else if (url && !url.startsWith('emergent://')) {
+  } else if (url && !url.startsWith('emergent://') && !url.startsWith('data:text/html')) {
     list.unshift({ id: `bm-${Date.now().toString(36)}`, url, title: title || url, createdAt: Date.now() });
     bookmarked = true;
   }
-  fs.writeFileSync(BOOKMARKS_PATH, JSON.stringify(list, null, 2), 'utf8');
+  writeFileAtomic(BOOKMARKS_PATH, JSON.stringify(list, null, 2));
   return { bookmarked, bookmarks: list };
+}
+
+interface RawImportedBookmark {
+  url: string;
+  title: string;
+}
+
+function collectChromeBookmarks(node: unknown, out: RawImportedBookmark[]): void {
+  if (!node || typeof node !== 'object') return;
+  const n = node as { type?: string; url?: string; name?: string; children?: unknown[] };
+  if (n.type === 'url' && typeof n.url === 'string' && isHttpOrHttpsUrl(n.url)) {
+    out.push({ url: n.url, title: (n.name || n.url).trim() });
+  }
+  if (Array.isArray(n.children)) {
+    for (const child of n.children) collectChromeBookmarks(child, out);
+  }
+}
+
+function collectSafariBookmarks(node: unknown, out: RawImportedBookmark[]): void {
+  if (!node || typeof node !== 'object') return;
+  const n = node as {
+    WebBookmarkType?: string;
+    URLString?: string;
+    URIDictionary?: { title?: string };
+    Title?: string;
+    Children?: unknown[];
+  };
+  if (n.WebBookmarkType === 'WebBookmarkTypeLeaf' && typeof n.URLString === 'string' && isHttpOrHttpsUrl(n.URLString)) {
+    out.push({ url: n.URLString, title: (n.URIDictionary?.title || n.Title || n.URLString).trim() });
+  }
+  if (Array.isArray(n.Children)) {
+    for (const child of n.Children) collectSafariBookmarks(child, out);
+  }
+}
+
+async function importBookmarksFromBrowser(): Promise<{
+  imported: number;
+  source: string;
+  bookmarks: BookmarkEntry[];
+  error?: string;
+}> {
+  const existing = loadBookmarks();
+  const seen = new Set(existing.map((b) => b.url));
+  const collected: RawImportedBookmark[] = [];
+  const sources: string[] = [];
+  const errors: string[] = [];
+
+  const chromePath = path.join(os.homedir(), 'Library/Application Support/Google/Chrome/Default/Bookmarks');
+  if (fs.existsSync(chromePath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(chromePath, 'utf8')) as { roots?: Record<string, unknown> };
+      const before = collected.length;
+      if (parsed.roots) {
+        for (const root of Object.values(parsed.roots)) collectChromeBookmarks(root, collected);
+      }
+      if (collected.length > before) sources.push('Chrome');
+    } catch (err) {
+      errors.push(`Chrome: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  const safariPath = path.join(os.homedir(), 'Library/Safari/Bookmarks.plist');
+  if (process.platform === 'darwin' && fs.existsSync(safariPath)) {
+    try {
+      const stdout = await new Promise<string>((resolve, reject) => {
+        execFile('plutil', ['-convert', 'json', '-o', '-', safariPath], { maxBuffer: 16 * 1024 * 1024 }, (err, out) => {
+          if (err) reject(err);
+          else resolve(out);
+        });
+      });
+      const parsed = JSON.parse(stdout) as unknown;
+      const before = collected.length;
+      collectSafariBookmarks(parsed, collected);
+      if (collected.length > before) sources.push('Safari');
+    } catch (err) {
+      errors.push(`Safari: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+
+  const additions: BookmarkEntry[] = [];
+  const baseTs = Date.now();
+  for (const item of collected) {
+    if (seen.has(item.url)) continue;
+    seen.add(item.url);
+    additions.push({
+      id: `bm-${baseTs.toString(36)}-${additions.length}`,
+      url: item.url,
+      title: item.title || item.url,
+      createdAt: baseTs,
+    });
+  }
+
+  const merged = additions.length > 0 ? [...additions, ...existing] : existing;
+  if (additions.length > 0) {
+    writeFileAtomic(BOOKMARKS_PATH, JSON.stringify(merged, null, 2));
+  }
+
+  if (sources.length === 0 && errors.length > 0) {
+    return { imported: 0, source: '', bookmarks: merged, error: errors.join('; ') };
+  }
+  if (sources.length === 0) {
+    return { imported: 0, source: '', bookmarks: merged, error: 'Chrome 또는 Safari 북마크 파일을 찾을 수 없습니다.' };
+  }
+  return { imported: additions.length, source: sources.join(' + '), bookmarks: merged };
 }
 
 function loadSavedSession(): PersistedSession | null {
@@ -388,12 +691,25 @@ function loadPersistedPermissions() {
 }
 
 function savePersistedPermissions() {
-  ensureStorageInitialized();
-  fs.writeFileSync(PERMISSIONS_PATH, JSON.stringify(Array.from(alwaysAllowedScopes), null, 2), 'utf8');
+  writeFileAtomic(PERMISSIONS_PATH, JSON.stringify(Array.from(alwaysAllowedScopes), null, 2));
 }
 
-function requestUserPermission(req: Omit<PermissionRequest, 'id'>): Promise<PermissionDecision> {
-  if (alwaysAllowedScopes.has(req.scopeKey)) {
+function clearPendingPermissions() {
+  for (const [id, resolver] of pendingPermissions.entries()) {
+    pendingPermissions.delete(id);
+    try {
+      resolver('deny');
+    } catch {
+      // ignore
+    }
+  }
+}
+
+function requestUserPermission(
+  req: Omit<PermissionRequest, 'id'>,
+  opts?: { oneTime?: boolean }
+): Promise<PermissionDecision> {
+  if (!opts?.oneTime && alwaysAllowedScopes.has(req.scopeKey)) {
     return Promise.resolve('allow-always');
   }
   if (!mainWindow || mainWindow.isDestroyed()) {
@@ -402,7 +718,7 @@ function requestUserPermission(req: Omit<PermissionRequest, 'id'>): Promise<Perm
   const id = `perm-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
   return new Promise((resolve) => {
     pendingPermissions.set(id, (decision) => {
-      if (decision === 'allow-always') {
+      if (decision === 'allow-always' && !opts?.oneTime) {
         alwaysAllowedScopes.add(req.scopeKey);
         savePersistedPermissions();
       }
@@ -424,12 +740,19 @@ async function getCachedGenes(forceReload = false): Promise<CompiledGene[]> {
 }
 
 async function syncWebGenesForTab(tab: ManagedTab, allGenes?: CompiledGene[]) {
+  const myGen = ++tab.webGeneSyncGen;
   if (!tab.view || tab.info.url.startsWith('emergent://')) return;
   const wc = tab.view.webContents;
   if (wc.isDestroyed()) return;
+  const rawWcUrl = wc.getURL();
+  if (rawWcUrl.startsWith('data:text/html')) return;
 
   const genes = isSafeMode ? [] : allGenes || (await getCachedGenes(false));
+  if (myGen !== tab.webGeneSyncGen || !tab.view || wc.isDestroyed()) return;
+
   const url = wc.getURL() || tab.info.url;
+  if (!url || url.startsWith('emergent://') || url.startsWith('data:text/html')) return;
+
   const blocked = isSensitiveDomain(url, getBlockedDomains());
   const matching = blocked
     ? []
@@ -444,10 +767,12 @@ async function syncWebGenesForTab(tab: ManagedTab, allGenes?: CompiledGene[]) {
     ...Array.from(tab.injectedJsVersions.keys()),
   ]);
   for (const geneId of staleIds) {
+    if (myGen !== tab.webGeneSyncGen || !tab.view || wc.isDestroyed()) return;
     if (!matchingIds.has(geneId)) {
       const cssKey = tab.injectedCssKeys.get(geneId);
       if (cssKey) {
         await wc.removeInsertedCSS(cssKey).catch(() => {});
+        if (myGen !== tab.webGeneSyncGen) return;
         tab.injectedCssKeys.delete(geneId);
       }
       await wc
@@ -461,12 +786,17 @@ async function syncWebGenesForTab(tab: ManagedTab, allGenes?: CompiledGene[]) {
           true
         )
         .catch(() => {});
+      if (myGen !== tab.webGeneSyncGen) return;
       tab.injectedJsVersions.delete(geneId);
     }
   }
 
   // Inject matching Web Genes cleanly
   for (const g of matching) {
+    if (myGen !== tab.webGeneSyncGen || !tab.view || wc.isDestroyed()) return;
+    const currentUrl = wc.getURL() || tab.info.url;
+    if (currentUrl !== url) return;
+
     const web = g.manifest.web!;
     const versionKey = `${g.manifest.updatedAt}`;
 
@@ -474,10 +804,16 @@ async function syncWebGenesForTab(tab: ManagedTab, allGenes?: CompiledGene[]) {
       const prevKey = tab.injectedCssKeys.get(g.manifest.id);
       if (prevKey && tab.injectedJsVersions.get(g.manifest.id) !== versionKey) {
         await wc.removeInsertedCSS(prevKey).catch(() => {});
+        if (myGen !== tab.webGeneSyncGen || !tab.view || wc.isDestroyed()) return;
         tab.injectedCssKeys.delete(g.manifest.id);
       }
       if (!tab.injectedCssKeys.has(g.manifest.id)) {
-        const key = await wc.insertCSS(web.css).catch(() => '');
+        const cleanCss = sanitizeTier2Css(web.css);
+        const key = await wc.insertCSS(cleanCss).catch(() => '');
+        if (myGen !== tab.webGeneSyncGen) {
+          if (key && !wc.isDestroyed()) wc.removeInsertedCSS(key).catch(() => {});
+          return;
+        }
         if (key) tab.injectedCssKeys.set(g.manifest.id, key);
       }
     }
@@ -489,15 +825,19 @@ async function syncWebGenesForTab(tab: ManagedTab, allGenes?: CompiledGene[]) {
       } catch {
         // ignore
       }
+      const codeHash = shortHash(web.js);
       const decision = await requestUserPermission({
         riskLevel: 2,
         category: 'web-action',
         title: `Web Gene JS 실행 승인: ${g.manifest.name}`,
         description: `로그인된 웹사이트(${host})에 커스텀 JavaScript를 주입하려 합니다.`,
         details: web.js.slice(0, 600),
-        scopeKey: `webjs:${g.manifest.id}:${host}`,
+        scopeKey: `webjs:${g.manifest.id}:${host}:${codeHash}`,
       });
+      if (myGen !== tab.webGeneSyncGen || !tab.view || wc.isDestroyed()) return;
+      if ((wc.getURL() || tab.info.url) !== url) return;
       if (decision !== 'deny') {
+        const errTag = JSON.stringify(`[WebGene:${g.manifest.id}]`);
         const wrapped = `try {
           window.__emergentWebGenes = window.__emergentWebGenes || {};
           if (typeof window.__emergentWebGenes[${JSON.stringify(g.manifest.id)}] === 'function') {
@@ -505,8 +845,9 @@ async function syncWebGenesForTab(tab: ManagedTab, allGenes?: CompiledGene[]) {
           }
           const cleanup = (() => { ${web.js} })();
           window.__emergentWebGenes[${JSON.stringify(g.manifest.id)}] = typeof cleanup === 'function' ? cleanup : null;
-        } catch (e) { console.error('[WebGene:${g.manifest.id}]', e); }`;
+        } catch (e) { console.error(${errTag}, e); }`;
         await wc.executeJavaScript(wrapped, true).catch(() => {});
+        if (myGen !== tab.webGeneSyncGen) return;
       }
     }
 
@@ -572,8 +913,51 @@ function broadcastShellOverride() {
   mainWindow?.webContents.send('shell:updated', override);
 }
 
+function broadcastTabBarMode(mode: 'top' | 'vertical') {
+  mainWindow?.webContents.send('shell:tabBarMode', mode);
+}
+
 function boundsEqual(a: ViewportBounds | null, b: ViewportBounds): boolean {
   return Boolean(a && a.x === b.x && a.y === b.y && a.width === b.width && a.height === b.height);
+}
+
+function exitHtmlFullscreenIfNeeded() {
+  if (!htmlFullscreenTabId) return;
+  const fsTab = tabs.get(htmlFullscreenTabId);
+  htmlFullscreenTabId = null;
+  if (fsTab?.view && !fsTab.view.webContents.isDestroyed()) {
+    fsTab.view.setBorderRadius(VIEW_BORDER_RADIUS);
+    fsTab.view.webContents
+      .executeJavaScript('if (document.fullscreenElement) document.exitFullscreen().catch(()=>{});')
+      .catch(() => {});
+  }
+  if (mainWindow && !mainWindow.isDestroyed() && !wasOsFullscreenBeforeHtml && mainWindow.isFullScreen()) {
+    mainWindow.setFullScreen(false);
+  }
+  wasOsFullscreenBeforeHtml = false;
+  syncActiveView();
+}
+
+function escapeHtmlAttr(str: string): string {
+  return str
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function buildErrorDataUrl(heading: string, detail: string, retryUrl: string): string {
+  const safeUrl = /^https?:\/\//i.test(retryUrl) ? retryUrl : 'emergent://newtab';
+  const html = `<!doctype html><html><head><meta charset="utf-8"><title>${escapeHtmlAttr(heading)}</title><style>
+    body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:#f6f6f6;color:#111;font-family:-apple-system,BlinkMacSystemFont,'Pretendard',sans-serif}
+    .card{max-width:460px;width:calc(100% - 40px);background:#fff;border:1px solid #e5e5e5;border-radius:16px;padding:28px 26px}
+    h1{margin:0 0 8px;font-size:17px;font-weight:600;letter-spacing:-.02em}
+    p{margin:0 0 18px;font-size:13px;line-height:1.55;color:#666;word-break:break-all}
+    button{height:34px;padding:0 16px;border-radius:999px;border:0;background:#111;color:#fff;font:inherit;font-size:13px;font-weight:500;cursor:pointer}
+    button:hover{opacity:.86}
+  </style></head><body><div class="card"><h1>${escapeHtmlAttr(heading)}</h1><p>${escapeHtmlAttr(detail)}</p><button onclick="location.href='${escapeHtmlAttr(safeUrl)}'">다시 시도</button></div></body></html>`;
+  return `data:text/html;charset=utf-8,${encodeURIComponent(html)}`;
 }
 
 function detachSplitView() {
@@ -622,14 +1006,20 @@ function trimBackgroundViews() {
     }
     victim.view = null;
     victim.loadedUrl = '';
+    victim.webGeneSyncGen += 1;
     victim.injectedCssKeys.clear();
     victim.injectedJsVersions.clear();
     victim.info.loading = false;
+    victim.info.audible = false;
+    victim.info.canGoBack = false;
+    victim.info.canGoForward = false;
+    victim.info.memoryMB = 0;
   }
 }
 
 function syncActiveView() {
   if (!mainWindow) return;
+  syncGoogleAuthNotice();
 
   const active = tabs.get(activeTabId);
   const isInternal = !active || active.info.url.startsWith('emergent://');
@@ -661,6 +1051,25 @@ function syncActiveView() {
     active!.lastActiveAt = Date.now();
     trimBackgroundViews();
   }
+
+  if (htmlFullscreenTabId === activeTabId && mainWindow && !mainWindow.isDestroyed()) {
+    detachSplitView();
+    const content = mainWindow.getContentBounds();
+    const fullBounds: ViewportBounds = {
+      x: 0,
+      y: 0,
+      width: Math.max(0, content.width),
+      height: Math.max(0, content.height),
+    };
+    view.setBorderRadius(0);
+    if (!boundsEqual(lastAppliedBounds, fullBounds)) {
+      view.setBounds(fullBounds);
+      lastAppliedBounds = fullBounds;
+    }
+    return;
+  }
+
+  view.setBorderRadius(VIEW_BORDER_RADIUS);
 
   if (!hasSplit) {
     detachSplitView();
@@ -721,15 +1130,29 @@ function syncActiveView() {
 function attachViewEvents(id: string, view: WebContentsView) {
   const wc = view.webContents;
 
+  const updateTabGoogleAuth = (url: string, titleHint?: string) => {
+    const tab = tabs.get(id);
+    if (!tab) return;
+    const isErr = isGoogleErrorTitle(titleHint ?? wc.getTitle());
+    tab.lastGoogleSiteUrl = trackGoogleSiteUrl(url, tab.lastGoogleSiteUrl || '');
+    tab.lastGoogleEntryUrl = trackGoogleAuthEntry(url, tab.lastGoogleEntryUrl || '');
+    tab.googleAuthNotice = detectGoogleAuthNotice(url, tab.lastGoogleEntryUrl, false, isErr, tab.lastGoogleSiteUrl);
+    if (id === activeTabId) syncGoogleAuthNotice();
+  };
+
   const updateMeta = () => {
     const tab = tabs.get(id);
     if (!tab) return;
-    const nextUrl = wc.getURL() || tab.info.url;
+    const rawUrl = wc.getURL();
+    const isErrPage = rawUrl.startsWith('data:text/html');
+    const nextUrl = isErrPage ? (tab.intendedUrl || tab.info.url) : (rawUrl || tab.info.url);
+    if (!isErrPage && rawUrl) tab.intendedUrl = rawUrl;
     tab.info.url = nextUrl;
     tab.loadedUrl = nextUrl;
     tab.info.title = wc.getTitle() || nextUrl;
     tab.info.canGoBack = wc.navigationHistory.canGoBack();
     tab.info.canGoForward = wc.navigationHistory.canGoForward();
+    updateTabGoogleAuth(nextUrl);
     scheduleBroadcastTabs();
   };
 
@@ -751,24 +1174,43 @@ function attachViewEvents(id: string, view: WebContentsView) {
     const tab = tabs.get(id);
     if (!tab) return;
     const loadedUrl = wc.getURL() || tab.info.url;
-    recordHistory(loadedUrl, wc.getTitle() || tab.info.title);
-    if (loadedUrl && /^https?:\/\//i.test(loadedUrl) && !isSensitiveDomain(loadedUrl, getBlockedDomains())) {
-      try {
-        const host = new URL(loadedUrl).hostname;
-        const suggestion = recordHabitVisit(host);
-        if (suggestion) {
-          mainWindow?.webContents.send('habits:suggestion', suggestion);
+    if (loadedUrl.startsWith('data:text/html')) return;
+    if (!tab.info.incognito) {
+      recordHistory(loadedUrl, wc.getTitle() || tab.info.title);
+      if (loadedUrl && /^https?:\/\//i.test(loadedUrl) && !isSensitiveDomain(loadedUrl, getBlockedDomains())) {
+        try {
+          const host = new URL(loadedUrl).hostname;
+          const suggestion = recordHabitVisit(host);
+          if (suggestion) {
+            mainWindow?.webContents.send('habits:suggestion', suggestion);
+          }
+        } catch {
+          // ignore invalid URL
         }
-      } catch {
-        // ignore invalid URL
       }
     }
     tab.injectedCssKeys.clear();
     tab.injectedJsVersions.clear();
+    updateTabGoogleAuth(loadedUrl, wc.getTitle());
     syncWebGenesForTab(tab).catch(() => {});
   });
 
-  wc.on('did-navigate-in-page', () => {
+  wc.on('did-start-navigation', (_e, url, _isInPlace, isMainFrame) => {
+    if (!isMainFrame) return;
+    const tab = tabs.get(id);
+    if (tab && url && !url.startsWith('data:text/html')) {
+      tab.intendedUrl = url;
+    }
+    updateTabGoogleAuth(url);
+  });
+
+  wc.on('did-redirect-navigation', (_e, url, _isInPlace, isMainFrame) => {
+    if (isMainFrame) updateTabGoogleAuth(url);
+  });
+
+  wc.on('did-navigate-in-page', (_e, url, isMainFrame) => {
+    if (!isMainFrame) return;
+    updateTabGoogleAuth(url);
     updateMeta();
     const tab = tabs.get(id);
     if (tab) syncWebGenesForTab(tab).catch(() => {});
@@ -776,7 +1218,11 @@ function attachViewEvents(id: string, view: WebContentsView) {
 
   wc.on('page-title-updated', (_e, title) => {
     const tab = tabs.get(id);
-    if (!tab || tab.info.title === title) return;
+    if (!tab) return;
+    if (isGoogleErrorTitle(title)) {
+      updateTabGoogleAuth(wc.getURL() || tab.info.url, title);
+    }
+    if (tab.info.title === title) return;
     tab.info.title = title;
     scheduleBroadcastTabs();
   });
@@ -785,12 +1231,91 @@ function attachViewEvents(id: string, view: WebContentsView) {
 
   wc.on('did-fail-load', (_e, errorCode, errorDescription, validatedURL, isMainFrame) => {
     if (!isMainFrame || errorCode === -3) return; // -3 is ERR_ABORTED (normal on redirects/SPA)
+    if (validatedURL.startsWith('data:text/html')) return;
     const tab = tabs.get(id);
+    const failUrl = validatedURL || tab?.intendedUrl || tab?.info.url || '';
     if (tab) {
+      if (failUrl && !failUrl.startsWith('data:text/html')) {
+        tab.intendedUrl = failUrl;
+        tab.info.url = failUrl;
+        tab.loadedUrl = failUrl;
+      }
       tab.info.loading = false;
       scheduleBroadcastTabs();
     }
-    console.warn(`[WebView] Failed to load ${validatedURL}: ${errorDescription} (${errorCode})`);
+    console.warn(`[WebView] Failed to load ${failUrl}: ${errorDescription} (${errorCode})`);
+    const errUrl = buildErrorDataUrl(
+      '페이지를 불러올 수 없습니다',
+      `${failUrl}\n(${errorDescription || '네트워크 오류'} · ${errorCode})`,
+      failUrl
+    );
+    wc.loadURL(errUrl).catch(() => {});
+  });
+
+  wc.on('render-process-gone', (_e, details) => {
+    if (details.reason === 'clean-exit') return;
+    const tab = tabs.get(id);
+    if (!tab) return;
+    console.warn(`[WebView] Tab renderer gone (${details.reason}) for ${tab.info.url}`);
+    if (htmlFullscreenTabId === id) {
+      exitHtmlFullscreenIfNeeded();
+    }
+    if (attachedTabId === id) {
+      detachCurrentView();
+    }
+    if (splitTabId === id) {
+      detachSplitView();
+      splitTabId = null;
+      syncActiveView();
+    }
+    try {
+      view.webContents.close();
+    } catch {
+      // ignore
+    }
+    tab.view = null;
+    tab.loadedUrl = '';
+    tab.webGeneSyncGen += 1;
+    tab.injectedCssKeys.clear();
+    tab.injectedJsVersions.clear();
+    tab.info.loading = false;
+    tab.info.audible = false;
+    tab.info.memoryMB = 0;
+    if (id === activeTabId) {
+      const recovered = ensureTabView(tab);
+      const targetUrl = tab.intendedUrl || tab.info.url;
+      tab.intendedUrl = targetUrl;
+      tab.info.url = targetUrl;
+      tab.loadedUrl = targetUrl;
+      const errUrl = buildErrorDataUrl(
+        '탭 프로세스가 예기치 않게 종료되었습니다',
+        `${targetUrl} (${details.reason})`,
+        targetUrl
+      );
+      syncActiveView();
+      recovered.webContents.loadURL(errUrl).catch(() => {});
+    }
+    scheduleBroadcastTabs(true);
+  });
+
+  wc.on('found-in-page', (_e, result) => {
+    if (id !== activeTabId) return;
+    mainWindow?.webContents.send('web:findResult', {
+      matches: result.matches,
+      activeMatchOrdinal: result.activeMatchOrdinal,
+      finalUpdate: result.finalUpdate,
+    });
+  });
+
+  wc.on('will-navigate', (event, navUrl) => {
+    if (navUrl.startsWith('emergent://')) {
+      event.preventDefault();
+      navigateTab(id, navUrl);
+      return;
+    }
+    if (!isHttpOrHttpsUrl(navUrl)) {
+      event.preventDefault();
+    }
   });
 
   wc.on('page-favicon-updated', (_e, favicons) => {
@@ -814,7 +1339,39 @@ function attachViewEvents(id: string, view: WebContentsView) {
     scheduleBroadcastTabs();
   });
 
+  wc.on('enter-html-full-screen', () => {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    if (activeTabId !== id) {
+      activeTabId = id;
+      scheduleBroadcastTabs();
+    }
+    htmlFullscreenTabId = id;
+    wasOsFullscreenBeforeHtml = mainWindow.isFullScreen();
+    if (!wasOsFullscreenBeforeHtml) {
+      mainWindow.setFullScreen(true);
+    }
+    syncActiveView();
+  });
+
+  wc.on('leave-html-full-screen', () => {
+    if (htmlFullscreenTabId === id) {
+      htmlFullscreenTabId = null;
+    }
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (!wasOsFullscreenBeforeHtml && mainWindow.isFullScreen()) {
+        mainWindow.setFullScreen(false);
+      }
+    }
+    wasOsFullscreenBeforeHtml = false;
+    view.setBorderRadius(VIEW_BORDER_RADIUS);
+    syncActiveView();
+  });
+
   wc.setWindowOpenHandler(({ url, disposition, features }) => {
+    if (!isHttpOrHttpsUrl(url)) {
+      return { action: 'deny' };
+    }
+    const tab = tabs.get(id);
     // Allow OAuth/login/payment popups as real child windows so window.opener works natively!
     if (isOAuthOrPopupWindow(url, disposition, features)) {
       return {
@@ -826,12 +1383,48 @@ function attachViewEvents(id: string, view: WebContentsView) {
           webPreferences: {
             sandbox: true,
             contextIsolation: true,
+            ...(tab?.info.incognito ? { partition: getIncognitoPartition() } : {}),
           },
         },
       };
     }
-    createTab(url);
+    createTab(url, undefined, { incognito: tab?.info.incognito });
     return { action: 'deny' };
+  });
+
+  wc.on('did-create-window', (childWin, details) => {
+    const pwc = childWin.webContents;
+    pwc.setWindowOpenHandler(() => ({ action: 'deny' }));
+    pwc.on('will-navigate', (event, navUrl) => {
+      if (!isHttpOrHttpsUrl(navUrl)) event.preventDefault();
+    });
+    const updatePopupGoogleAuth = (url: string, titleHint?: string) => {
+      const prevEntry = popupGoogleAuthState?.win === childWin ? popupGoogleAuthState.entryUrl : '';
+      const prevSite = popupGoogleAuthState?.win === childWin ? popupGoogleAuthState.siteUrl : '';
+      const siteUrl = trackGoogleSiteUrl(url, prevSite);
+      const entryUrl = trackGoogleAuthEntry(url, prevEntry);
+      const isErr = isGoogleErrorTitle(titleHint ?? pwc.getTitle());
+      const notice = detectGoogleAuthNotice(url, entryUrl, true, isErr, siteUrl);
+      if (notice || popupGoogleAuthState?.win === childWin) {
+        popupGoogleAuthState = notice ? { win: childWin, entryUrl, siteUrl, notice } : null;
+        syncGoogleAuthNotice();
+      }
+    };
+    updatePopupGoogleAuth(details.url, '');
+    pwc.on('did-start-navigation', (_e, url, _inPlace, isMain) => { if (isMain) updatePopupGoogleAuth(url, ''); });
+    pwc.on('did-redirect-navigation', (_e, url, _inPlace, isMain) => { if (isMain) updatePopupGoogleAuth(url, ''); });
+    pwc.on('did-navigate', (_e, url) => updatePopupGoogleAuth(url, ''));
+    pwc.on('did-navigate-in-page', (_e, url, isMain) => { if (isMain) updatePopupGoogleAuth(url, ''); });
+    pwc.on('did-finish-load', () => updatePopupGoogleAuth(pwc.getURL(), pwc.getTitle()));
+    pwc.on('page-title-updated', (_e, title) => {
+      if (isGoogleErrorTitle(title)) updatePopupGoogleAuth(pwc.getURL(), title);
+    });
+    childWin.on('closed', () => {
+      if (popupGoogleAuthState?.win === childWin) {
+        popupGoogleAuthState = null;
+        syncGoogleAuthNotice();
+      }
+    });
   });
 
   // Native Right-Click Context Menu on every webpage (with AI Element Evolve!)
@@ -849,9 +1442,9 @@ function attachViewEvents(id: string, view: WebContentsView) {
       { type: 'separator' },
     ];
 
-    if (params.linkURL) {
+    if (params.linkURL && isHttpOrHttpsUrl(params.linkURL)) {
       items.push(
-        { label: '새 탭에서 링크 열기', click: () => createTab(params.linkURL) },
+        { label: '새 탭에서 링크 열기', click: () => createTab(params.linkURL, undefined, { incognito: tabs.get(id)?.info.incognito }) },
         { label: '링크 주소 복사', click: () => clipboard.writeText(params.linkURL) },
         { type: 'separator' }
       );
@@ -863,15 +1456,87 @@ function attachViewEvents(id: string, view: WebContentsView) {
       items.push({ label: '붙여넣기', role: 'paste' });
     }
     items.push(
-      { label: '뒤로', enabled: wc.navigationHistory.canGoBack(), click: () => wc.navigationHistory.goBack() },
-      { label: '앞으로', enabled: wc.navigationHistory.canGoForward(), click: () => wc.navigationHistory.goForward() },
-      { label: '새로고침', click: () => wc.reload() },
+      { label: '뒤로', enabled: !wc.isDestroyed() && wc.navigationHistory.canGoBack(), click: () => { if (!wc.isDestroyed()) wc.navigationHistory.goBack(); } },
+      { label: '앞으로', enabled: !wc.isDestroyed() && wc.navigationHistory.canGoForward(), click: () => { if (!wc.isDestroyed()) wc.navigationHistory.goForward(); } },
+      { label: '새로고침', click: () => reloadTab(id) },
       { type: 'separator' },
-      { label: '요소 검사 (DevTools)', click: () => wc.inspectElement(params.x, params.y) }
+      { label: '요소 검사 (DevTools)', click: () => { if (!wc.isDestroyed()) wc.inspectElement(params.x, params.y); } }
     );
 
     Menu.buildFromTemplate(items).popup({ window: mainWindow || undefined });
   });
+}
+
+function getIncognitoPartition(): string {
+  if (!incognitoPartitionName) {
+    incognitoPartitionName = `incognito-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+    const ses = session.fromPartition(incognitoPartitionName, { cache: false });
+    configureSession(ses, true);
+  }
+  return incognitoPartitionName;
+}
+
+function reloadTab(id: string) {
+  const tab = tabs.get(id);
+  if (!tab) return;
+  if (tab.view && !tab.view.webContents.isDestroyed()) {
+    const wc = tab.view.webContents;
+    if (wc.getURL().startsWith('data:text/html') && !tab.info.url.startsWith('emergent://')) {
+      tab.loadedUrl = tab.info.url;
+      wc.loadURL(tab.info.url).catch(() => {});
+    } else {
+      wc.reload();
+    }
+  } else if (!tab.info.url.startsWith('emergent://')) {
+    const view = ensureTabView(tab);
+    tab.loadedUrl = tab.info.url;
+    view.webContents.loadURL(tab.info.url).catch(() => {});
+    if (id === activeTabId || id === splitTabId) syncActiveView();
+  }
+}
+
+function setTabZoom(tabId: string, delta: 'in' | 'out' | 'reset'): number {
+  const tab = tabs.get(tabId);
+  const wc = tab?.view?.webContents;
+  if (!tab || !wc || wc.isDestroyed()) return tab?.info.zoomLevel ?? 0;
+  const next =
+    delta === 'reset'
+      ? 0
+      : delta === 'in'
+        ? Math.min(3, wc.getZoomLevel() + 0.5)
+        : Math.max(-3, wc.getZoomLevel() - 0.5);
+  wc.setZoomLevel(next);
+  tab.info.zoomLevel = next;
+  scheduleBroadcastTabs(true);
+  return next;
+}
+
+function openTabDevTools(id?: string): void {
+  const tab = tabs.get(id || activeTabId);
+  const wc = tab?.view?.webContents;
+  if (wc && !wc.isDestroyed()) {
+    wc.openDevTools({ mode: 'detach' });
+    return;
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.openDevTools({ mode: 'detach' });
+  }
+}
+
+async function printTab(id?: string): Promise<boolean> {
+  const tab = tabs.get(id || activeTabId);
+  const wc = tab?.view?.webContents;
+  if (wc && !wc.isDestroyed()) {
+    return new Promise<boolean>((resolve) => {
+      wc.print({}, (success) => resolve(success));
+    });
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    return new Promise<boolean>((resolve) => {
+      mainWindow!.webContents.print({}, (success) => resolve(success));
+    });
+  }
+  return false;
 }
 
 function ensureTabView(tab: ManagedTab): WebContentsView {
@@ -882,10 +1547,17 @@ function ensureTabView(tab: ManagedTab): WebContentsView {
       contextIsolation: true,
       backgroundThrottling: true,
       spellcheck: false,
+      ...(tab.info.incognito ? { partition: getIncognitoPartition() } : {}),
     },
   });
   view.setBackgroundColor('#ffffff');
   view.setBorderRadius(VIEW_BORDER_RADIUS);
+  if (tab.info.zoomLevel) {
+    view.webContents.setZoomLevel(tab.info.zoomLevel);
+  }
+  if (tab.info.muted) {
+    view.webContents.setAudioMuted(true);
+  }
   tab.view = view;
   attachViewEvents(tab.info.id, view);
   return view;
@@ -894,7 +1566,7 @@ function ensureTabView(tab: ManagedTab): WebContentsView {
 function createTab(
   rawUrl = 'emergent://newtab',
   presetTitle?: string,
-  opts?: { lazy?: boolean; activate?: boolean }
+  opts?: { lazy?: boolean; activate?: boolean; incognito?: boolean }
 ): TabInfo {
   const id = `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
   const url = normalizeUrl(rawUrl);
@@ -908,6 +1580,7 @@ function createTab(
 
   const shouldActivate = opts?.activate ?? true;
   const isLazy = opts?.lazy ?? false;
+  const isIncognito = Boolean(opts?.incognito);
 
   const tab: ManagedTab = {
     info: {
@@ -917,10 +1590,13 @@ function createTab(
       loading: false,
       canGoBack: false,
       canGoForward: false,
+      ...(isIncognito ? { incognito: true } : {}),
     },
     view: null,
     loadedUrl: '',
+    intendedUrl: url,
     lastActiveAt: Date.now(),
+    webGeneSyncGen: 0,
     injectedCssKeys: new Map(),
     injectedJsVersions: new Map(),
   };
@@ -945,11 +1621,37 @@ function navigateTab(id: string, rawUrl: string) {
   if (!tab) return;
   const url = normalizeUrl(rawUrl);
   tab.info.url = url;
+  tab.intendedUrl = url;
   tab.lastActiveAt = Date.now();
+  tab.webGeneSyncGen += 1;
 
   if (url.startsWith('emergent://')) {
+    if (attachedTabId === id) detachCurrentView();
+    if (splitTabId === id) {
+      detachSplitView();
+      splitTabId = null;
+    }
+    if (tab.view) {
+      try {
+        if (!tab.view.webContents.isDestroyed()) tab.view.webContents.close();
+      } catch {
+        // ignore
+      }
+      tab.view = null;
+    }
+    tab.loadedUrl = '';
+    tab.injectedCssKeys.clear();
+    tab.injectedJsVersions.clear();
     tab.info.title = url === 'emergent://studio' ? '진화 스튜디오' : '새 탭';
     tab.info.loading = false;
+    tab.info.audible = false;
+    tab.info.canGoBack = false;
+    tab.info.canGoForward = false;
+    tab.info.memoryMB = 0;
+    tab.info.favicon = undefined;
+    tab.lastGoogleEntryUrl = '';
+    tab.lastGoogleSiteUrl = '';
+    tab.googleAuthNotice = null;
     syncActiveView();
     scheduleBroadcastTabs(true);
     return;
@@ -965,9 +1667,16 @@ function navigateTab(id: string, rawUrl: string) {
 function closeTab(id: string) {
   const tab = tabs.get(id);
   if (!tab) return;
-  if (!tab.info.url.startsWith('emergent://')) {
+  if (!tab.info.incognito && !tab.info.url.startsWith('emergent://')) {
     closedTabsStack.push({ url: tab.info.url, title: tab.info.title });
     if (closedTabsStack.length > 20) closedTabsStack.shift();
+  }
+  if (htmlFullscreenTabId === id) {
+    htmlFullscreenTabId = null;
+    if (mainWindow && !mainWindow.isDestroyed() && !wasOsFullscreenBeforeHtml && mainWindow.isFullScreen()) {
+      mainWindow.setFullScreen(false);
+    }
+    wasOsFullscreenBeforeHtml = false;
   }
   if (attachedTabId === id) {
     detachCurrentView();
@@ -983,25 +1692,56 @@ function closeTab(id: string) {
       // ignore
     }
   }
+  const closingIdx = tabOrder.indexOf(id);
   tabs.delete(id);
   tabOrder = tabOrder.filter((t) => t !== id);
+
+  if (tab.info.incognito && incognitoPartitionName) {
+    const hasMoreIncognito = Array.from(tabs.values()).some((t) => t.info.incognito);
+    if (!hasMoreIncognito) {
+      const ses = session.fromPartition(incognitoPartitionName, { cache: false });
+      void ses.clearStorageData().catch(() => {});
+      incognitoPartitionName = null;
+    }
+  }
 
   if (tabOrder.length === 0) {
     createTab('emergent://newtab');
     return;
   }
   if (activeTabId === id) {
-    activeTabId = tabOrder[tabOrder.length - 1];
+    const adjIdx = Math.min(Math.max(0, closingIdx), tabOrder.length - 1);
+    activeTabId = tabOrder[adjIdx];
+    if (splitTabId === activeTabId) {
+      splitTabId = null;
+    }
   }
   syncActiveView();
   scheduleBroadcastTabs(true);
 }
 
 function installApplicationMenu() {
-  const sendShortcut = (
-    action: 'focus-url' | 'find' | 'slot-picker' | 'dom-picker' | 'ask-agents' | 'command-palette'
-  ) => {
-    mainWindow?.webContents.send('system:shortcut', action);
+  type ShortcutAction =
+    | 'focus-url'
+    | 'find'
+    | 'slot-picker'
+    | 'dom-picker'
+    | 'ask-agents'
+    | 'command-palette'
+    | 'history'
+    | 'bookmarks-bar'
+    | 'zoom-in'
+    | 'zoom-out'
+    | 'zoom-reset'
+    | 'print'
+    | 'devtools-tab';
+
+  const sendShortcut = (action: ShortcutAction, focusMain = true) => {
+    if (focusMain) exitHtmlFullscreenIfNeeded();
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (focusMain) mainWindow.webContents.focus();
+      mainWindow.webContents.send('system:shortcut', action);
+    }
   };
 
   const tabSwitchItems: Electron.MenuItemConstructorOptions[] = [1, 2, 3, 4, 5, 6, 7, 8, 9].map(
@@ -1012,6 +1752,7 @@ function installApplicationMenu() {
         const idx = num === 9 ? tabOrder.length - 1 : num - 1;
         const targetId = tabOrder[idx];
         if (targetId && tabs.has(targetId)) {
+          exitHtmlFullscreenIfNeeded();
           activeTabId = targetId;
           syncActiveView();
           scheduleBroadcastTabs(true);
@@ -1030,6 +1771,22 @@ function installApplicationMenu() {
               { type: 'separator' as const },
               { label: 'KANT 연결 (아이폰으로 QR 찍기)…', click: () => void pairWithQR() },
               { id: 'computer-mode', label: '컴퓨터 제어 모드 (KANT에서 파일·셸 사용)', type: 'checkbox' as const, checked: isComputerMode(), click: (m: Electron.MenuItem) => setComputerMode(m.checked) },
+              { id: 'prevent-sleep', label: '절전 방지 (KANT 연결 중 잠자기 막기)', type: 'checkbox' as const, checked: isPreventSleep(), click: (m: Electron.MenuItem) => setPreventSleep(m.checked) },
+              { id: 'login-launch', label: '로그인 시 Swann 자동 실행', type: 'checkbox' as const, checked: getLoginLaunch(), click: (m: Electron.MenuItem) => setLoginLaunch(m.checked) },
+              {
+                label: '네트워크 깨우기(WoL) 활성화…',
+                click: async () => {
+                  const res = await enableNetworkWake();
+                  const { dialog } = await import('electron');
+                  void dialog.showMessageBox({
+                    type: res.ok ? 'info' : 'warning',
+                    message: res.ok ? '네트워크 깨우기를 켰어요' : '네트워크 깨우기를 켜지 못했어요',
+                    detail: res.ok
+                      ? '이제 같은 와이파이에서 아이폰 KANT로 맥을 깨울 수 있어요 (womp=1, powernap=1).'
+                      : (res.error || '관리자 권한 승인이 취소되었어요.'),
+                  });
+                },
+              },
               {
                 label: '터미널 에이전트(swann CLI) 권한',
                 submenu: [
@@ -1052,6 +1809,11 @@ function installApplicationMenu() {
       submenu: [
         { label: '새 탭', accelerator: 'CmdOrCtrl+T', click: () => createTab('emergent://newtab') },
         {
+          label: '새 시크릿 탭',
+          accelerator: 'CmdOrCtrl+Shift+N',
+          click: () => createTab('emergent://newtab', undefined, { incognito: true }),
+        },
+        {
           label: '닫은 탭 다시 열기',
           accelerator: 'CmdOrCtrl+Shift+T',
           click: () => {
@@ -1059,31 +1821,53 @@ function installApplicationMenu() {
             if (last) createTab(last.url, last.title);
           },
         },
-        { label: '탭 닫기', accelerator: 'CmdOrCtrl+W', click: () => activeTabId && closeTab(activeTabId) },
+        {
+          label: '탭 닫기',
+          accelerator: 'CmdOrCtrl+W',
+          click: () => {
+            const tab = activeTabId ? tabs.get(activeTabId) : undefined;
+            if (tab && !tab.info.pinned) closeTab(activeTabId);
+          },
+        },
         { label: '주소창 포커스', accelerator: 'CmdOrCtrl+L', click: () => sendShortcut('focus-url') },
         { type: 'separator' },
+        {
+          label: '인쇄…',
+          accelerator: 'CmdOrCtrl+P',
+          click: () => {
+            const wc = tabs.get(activeTabId)?.view?.webContents;
+            if (wc && !wc.isDestroyed()) {
+              void printTab(activeTabId);
+            } else {
+              sendShortcut('print');
+            }
+          },
+        },
         { label: '페이지 내 찾기', accelerator: 'CmdOrCtrl+F', click: () => sendShortcut('find') },
         { type: 'separator' },
         {
           label: '확대',
           accelerator: 'CmdOrCtrl+=',
           click: () => {
-            const wc = tabs.get(activeTabId)?.view?.webContents;
-            if (wc) wc.setZoomLevel(Math.min(3, wc.getZoomLevel() + 0.5));
+            setTabZoom(activeTabId, 'in');
+            sendShortcut('zoom-in', false);
           },
         },
         {
           label: '축소',
           accelerator: 'CmdOrCtrl+-',
           click: () => {
-            const wc = tabs.get(activeTabId)?.view?.webContents;
-            if (wc) wc.setZoomLevel(Math.max(-3, wc.getZoomLevel() - 0.5));
+            setTabZoom(activeTabId, 'out');
+            sendShortcut('zoom-out', false);
           },
         },
         {
           label: '실제 크기',
           accelerator: 'CmdOrCtrl+0',
-          click: () => tabs.get(activeTabId)?.view?.webContents.setZoomLevel(0),
+          click: () => {
+            setTabZoom(activeTabId, 'reset');
+            sendShortcut('zoom-reset', false);
+          },
         },
       ],
     },
@@ -1105,17 +1889,55 @@ function installApplicationMenu() {
         {
           label: '뒤로',
           accelerator: 'CmdOrCtrl+[',
-          click: () => tabs.get(activeTabId)?.view?.webContents.navigationHistory.goBack(),
+          click: () => {
+            const wc = tabs.get(activeTabId)?.view?.webContents;
+            if (wc && !wc.isDestroyed()) wc.navigationHistory.goBack();
+          },
         },
         {
           label: '앞으로',
           accelerator: 'CmdOrCtrl+]',
-          click: () => tabs.get(activeTabId)?.view?.webContents.navigationHistory.goForward(),
+          click: () => {
+            const wc = tabs.get(activeTabId)?.view?.webContents;
+            if (wc && !wc.isDestroyed()) wc.navigationHistory.goForward();
+          },
         },
         {
           label: '새로고침',
           accelerator: 'CmdOrCtrl+R',
-          click: () => tabs.get(activeTabId)?.view?.webContents.reload(),
+          click: () => {
+            if (activeTabId) reloadTab(activeTabId);
+          },
+        },
+        { type: 'separator' },
+        { label: '방문 기록', accelerator: 'CmdOrCtrl+Y', click: () => sendShortcut('history') },
+        { label: '북마크 바 토글', accelerator: 'CmdOrCtrl+Shift+B', click: () => sendShortcut('bookmarks-bar', false) },
+        { type: 'separator' },
+        {
+          label: '이전 탭',
+          accelerator: 'CmdOrCtrl+Shift+[',
+          click: () => {
+            if (tabOrder.length < 2) return;
+            exitHtmlFullscreenIfNeeded();
+            const cur = tabOrder.indexOf(activeTabId);
+            const nextIdx = (cur - 1 + tabOrder.length) % tabOrder.length;
+            activeTabId = tabOrder[nextIdx];
+            syncActiveView();
+            scheduleBroadcastTabs(true);
+          },
+        },
+        {
+          label: '다음 탭',
+          accelerator: 'CmdOrCtrl+Shift+]',
+          click: () => {
+            if (tabOrder.length < 2) return;
+            exitHtmlFullscreenIfNeeded();
+            const cur = tabOrder.indexOf(activeTabId);
+            const nextIdx = (cur + 1) % tabOrder.length;
+            activeTabId = tabOrder[nextIdx];
+            syncActiveView();
+            scheduleBroadcastTabs(true);
+          },
         },
         { type: 'separator' },
         ...tabSwitchItems,
@@ -1131,8 +1953,16 @@ function installApplicationMenu() {
         { type: 'separator' },
         { label: '진화 스튜디오 열기', click: () => createTab('emergent://studio') },
         {
-          label: '개발자 도구 (Shell DevTools)',
+          label: '웹페이지 개발자 도구 (Webpage DevTools)',
           accelerator: 'Alt+CmdOrCtrl+I',
+          click: () => {
+            openTabDevTools(activeTabId);
+            sendShortcut('devtools-tab', false);
+          },
+        },
+        {
+          label: '개발자 도구 (Shell DevTools)',
+          accelerator: 'Shift+Alt+CmdOrCtrl+I',
           click: () => mainWindow?.webContents.openDevTools({ mode: 'detach' }),
         },
       ],
@@ -1158,6 +1988,7 @@ function createWindow() {
     backgroundColor: '#f6f6f6',
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
+      sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,
       spellcheck: false,
@@ -1168,6 +1999,17 @@ function createWindow() {
   let stabilityTimer: NodeJS.Timeout | null = null;
   let unresponsiveTimer: NodeJS.Timeout | null = null;
 
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    if (!isTrustedShellUrl(url)) {
+      event.preventDefault();
+    }
+  });
+
+  mainWindow.webContents.on('did-start-loading', () => {
+    clearPendingPermissions();
+  });
+
   mainWindow.webContents.on('did-finish-load', () => {
     if (stabilityTimer) clearTimeout(stabilityTimer);
     stabilityTimer = setTimeout(() => {
@@ -1177,17 +2019,24 @@ function createWindow() {
 
   const recoverFromRendererFailure = async (reason: string) => {
     console.error('[Tier 0 Watchdog] Renderer failure:', reason);
+    clearPendingPermissions();
     const { shouldRollback, enterSafeMode } = recordCrashAndDecideRecovery();
     let notice = '';
     if (enterSafeMode) {
       isSafeMode = true;
       rollbackToSnapshot();
       lastGeneMutationAt = 0;
+      cachedGenesMemory = null;
       notice = 'Tier 0 워치독이 연속 크래시를 감지해 직전 스냅샷 복구 후 Safe Mode로 전환했습니다.';
     } else if (shouldRollback) {
       rollbackToSnapshot();
       lastGeneMutationAt = 0;
+      cachedGenesMemory = null;
       notice = 'Tier 0 워치독이 렌더러 이상을 감지해 직전 안정 스냅샷으로 자동 복구했습니다.';
+    }
+    if (enterSafeMode || shouldRollback) {
+      const genes = await getCachedGenes(true);
+      await syncWebGenesAcrossAllTabs(genes);
     }
     if (mainWindow && !mainWindow.isDestroyed()) {
       await loadShellUrl(mainWindow);
@@ -1218,6 +2067,42 @@ function createWindow() {
     }
   });
 
+  mainWindow.on('closed', () => {
+    if (stabilityTimer) {
+      clearTimeout(stabilityTimer);
+      stabilityTimer = null;
+    }
+    if (unresponsiveTimer) {
+      clearTimeout(unresponsiveTimer);
+      unresponsiveTimer = null;
+    }
+    clearPendingPermissions();
+    detachCurrentView();
+    attachedTabId = null;
+    attachedSplitTabId = null;
+    lastAppliedBounds = null;
+    lastAppliedSplitBounds = null;
+    htmlFullscreenTabId = null;
+    wasOsFullscreenBeforeHtml = false;
+    mainWindow = null;
+  });
+
+  mainWindow.on('resize', () => {
+    if (htmlFullscreenTabId) syncActiveView();
+  });
+
+  mainWindow.on('enter-full-screen', () => {
+    if (htmlFullscreenTabId) syncActiveView();
+  });
+
+  mainWindow.on('leave-full-screen', () => {
+    if (htmlFullscreenTabId) {
+      htmlFullscreenTabId = null;
+      wasOsFullscreenBeforeHtml = false;
+      syncActiveView();
+    }
+  });
+
   // macOS trackpad 2-finger horizontal swipe for Back / Forward
   mainWindow.on('swipe', (_event, direction) => {
     const wc = tabs.get(activeTabId)?.view?.webContents;
@@ -1245,12 +2130,18 @@ function createWindow() {
       createTab('https://news.ycombinator.com', 'Hacker News', { lazy: true, activate: false });
       createTab('emergent://newtab', '새 탭', { activate: true });
     }
+  } else {
+    syncActiveView();
+    scheduleBroadcastTabs(true);
   }
 }
 
 async function loadShellUrl(win: BrowserWindow) {
-  const devUrl = process.env.VITE_DEV_SERVER_URL;
-  if (devUrl) {
+  if (process.env.VITE_DEV_SERVER_URL) {
+    const devUrl = getValidatedDevUrl();
+    if (!devUrl) {
+      throw new Error('Blocked untrusted VITE_DEV_SERVER_URL (must be http://localhost or http://127.0.0.1)');
+    }
     await win.loadURL(devUrl);
   } else {
     await win.loadFile(path.join(__dirname, '../dist/index.html'));
@@ -1259,10 +2150,14 @@ async function loadShellUrl(win: BrowserWindow) {
 
 function registerIpcHandlers() {
   ipcMain.handle('tabs:list', () => getTabsState());
-  ipcMain.handle('tabs:create', (_e, url?: string) => createTab(url));
+  ipcMain.handle('tabs:create', (_e, url?: string, options?: { activate?: boolean; incognito?: boolean }) => {
+    exitHtmlFullscreenIfNeeded();
+    return createTab(url, undefined, options);
+  });
   ipcMain.handle('tabs:activate', (_e, id: string) => {
     const tab = tabs.get(id);
     if (!tab) return;
+    exitHtmlFullscreenIfNeeded();
     activeTabId = id;
     tab.lastActiveAt = Date.now();
     syncActiveView();
@@ -1275,32 +2170,27 @@ function registerIpcHandlers() {
   });
   ipcMain.handle('tabs:navigate', (_e, id: string, url: string) => navigateTab(id, url));
   ipcMain.handle('tabs:goBack', (_e, id: string) => {
-    tabs.get(id)?.view?.webContents.navigationHistory.goBack();
+    const wc = tabs.get(id)?.view?.webContents;
+    if (wc && !wc.isDestroyed()) wc.navigationHistory.goBack();
   });
   ipcMain.handle('tabs:goForward', (_e, id: string) => {
-    tabs.get(id)?.view?.webContents.navigationHistory.goForward();
+    const wc = tabs.get(id)?.view?.webContents;
+    if (wc && !wc.isDestroyed()) wc.navigationHistory.goForward();
   });
-  ipcMain.handle('tabs:reload', (_e, id: string) => {
-    tabs.get(id)?.view?.webContents.reload();
-  });
-  ipcMain.handle('tabs:setZoom', (_e, delta: 'in' | 'out' | 'reset') => {
-    const wc = tabs.get(activeTabId)?.view?.webContents;
-    if (!wc) return 0;
-    const next =
-      delta === 'reset'
-        ? 0
-        : delta === 'in'
-          ? Math.min(3, wc.getZoomLevel() + 0.5)
-          : Math.max(-3, wc.getZoomLevel() - 0.5);
-    wc.setZoomLevel(next);
-    return next;
-  });
+  ipcMain.handle('tabs:reload', (_e, id: string) => reloadTab(id));
+  ipcMain.handle('tabs:setZoom', (_e, delta: 'in' | 'out' | 'reset') => setTabZoom(activeTabId, delta));
   ipcMain.handle('tabs:reorder', (_e, fromId: string, toId: string) => {
+    const fromTab = tabs.get(fromId);
+    const toTab = tabs.get(toId);
+    if (!fromTab || !toTab || Boolean(fromTab.info.pinned) !== Boolean(toTab.info.pinned)) return;
     const fromIdx = tabOrder.indexOf(fromId);
     const toIdx = tabOrder.indexOf(toId);
     if (fromIdx === -1 || toIdx === -1 || fromIdx === toIdx) return;
     const [moved] = tabOrder.splice(fromIdx, 1);
     tabOrder.splice(toIdx, 0, moved);
+    const pinned = tabOrder.filter((tid) => tabs.get(tid)?.info.pinned);
+    const unpinned = tabOrder.filter((tid) => !tabs.get(tid)?.info.pinned);
+    tabOrder = [...pinned, ...unpinned];
     scheduleBroadcastTabs(true);
   });
   ipcMain.handle('tabs:togglePin', (_e, id: string) => {
@@ -1326,47 +2216,114 @@ function registerIpcHandlers() {
   ipcMain.handle('tabs:duplicate', (_e, id: string) => {
     const tab = tabs.get(id);
     if (!tab) return null;
-    return createTab(tab.info.url, tab.info.title);
+    return createTab(tab.info.url, tab.info.title, { incognito: tab.info.incognito });
   });
   ipcMain.handle('tabs:setSplit', (_e, tabId: string | null) => {
     splitTabId = tabId && tabs.has(tabId) && tabId !== activeTabId ? tabId : null;
     syncActiveView();
     scheduleBroadcastTabs(true);
   });
+  ipcMain.handle('tabs:print', (_e, id?: string) => printTab(id));
+  ipcMain.handle('tabs:savePdf', async (_e, id?: string) => {
+    const tab = tabs.get(id || activeTabId);
+    const wc = tab?.view?.webContents;
+    if (!wc || wc.isDestroyed()) return null;
+    const baseTitle = (tab.info.title || 'page').replace(/[^\w가-힣.-]+/g, '_').slice(0, 50) || 'page';
+    const saveOpts: Electron.SaveDialogOptions = {
+      title: 'PDF로 저장',
+      defaultPath: path.join(app.getPath('downloads'), `${baseTitle}.pdf`),
+      filters: [{ name: 'PDF', extensions: ['pdf'] }],
+    };
+    const { canceled, filePath } =
+      mainWindow && !mainWindow.isDestroyed()
+        ? await dialog.showSaveDialog(mainWindow, saveOpts)
+        : await dialog.showSaveDialog(saveOpts);
+    if (canceled || !filePath) return null;
+    const data = await wc.printToPDF({});
+    fs.writeFileSync(filePath, data);
+    return filePath;
+  });
+  ipcMain.handle('tabs:openDevTools', (_e, id?: string) => openTabDevTools(id));
 
-  // Touch ID로 잠금 해제, 5분간 유지. shortcut: Touch ID 없는 기기는 잠금 없이 통과(앱 수준 잠금일 뿐, 파일 암호화 키와는 별개)
+  // Touch ID로 잠금 해제, 5분간 유지. Touch ID 없는 기기는 1회 사용자 확인을 요구한다.
   let vaultUnlockedUntil = 0;
-  const unlockVault = async () => {
+  const unlockVault = async (): Promise<boolean> => {
     if (Date.now() < vaultUnlockedUntil) return true;
     if (process.platform === 'darwin' && systemPreferences.canPromptTouchID()) {
-      try { await systemPreferences.promptTouchID('보관함의 비밀번호·API 키를 사용합니다'); } catch { return false; }
+      try {
+        await systemPreferences.promptTouchID('보관함의 비밀번호·API 키를 사용합니다');
+      } catch {
+        return false;
+      }
+    } else {
+      const decision = await requestUserPermission(
+        {
+          riskLevel: 2,
+          category: 'local-file',
+          title: '보관함 잠금 해제 확인',
+          description: 'Touch ID를 사용할 수 없어 수동 확인이 필요합니다. 5분간 보관함을 잠금 해제할까요?',
+          details: 'Vault unlock confirmation',
+          scopeKey: `vault:unlock:${Date.now().toString(36)}`,
+        },
+        { oneTime: true }
+      );
+      if (decision === 'deny') return false;
     }
     vaultUnlockedUntil = Date.now() + 5 * 60_000;
     return true;
   };
-  ipcMain.handle('vault:list', () => listSecrets());
-  ipcMain.handle('vault:save', (_e, entry) => saveSecret(entry));
-  ipcMain.handle('vault:remove', async (_e, id: string) => { if (await unlockVault()) removeSecret(id); });
+  handleTrusted('vault:list', () => listSecrets());
+  handleTrusted('vault:save', async (_e, entry: Parameters<typeof saveSecret>[0]) => {
+    if (!(await unlockVault())) return;
+    saveSecret(entry);
+  });
+  handleTrusted('vault:remove', async (_e, id: string) => {
+    if (await unlockVault()) removeSecret(id);
+  });
   // 클립보드 복사: 30초 뒤 (아직 그 값이면) 비운다
-  ipcMain.handle('vault:copy', async (_e, id: string, field?: 'secret' | 'username') => {
+  handleTrusted('vault:copy', async (_e, id: string, field?: 'secret' | 'username') => {
     if (!(await unlockVault())) return;
     const v = revealSecret(id, field);
     if (!v) return;
     clipboard.writeText(v);
-    setTimeout(async () => { if ((await clipboard.readText()) === v) clipboard.clear(); }, 30000);
+    setTimeout(() => {
+      if (clipboard.readText() === v) clipboard.clear();
+    }, 30000);
   });
   // 현재 페이지의 커서 있는 입력칸에 바로 입력 (값은 렌더러를 거치지 않음)
-  ipcMain.handle('vault:fill', async (_e, id: string, field?: 'secret' | 'username') => {
+  handleTrusted('vault:fill', async (_e, id: string, field?: 'secret' | 'username') => {
     if (!(await unlockVault())) return false;
     const wc = tabs.get(activeTabId)?.view?.webContents;
+    if (!wc || wc.isDestroyed()) return false;
+    const entry = listSecrets().find((item) => item.id === id);
+    if (!entry) return false;
+    if (entry.site) {
+      let activeHost = '';
+      try {
+        activeHost = new URL(wc.getURL()).hostname.toLowerCase();
+      } catch {
+        return false;
+      }
+      let siteHost = entry.site.trim().toLowerCase();
+      try {
+        siteHost = /^https?:\/\//i.test(siteHost)
+          ? new URL(siteHost).hostname.toLowerCase()
+          : siteHost.split('/')[0].split(':')[0];
+      } catch {
+        // keep trimmed lowercase
+      }
+      if (!activeHost || !siteHost || (activeHost !== siteHost && !activeHost.endsWith(`.${siteHost}`))) {
+        return false;
+      }
+    }
     const v = revealSecret(id, field);
-    if (!wc || !v) return false;
+    if (!v) return false;
     wc.focus();
     wc.insertText(v);
     return true;
   });
   ipcMain.handle('downloads:list', () =>
-    Array.from(downloadItems.values()).sort((a, b) => b.startedAt.localeCompare(a.startedAt)).slice(0, 30)
+    Array.from(downloadItems.values()).sort((a, b) => b.startedAt.localeCompare(a.startedAt)).slice(0, 50)
   );
   ipcMain.handle('downloads:open', async (_e, id: string) => {
     const item = downloadItems.get(id);
@@ -1376,10 +2333,24 @@ function registerIpcHandlers() {
     const item = downloadItems.get(id);
     if (item?.savePath) shell.showItemInFolder(item.savePath);
   });
+  ipcMain.handle('downloads:cancel', (_e, id: string) => {
+    const dl = activeDownloadRefs.get(id);
+    if (dl) {
+      try {
+        dl.cancel();
+      } catch {
+        // ignore
+      }
+    }
+  });
   ipcMain.handle('downloads:clear', () => {
     for (const [id, item] of downloadItems.entries()) {
-      if (item.state !== 'progressing') downloadItems.delete(id);
+      if (item.state !== 'progressing') {
+        downloadItems.delete(id);
+        incognitoDownloadIds.delete(id);
+      }
     }
+    savePersistedDownloads();
     broadcastDownloads();
   });
 
@@ -1391,6 +2362,9 @@ function registerIpcHandlers() {
   });
 
   ipcMain.handle('history:search', (_e, query: string) => searchHistory(query));
+  ipcMain.handle('history:list', () => listHistory());
+  ipcMain.handle('history:remove', (_e, url: string) => removeHistoryEntry(url));
+  ipcMain.handle('history:clear', () => clearHistory());
   ipcMain.handle('observer:getSuggestions', async (_e, dismissedIds: string[] = []) => {
     const allGenes = isSafeMode ? [] : await loadAllGenes();
     return getProactiveSuggestionsWithAI({
@@ -1403,6 +2377,7 @@ function registerIpcHandlers() {
   });
   ipcMain.handle('bookmarks:list', () => loadBookmarks());
   ipcMain.handle('bookmarks:toggle', (_e, url: string, title: string) => toggleBookmark(url, title));
+  ipcMain.handle('bookmarks:importFromBrowser', () => importBookmarksFromBrowser());
 
   ipcMain.on('viewport:setBounds', (_e, bounds: ViewportBounds) => {
     viewportBounds = bounds;
@@ -1414,9 +2389,9 @@ function registerIpcHandlers() {
     syncActiveView();
   });
 
-  ipcMain.handle('genes:list', async () => (isSafeMode ? [] : loadAllGenes()));
+  handleTrusted('genes:list', async () => (isSafeMode ? [] : loadAllGenes()));
 
-  ipcMain.handle('genes:plan', async (_e, req: EvolutionRequest) => {
+  handleTrusted('genes:plan', async (_e, req: EvolutionRequest) => {
     const active = tabs.get(activeTabId);
     const activeUrl = req.activeTabUrl || active?.info.url;
     const sendProgress = (progress: EvolutionProgress) => {
@@ -1442,7 +2417,7 @@ function registerIpcHandlers() {
     );
   });
 
-  ipcMain.handle('genes:evolve', async (_e, req: EvolutionRequest) => {
+  handleTrusted('genes:evolve', async (_e, req: EvolutionRequest) => {
     lastGeneMutationAt = Date.now();
     const active = tabs.get(activeTabId);
     const activeUrl = req.activeTabUrl || active?.info.url;
@@ -1470,6 +2445,10 @@ function registerIpcHandlers() {
     if (res.ok) {
       if (res.action === 'shell') {
         broadcastShellOverride();
+        if (res.tabBarMode) {
+          broadcastTabBarMode(res.tabBarMode);
+          await broadcastGenes();
+        }
       } else {
         await broadcastGenes();
       }
@@ -1477,7 +2456,7 @@ function registerIpcHandlers() {
     return res;
   });
 
-  ipcMain.handle(
+  handleTrusted(
     'genes:saveAgentGene',
     async (_e, name: string, goal: string, intervalMinutes = 0) => {
       lastGeneMutationAt = Date.now();
@@ -1492,8 +2471,25 @@ function registerIpcHandlers() {
     resetShellOverride();
     broadcastShellOverride();
   });
+  ipcMain.handle('shell:getTabBarMode', () => loadTabBarMode());
+  ipcMain.handle('shell:setTabBarMode', async (_e, mode: 'top' | 'vertical') => {
+    const saved = saveTabBarMode(mode);
+    if (saved === 'top') {
+      const all = await loadAllGenes();
+      let changed = false;
+      for (const g of all) {
+        if (g.manifest.enabled && g.manifest.slots.hide?.includes('tab-strip')) {
+          await toggleGene(g.manifest.id, false);
+          changed = true;
+        }
+      }
+      if (changed) await broadcastGenes();
+    }
+    broadcastTabBarMode(saved);
+    return saved;
+  });
 
-  ipcMain.handle(
+  handleTrusted(
     'genes:saveCode',
     async (_e, id: string, code: string, manifestPatch?: Partial<GeneManifest>) => {
       const all = await loadAllGenes();
@@ -1511,7 +2507,7 @@ function registerIpcHandlers() {
     }
   );
 
-  ipcMain.handle('genes:toggle', async (_e, id: string, enabled: boolean) => {
+  handleTrusted('genes:toggle', async (_e, id: string, enabled: boolean) => {
     const genes = await toggleGene(id, enabled);
     cachedGenesMemory = genes;
     mainWindow?.webContents.send('genes:updated', genes);
@@ -1519,7 +2515,7 @@ function registerIpcHandlers() {
     return genes;
   });
 
-  ipcMain.handle('genes:remove', async (_e, id: string) => {
+  handleTrusted('genes:remove', async (_e, id: string) => {
     const genes = await removeGene(id);
     cachedGenesMemory = genes;
     mainWindow?.webContents.send('genes:updated', genes);
@@ -1527,10 +2523,10 @@ function registerIpcHandlers() {
     return genes;
   });
 
-  ipcMain.handle('genes:export', (_e, id: string) => exportGeneBundle(id));
-  ipcMain.handle('genes:audit', (_e, bundle: GeneExportBundle) => auditGeneBundle(bundle));
+  handleTrusted('genes:export', (_e, id: string) => exportGeneBundle(id));
+  handleTrusted('genes:audit', (_e, bundle: GeneExportBundle) => auditGeneBundle(bundle));
 
-  ipcMain.handle('genes:import', async (_e, bundle: GeneExportBundle) => {
+  handleTrusted('genes:import', async (_e, bundle: GeneExportBundle) => {
     if (!bundle || bundle.format !== 'emergent-gene-v1' || !bundle.manifest || !bundle.code) {
       return { ok: false, error: '유효하지 않은 .gene.json 형식입니다.' };
     }
@@ -1559,7 +2555,7 @@ function registerIpcHandlers() {
     return saved;
   });
 
-  ipcMain.handle('genes:listGallery', () => {
+  handleTrusted('genes:listGallery', () => {
     const galleryDir = path.join(__dirname, '../genes-gallery');
     if (!fs.existsSync(galleryDir)) return [];
     const files = fs.readdirSync(galleryDir).filter((f) => f.endsWith('.gene.json')).sort();
@@ -1577,7 +2573,7 @@ function registerIpcHandlers() {
     return out;
   });
 
-  ipcMain.handle('genes:installGallery', async (_e, id: string) => {
+  handleTrusted('genes:installGallery', async (_e, id: string) => {
     const galleryDir = path.join(__dirname, '../genes-gallery');
     if (!fs.existsSync(galleryDir)) return { ok: false, error: '갤러리 디렉터리를 찾을 수 없습니다.' };
     const files = fs.readdirSync(galleryDir).filter((f) => f.endsWith('.gene.json'));
@@ -1606,13 +2602,13 @@ function registerIpcHandlers() {
     return saved;
   });
 
-  ipcMain.handle('genes:checkCompatibility', async () => {
+  handleTrusted('genes:checkCompatibility', async () => {
     const report = await runUpgradeGuard(app.getVersion(), true);
     await broadcastGenes();
     return report;
   });
 
-  ipcMain.handle('genes:migrateGene', async (_e, id: string) => {
+  handleTrusted('genes:migrateGene', async (_e, id: string) => {
     lastGeneMutationAt = Date.now();
     const res = await migrateGeneForUpgrade(id, (progress) => {
       mainWindow?.webContents.send('genes:progress', progress);
@@ -1663,19 +2659,33 @@ function registerIpcHandlers() {
 
   ipcMain.handle('web:findInPage', (_e, text: string, forward = true) => {
     const wc = tabs.get(activeTabId)?.view?.webContents;
-    if (!wc) return;
+    if (!wc || wc.isDestroyed()) return;
     if (!text) wc.stopFindInPage('clearSelection');
     else wc.findInPage(text, { forward });
   });
 
   ipcMain.handle('web:stopFindInPage', () => {
-    tabs.get(activeTabId)?.view?.webContents.stopFindInPage('clearSelection');
+    const wc = tabs.get(activeTabId)?.view?.webContents;
+    if (wc && !wc.isDestroyed()) wc.stopFindInPage('clearSelection');
   });
 
   // 현재 페이지 대행: 사용자가 보는 탭을 직접 조작한다(조작 위치 표시, 사용자가 직접 입력하면 중단)
   const steerQueue: string[] = [];
   const takeSteer = () => steerQueue.splice(0);
   ipcMain.handle('kant:link', () => pairWithQR());
+  ipcMain.handle('kant:getPower', async () => ({
+    preventSleep: isPreventSleep(),
+    loginLaunch: getLoginLaunch(),
+    ...(await getSystemPowerCaps()),
+  }));
+  ipcMain.handle('kant:setPreventSleep', (_e, on: boolean) => setPreventSleep(Boolean(on)));
+  ipcMain.handle('kant:setLoginLaunch', (_e, on: boolean) => {
+    const next = setLoginLaunch(Boolean(on));
+    const item = Menu.getApplicationMenu()?.getMenuItemById('login-launch');
+    if (item) item.checked = next;
+    return next;
+  });
+  ipcMain.handle('kant:enableNetworkWake', () => enableNetworkWake());
   for (const [ch, fn] of [['assess', assessGoal], ['consensus', consensusPlan], ['emergent', emergentPlan]] as const) {
     ipcMain.handle(`plan:${ch}`, async (_e, goal: string, history: string) => {
       try {
@@ -1687,8 +2697,8 @@ function registerIpcHandlers() {
     });
   }
   ipcMain.handle('attach:extract', (_e, name: string, base64: string) => extractAttachment(name, base64));
-  ipcMain.handle('computer:getMode', () => isComputerMode());
-  ipcMain.handle('computer:setMode', (_e, on: boolean) => {
+  handleTrusted('computer:getMode', () => isComputerMode());
+  handleTrusted('computer:setMode', (_e, on: boolean) => {
     setComputerMode(Boolean(on));
     const item = Menu.getApplicationMenu()?.getMenuItemById('computer-mode');
     if (item) item.checked = isComputerMode();
@@ -1706,50 +2716,21 @@ function registerIpcHandlers() {
   });
   ipcMain.handle('persona:remember', (_e, note: string) => typeof note === 'string' && teach({ notes: [note.slice(0, 2000)] }));
   ipcMain.handle('persona:status', () => personaStatus());
-  ipcMain.handle('web:steer', (_e, text: string) => {
-    if (typeof text === 'string' && text.trim()) steerQueue.push(text.trim().slice(0, 800));
-  });
-
-  ipcMain.handle('web:runAgent', async (_e, goal: string, maxSteps = 8, history?: string) => {
-    steerQueue.length = 0;
-    return runWebAgentLoop(
-      goal,
-      maxSteps,
-      {
-        getActiveTab: () => {
-          const active = tabs.get(activeTabId);
-          if (!active) return null;
-          return { info: active.info, wc: active.view?.webContents || null };
-        },
-        listTabs: () => tabOrder.map((id) => tabs.get(id)!.info),
-        navigateActive: async (url: string) => {
-          if (activeTabId) navigateTab(activeTabId, url);
-        },
-        createTab: async (url: string) => createTab(url),
-        activateTab: async (id: string) => {
-          if (!tabs.has(id)) return;
-          activeTabId = id;
-          syncActiveView();
-          scheduleBroadcastTabs(true);
-        },
-        requestPermission: requestUserPermission,
-      },
-      (step) => {
-        mainWindow?.webContents.send('web:agentStep', step);
-      },
-      { visible: true, history, takeSteer }
-    );
-  });
-
-  // --- Background Web Agent (Aside처럼: 사용자가 보는 화면은 그대로 두고 보이지 않는 뷰에서 작업) ---
-  // 오프스크린 렌더링 뷰를 숨은 창에 붙여야 capturePage가 비지 않는다(창에 안 붙인 뷰는 스크린샷이 빈 이미지라 비전 클릭이 불가).
-  // 기본 세션을 쓰므로 사용자의 로그인 상태를 그대로 쓴다.
   const backgroundJobs = new Map<
     string,
-    { job: BackgroundAgentJob; view: WebContentsView | null; cancelled: boolean }
+    {
+      job: BackgroundAgentJob;
+      view: WebContentsView | null;
+      cancelled: boolean;
+      steerQueue: string[];
+      pendingAskResolve: ((answer: string) => void) | null;
+      pendingAskReject: ((err: Error) => void) | null;
+      pendingApprovalResolve: ((decision: 'allow-once' | 'deny') => void) | null;
+    }
   >();
   let agentHostWin: BrowserWindow | null = null;
   let panelBgJobId: string | null = null;
+  let activePanelSessionId: string | null = null;
 
   const broadcastBackgroundJobs = () => {
     const list = Array.from(backgroundJobs.values())
@@ -1757,6 +2738,92 @@ function registerIpcHandlers() {
       .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
       .slice(0, 20);
     mainWindow?.webContents.send('web:backgroundJobsUpdated', list);
+  };
+
+  const deliverSessionInput = (
+    entry: NonNullable<ReturnType<typeof backgroundJobs.get>>,
+    clean: string
+  ) => {
+    entry.job.messages = [
+      ...(entry.job.messages || []),
+      { id: `msg-${Date.now().toString(36)}`, role: 'user', text: clean, ts: new Date().toISOString() },
+    ];
+
+    if (entry.pendingAskResolve) {
+      const resolve = entry.pendingAskResolve;
+      entry.pendingAskResolve = null;
+      entry.pendingAskReject = null;
+      const waitingStep = [...entry.job.steps].reverse().find((s) => s.status === 'awaiting-input');
+      if (waitingStep) {
+        waitingStep.answer = clean;
+        waitingStep.status = 'done';
+      }
+      entry.job.status = 'running';
+      entry.job.pendingQuestion = undefined;
+      broadcastBackgroundJobs();
+      resolve(clean);
+      return { ok: true, mode: 'answered' as const };
+    }
+
+    if (entry.job.status === 'running' || entry.job.status === 'waiting_approval') {
+      entry.steerQueue.push(clean);
+      broadcastBackgroundJobs();
+      return { ok: true, mode: 'steered' as const };
+    }
+
+    broadcastBackgroundJobs();
+    return { ok: false, error: 'followup' as const };
+  };
+
+  ipcMain.handle('web:steer', (_e, text: string) => {
+    const clean = typeof text === 'string' ? text.trim().slice(0, 1200) : '';
+    if (!clean) return { ok: false };
+    const activeId = activePanelSessionId || panelBgJobId;
+    const entry = activeId ? backgroundJobs.get(activeId) : undefined;
+    if (entry) return deliverSessionInput(entry, clean);
+    steerQueue.push(clean.slice(0, 800));
+    return { ok: true, mode: 'steered' as const };
+  });
+
+  const makeSessionAskUser = (jobId: string) => (question: string): Promise<string> => {
+    const entry = backgroundJobs.get(jobId);
+    if (!entry) return Promise.reject(new Error('세션을 찾을 수 없습니다.'));
+    entry.job.status = 'waiting_input';
+    entry.job.pendingQuestion = question;
+    entry.job.messages = [
+      ...(entry.job.messages || []),
+      { id: `msg-${Date.now().toString(36)}`, role: 'agent', text: question, ts: new Date().toISOString() },
+    ];
+    broadcastBackgroundJobs();
+    return new Promise<string>((resolve, reject) => {
+      entry.pendingAskResolve = resolve;
+      entry.pendingAskReject = reject;
+    });
+  };
+
+  const makeSessionRequestPermission = (jobId: string) => (req: {
+    riskLevel: 1 | 2;
+    category: 'mcp' | 'web-action' | 'gene-import' | 'local-file';
+    title: string;
+    description: string;
+    screenshot?: string;
+    details: string;
+    scopeKey: string;
+  }): Promise<'allow-once' | 'allow-always' | 'deny'> => {
+    const entry = backgroundJobs.get(jobId);
+    if (!entry) return requestUserPermission(req);
+    entry.job.status = 'waiting_approval';
+    entry.job.pendingApproval = {
+      id: `apr-${Date.now().toString(36)}`,
+      title: req.title,
+      description: req.description,
+      screenshot: req.screenshot,
+      details: req.details,
+    };
+    broadcastBackgroundJobs();
+    return new Promise<'allow-once' | 'deny'>((resolve) => {
+      entry.pendingApprovalResolve = resolve;
+    });
   };
 
   const releaseHostIfIdle = () => {
@@ -1770,10 +2837,22 @@ function registerIpcHandlers() {
     const entry = backgroundJobs.get(jobId);
     if (!entry) return;
     entry.cancelled = true;
-    if (entry.job.status === 'running') {
+    if (entry.pendingAskReject) {
+      entry.pendingAskReject(new Error('사용자가 작업을 중단했습니다.'));
+      entry.pendingAskResolve = null;
+      entry.pendingAskReject = null;
+    }
+    if (entry.pendingApprovalResolve) {
+      entry.pendingApprovalResolve('deny');
+      entry.pendingApprovalResolve = null;
+    }
+    if (entry.job.status === 'running' || entry.job.status === 'waiting_input' || entry.job.status === 'waiting_approval') {
       entry.job.status = 'cancelled';
+      entry.job.isPanel = false;
+      entry.job.pendingQuestion = undefined;
+      entry.job.pendingApproval = undefined;
       entry.job.finishedAt = new Date().toISOString();
-      entry.job.summary = '사용자가 백그라운드 작업을 취소했습니다.';
+      entry.job.summary = '사용자가 작업을 취소했습니다.';
     }
     try {
       if (entry.view && !entry.view.webContents.isDestroyed()) {
@@ -1787,21 +2866,146 @@ function registerIpcHandlers() {
     broadcastBackgroundJobs();
   };
 
+  const deleteBackgroundJob = (jobId: string) => {
+    const target = backgroundJobs.get(jobId);
+    if (!target) return;
+    const threadId = target.job.threadId;
+    const toDelete = threadId
+      ? Array.from(backgroundJobs.entries()).filter(([, e]) => e.job.threadId === threadId).map(([id]) => id)
+      : [jobId];
+    for (const id of toDelete) {
+      cancelBackgroundJob(id);
+      backgroundJobs.delete(id);
+    }
+    if (threadId) void deleteRemoteThread(threadId);
+    broadcastBackgroundJobs();
+  };
+
+  ipcMain.handle('web:runAgent', async (_e, goal: string, maxSteps = 8, history?: string) => {
+    steerQueue.length = 0;
+    const id = `fg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+    const active = tabs.get(activeTabId);
+    const startUrl = active?.info.url || 'emergent://newtab';
+    const displayGoal =
+      goal
+        .replace(/^\[검색 모드\][^\n]*\n(?:요청:\s*)?/i, '')
+        .replace(/\n\n\[사용자가 확정한 작업 계획[\s\S]*$/i, '')
+        .trim() || goal;
+    const job: BackgroundAgentJob = {
+      id,
+      goal: displayGoal,
+      startUrl,
+      currentUrl: startUrl,
+      mode: 'here',
+      isPanel: true,
+      status: 'running',
+      steps: [],
+      messages: [{ id: `msg-${Date.now().toString(36)}`, role: 'user', text: displayGoal, ts: new Date().toISOString() }],
+      startedAt: new Date().toISOString(),
+    };
+    const entry = {
+      job,
+      view: null as WebContentsView | null,
+      cancelled: false,
+      steerQueue: [] as string[],
+      pendingAskResolve: null as ((ans: string) => void) | null,
+      pendingAskReject: null as ((err: Error) => void) | null,
+      pendingApprovalResolve: null as ((d: 'allow-once' | 'deny') => void) | null,
+    };
+    backgroundJobs.set(id, entry);
+    activePanelSessionId = id;
+    broadcastBackgroundJobs();
+
+    try {
+      const res = await runWebAgentLoop(
+        goal,
+        maxSteps,
+        {
+          getActiveTab: () => {
+            const cur = tabs.get(activeTabId);
+            if (!cur) return null;
+            return { info: cur.info, wc: cur.view?.webContents || null };
+          },
+          listTabs: () => tabOrder.map((tid) => tabs.get(tid)!.info),
+          navigateActive: async (url: string) => {
+            if (activeTabId) navigateTab(activeTabId, url);
+          },
+          createTab: async (url: string) => createTab(url),
+          activateTab: async (tid: string) => {
+            if (!tabs.has(tid)) return;
+            activeTabId = tid;
+            syncActiveView();
+            scheduleBroadcastTabs(true);
+          },
+          requestPermission: makeSessionRequestPermission(id),
+        },
+        (step) => {
+          const cur = tabs.get(activeTabId);
+          if (cur) job.currentUrl = cur.info.url;
+          job.steps = [...job.steps.filter((s) => s.step !== step.step), step];
+          mainWindow?.webContents.send('web:agentStep', step);
+          broadcastBackgroundJobs();
+        },
+        {
+          visible: true,
+          shouldAbort: () => entry.cancelled,
+          history,
+          takeSteer: () => {
+            const fromGlobal = takeSteer();
+            const fromEntry = entry.steerQueue.splice(0, entry.steerQueue.length);
+            return [...fromGlobal, ...fromEntry];
+          },
+          askUser: makeSessionAskUser(id),
+        }
+      );
+      if (!entry.cancelled) {
+        job.status = res.ok ? 'done' : 'error';
+        job.summary = res.summary || res.error;
+        job.error = res.error;
+        job.finishedAt = new Date().toISOString();
+        if (job.summary) {
+          job.messages = [
+            ...(job.messages || []),
+            { id: `msg-${Date.now().toString(36)}`, role: 'agent', text: job.summary, ts: new Date().toISOString() },
+          ];
+        }
+      }
+      return { ...res, jobId: id };
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!entry.cancelled) {
+        job.status = 'error';
+        job.error = msg;
+        job.summary = msg;
+        job.finishedAt = new Date().toISOString();
+      }
+      return { ok: false, summary: msg, steps: job.steps, error: msg, jobId: id };
+    } finally {
+      job.isPanel = false;
+      if (activePanelSessionId === id) activePanelSessionId = null;
+      broadcastBackgroundJobs();
+    }
+  });
+
   const startBackgroundJob = (
     goal: string,
     startUrl: string | undefined,
     maxSteps: number,
     onStep?: (step: WebAgentStep) => void,
     history?: string,
-    steer?: () => string[]
+    steer?: () => string[],
+    isPanel?: boolean,
+    threadId?: string
   ): { job: BackgroundAgentJob; done: Promise<WebAgentResult> } => {
     const id = `bg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+    const isMacControl = /^\[맥 (?:컨트롤|앱|파일)/.test(goal);
     const active = tabs.get(activeTabId);
-    const resolvedStart =
-      startUrl?.trim() ||
-      (active?.info.url && /^https?:\/\//i.test(active.info.url)
-        ? active.info.url
-        : 'https://www.google.com');
+    const resolvedStart = isMacControl
+      ? 'about:blank'
+      : startUrl?.trim() ||
+        (active?.info.url && /^https?:\/\//i.test(active.info.url)
+          ? active.info.url
+          : 'https://www.google.com');
 
     if (!agentHostWin || agentHostWin.isDestroyed()) {
       agentHostWin = new BrowserWindow({ show: false, width: 1280, height: 800, skipTaskbar: true });
@@ -1818,24 +3022,53 @@ function registerIpcHandlers() {
     agentHostWin.contentView.addChildView(bgView);
     bgView.setBounds({ x: 0, y: 0, width: 1280, height: 800 });
 
+    const displayGoal =
+      goal
+        .replace(/^\[검색 모드\][^\n]*\n(?:요청:\s*)?/i, '')
+        .replace(/^\[맥 (?:컨트롤 전용|브라우저 전용|파일 작업|앱 작업)\][^:\n]*:\s*/i, '')
+        .replace(/^\[맥 (?:앱 실행|파일 찾기|폴더 목록|파일 보내기|파일 읽기)\]\s*/i, '')
+        .replace(/\n\n\[(?:사용자가 확정한 작업 계획|암호화 보관함 로그인 정보|로그인·인증·선택 진행 규칙|범용 맥 컨트롤 규칙|아이폰 첨부 파일 다운로드 완료)[\s\S]*$/i, '')
+        .trim() || goal;
+    const initStep: WebAgentStep = {
+      step: 0,
+      thought: isMacControl ? '맥 화면·앱 상태를 확인하는 중...' : '백그라운드 페이지 불러오는 중...',
+      action: isMacControl ? 'inspect' : 'navigate',
+      detail: isMacControl ? displayGoal : resolvedStart,
+      status: 'running',
+    };
     const job: BackgroundAgentJob = {
       id,
-      goal,
+      ...(threadId ? { threadId } : {}),
+      goal: displayGoal,
       startUrl: resolvedStart,
       currentUrl: resolvedStart,
+      mode: 'background',
+      isPanel: Boolean(isPanel),
       status: 'running',
-      steps: [],
+      steps: [initStep],
+      messages: [{ id: `msg-${Date.now().toString(36)}`, role: 'user', text: displayGoal, ts: new Date().toISOString() }],
       startedAt: new Date().toISOString(),
     };
-    const entry = { job, view: bgView as WebContentsView | null, cancelled: false };
+    const entry = {
+      job,
+      view: bgView as WebContentsView | null,
+      cancelled: false,
+      steerQueue: [] as string[],
+      pendingAskResolve: null as ((ans: string) => void) | null,
+      pendingAskReject: null as ((err: Error) => void) | null,
+      pendingApprovalResolve: null as ((d: 'allow-once' | 'deny') => void) | null,
+    };
     backgroundJobs.set(id, entry);
+    onStep?.(initStep);
     broadcastBackgroundJobs();
     const wcAlive = () => !bgView.webContents.isDestroyed();
 
     const done = (async (): Promise<WebAgentResult> => {
       try {
-        await bgView.webContents.loadURL(normalizeUrl(resolvedStart)).catch(() => {});
-        await new Promise((r) => setTimeout(r, 900));
+        if (!isMacControl) {
+          await bgView.webContents.loadURL(normalizeUrl(resolvedStart)).catch(() => {});
+          await new Promise((r) => setTimeout(r, 400));
+        }
 
         const res = await runWebAgentLoop(
           goal,
@@ -1862,7 +3095,7 @@ function registerIpcHandlers() {
               return { id, url: normalizeUrl(url), title: url, loading: false, canGoBack: false, canGoForward: false };
             },
             activateTab: async () => {},
-            requestPermission: requestUserPermission,
+            requestPermission: makeSessionRequestPermission(id),
             showHumanCheck: async (url: string) => {
               const prevActive = activeTabId;
               const helper = createTab(url);
@@ -1885,11 +3118,20 @@ function registerIpcHandlers() {
           },
           (step) => {
             if (wcAlive()) job.currentUrl = bgView.webContents.getURL();
-            job.steps = [...job.steps.filter((s) => s.step !== step.step), step];
+            job.steps = [...job.steps.filter((s) => s.step !== 0 && s.step !== step.step), step];
             onStep?.(step);
             broadcastBackgroundJobs();
           },
-          { shouldAbort: () => entry.cancelled, history, takeSteer: steer }
+          {
+            shouldAbort: () => entry.cancelled,
+            history,
+            takeSteer: () => {
+              const fromGlobal = steer ? steer() : [];
+              const fromEntry = entry.steerQueue.splice(0, entry.steerQueue.length);
+              return [...fromGlobal, ...fromEntry];
+            },
+            askUser: makeSessionAskUser(id),
+          }
         );
 
         if (wcAlive()) job.currentUrl = bgView.webContents.getURL();
@@ -1898,6 +3140,12 @@ function registerIpcHandlers() {
           job.summary = res.summary || res.error;
           job.error = res.error;
           job.finishedAt = new Date().toISOString();
+          if (job.summary) {
+            job.messages = [
+              ...(job.messages || []),
+              { id: `msg-${Date.now().toString(36)}`, role: 'agent', text: job.summary, ts: new Date().toISOString() },
+            ];
+          }
         }
         return res;
       } catch (err) {
@@ -1910,6 +3158,7 @@ function registerIpcHandlers() {
         }
         return { ok: false, summary: '', steps: job.steps, error: msg };
       } finally {
+        job.isPanel = false;
         try {
           if (wcAlive()) bgView.webContents.close();
         } catch {
@@ -1933,7 +3182,8 @@ function registerIpcHandlers() {
       maxSteps,
       (step) => mainWindow?.webContents.send('web:agentStep', step),
       history,
-      takeSteer
+      takeSteer,
+      true
     );
     panelBgJobId = job.id;
     const res = await done;
@@ -1944,6 +3194,14 @@ function registerIpcHandlers() {
   ipcMain.handle('web:stopAgent', () => {
     stopWebAgent();
     if (panelBgJobId) cancelBackgroundJob(panelBgJobId);
+    if (activePanelSessionId) cancelBackgroundJob(activePanelSessionId);
+  });
+
+  ipcMain.handle('web:replySession', (_e, jobId: string, reply: string) => {
+    const entry = backgroundJobs.get(jobId);
+    const clean = typeof reply === 'string' ? reply.trim().slice(0, 1200) : '';
+    if (!entry || !clean) return { ok: false, error: '세션을 찾을 수 없습니다.' };
+    return deliverSessionInput(entry, clean);
   });
 
   ipcMain.handle('web:listBackgroundAgents', () =>
@@ -1953,7 +3211,20 @@ function registerIpcHandlers() {
       .slice(0, 20)
   );
 
+  ipcMain.handle('web:approveSession', (_e, jobId: string, approved: boolean) => {
+    const entry = backgroundJobs.get(jobId);
+    if (!entry || !entry.pendingApprovalResolve) return { ok: false };
+    const resolve = entry.pendingApprovalResolve;
+    entry.pendingApprovalResolve = null;
+    entry.job.pendingApproval = undefined;
+    entry.job.status = 'running';
+    broadcastBackgroundJobs();
+    resolve(approved ? 'allow-once' : 'deny');
+    return { ok: true };
+  });
+
   ipcMain.handle('web:cancelBackgroundAgent', (_e, jobId: string) => cancelBackgroundJob(jobId));
+  ipcMain.handle('web:deleteBackgroundAgent', (_e, jobId: string) => deleteBackgroundJob(jobId));
 
   ipcMain.handle(
     'web:startBackgroundAgent',
@@ -1962,20 +3233,70 @@ function registerIpcHandlers() {
 
   // KANT(아이폰)가 맡긴 일: 웹 작업은 위의 백그라운드 에이전트로, 조사는 리서치 엔진으로 (kant-bridge.ts)
   startKantBridge({
-    browser: async (goal, onCapture) => {
-      const { job, done } = startBackgroundJob(goal, undefined, 15);
+    browser: async (goal, { threadId, onCapture, onProgress, onSteer, onCancel }) => {
+      const isMacControl = /^\[맥 (?:컨트롤|앱|파일)/.test(goal);
+      if (isMacControl) {
+        clearLastScreenBase64();
+        void captureDesktopPreviewBase64();
+      }
+      const { job, done } = startBackgroundJob(
+        goal,
+        undefined,
+        isMacControl ? 28 : 18,
+        (step) => {
+          const msg = (step.thought || step.detail || '').trim();
+          if (msg) onProgress(msg);
+        },
+        undefined,
+        undefined,
+        false,
+        threadId
+      );
+      onSteer((text) => {
+        const entry = backgroundJobs.get(job.id);
+        if (entry) deliverSessionInput(entry, text);
+      });
+      onCancel(() => cancelBackgroundJob(job.id));
       onCapture(async () => {
+        if (isMacControl) {
+          return await captureDesktopPreviewBase64();
+        }
         const v = backgroundJobs.get(job.id)?.view;
         if (!v || v.webContents.isDestroyed()) return '';
         // 폰 화면에 맞춰 줄인다: 한 장 50KB 안팎
         return (await v.webContents.capturePage()).resize({ width: 900 }).toJPEG(55).toString('base64');
       });
       const res = await done;
-      return { ok: res.ok, result: [res.summary || res.error || '', job.currentUrl ? `마지막 페이지: ${job.currentUrl}` : ''].filter(Boolean).join('\n\n') };
+      return {
+        ok: res.ok,
+        result: [res.summary || res.error || '', !isMacControl && job.currentUrl ? `마지막 페이지: ${job.currentUrl}` : ''].filter(Boolean).join('\n\n'),
+      };
     },
     env: (): Record<string, string> => {
       const key = getLLMConfig().provider === 'deepseek' ? getResolvedApiKey() : '';
       return key ? { DEEPSEEK_API_KEY: key } : {};
+    },
+    onThreadsDeleted: (threadIds) => {
+      const dead = new Set(threadIds);
+      let changed = false;
+      for (const [id, entry] of Array.from(backgroundJobs.entries())) {
+        if (entry.job.threadId && dead.has(entry.job.threadId)) {
+          cancelBackgroundJob(id);
+          backgroundJobs.delete(id);
+          changed = true;
+        }
+      }
+      if (changed) broadcastBackgroundJobs();
+    },
+    onWake: () => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        if (mainWindow.isMinimized()) mainWindow.restore();
+      }
+    },
+    onPowerChanged: (preventSleep) => {
+      const item = Menu.getApplicationMenu()?.getMenuItemById('prevent-sleep');
+      if (item) item.checked = preventSleep;
+      mainWindow?.webContents.send('kant:powerUpdated', preventSleep);
     },
   });
 
@@ -2269,6 +3590,19 @@ function registerIpcHandlers() {
         : `사전 백업 및 사용자 Gene ${report.preservedCount}개 자기 개선 점검 완료`,
     };
   });
+  ipcMain.handle('system:openExternal', async (_e, rawUrl: string) => {
+    try {
+      const u = new URL(String(rawUrl || ''));
+      if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+      await shell.openExternal(u.toString());
+      if (popupGoogleAuthState?.notice?.openUrl === rawUrl && !popupGoogleAuthState.win.isDestroyed()) {
+        popupGoogleAuthState.win.close();
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  });
   ipcMain.handle('system:getMetrics', () => {
     const metrics = app.getAppMetrics();
     let appMemoryKB = 0;
@@ -2308,12 +3642,13 @@ function registerIpcHandlers() {
 }
 
 function setupSessionHandlers() {
-  // Strip Electron / custom app tokens from User-Agent so YouTube, Google, and Cloudflare serve full Chrome pages without throttling
+  // Strip Electron / custom app tokens from User-Agent (and fallback for OAuth popups) so YouTube, Google, and Cloudflare serve full Chrome pages without throttling
   const cleanChromeUA = session.defaultSession
     .getUserAgent()
     .replace(/\s*Swann\s?Browser\/[^\s]+/gi, '')
     .replace(/\s*Emergent\/[^\s]+/gi, '')
     .replace(/\s*Electron\/[^\s]+/gi, '');
+  app.userAgentFallback = cleanChromeUA;
   session.defaultSession.setUserAgent(cleanChromeUA);
 
   // Built-in Fast Network Ad & Tracker Blocker
@@ -2542,6 +3877,7 @@ app.whenReady().then(() => {
 app.on('before-quit', () => {
   saveSessionNow();
   shutdownMcpHost();
+  stopPowerAssertions();
 });
 
 app.on('window-all-closed', () => {

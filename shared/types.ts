@@ -19,6 +19,8 @@ export interface TabInfo {
   pinned?: boolean;
   audible?: boolean;
   muted?: boolean;
+  zoomLevel?: number;
+  incognito?: boolean;
 }
 
 export interface ViewportBounds {
@@ -46,9 +48,12 @@ export interface AgentGeneConfig {
   intervalMinutes?: number;
 }
 
+export type TabBarMode = 'top' | 'vertical';
+
 export interface ShellOverrideConfig {
   themeName: string;
   layoutMode: 'default' | 'bottom-nav' | 'zen-compact';
+  tabBarMode?: TabBarMode;
   customCss: string;
   prompt?: string;
   updatedAt: string;
@@ -211,6 +216,13 @@ export interface DownloadNotice {
   savePath?: string;
 }
 
+export interface GoogleAuthNotice {
+  reason: 'rejected' | 'localhost-oauth' | 'error-400';
+  openUrl: string;
+  retryUrl?: string;
+  isPopup?: boolean;
+}
+
 export interface DownloadItemInfo {
   id: string;
   filename: string;
@@ -274,13 +286,43 @@ export interface MemoryItem {
   updatedAt: string;
 }
 
+export interface AgentSessionMessage {
+  id: string;
+  role: 'user' | 'agent';
+  text: string;
+  ts: string;
+}
+
+export interface PendingSessionApproval {
+  id: string;
+  title: string;
+  description: string;
+  screenshot?: string;
+  details?: string;
+}
+
+export interface MacCursor {
+  x: number;
+  y: number;
+  action?: string;
+  tool?: string;
+  clicking?: boolean;
+  step?: string;
+}
+
 export interface BackgroundAgentJob {
   id: string;
+  threadId?: string;
   goal: string;
   startUrl: string;
   currentUrl?: string;
-  status: 'running' | 'done' | 'error' | 'cancelled';
+  mode?: 'here' | 'background';
+  isPanel?: boolean;
+  status: 'running' | 'waiting_input' | 'waiting_approval' | 'done' | 'error' | 'cancelled';
+  pendingQuestion?: string;
+  pendingApproval?: PendingSessionApproval;
   steps: WebAgentStep[];
+  messages?: AgentSessionMessage[];
   summary?: string;
   error?: string;
   startedAt: string;
@@ -380,6 +422,7 @@ export interface EvolutionResult {
   deletedNames?: string[];
   gene?: CompiledGene;
   shellOverride?: ShellOverrideConfig;
+  tabBarMode?: TabBarMode;
   error?: string;
   usedDemo?: boolean;
   needsApiKey?: boolean;
@@ -432,7 +475,10 @@ export interface WebAgentStep {
   thought: string;
   action: string;
   detail?: string;
-  status: 'running' | 'awaiting-permission' | 'done' | 'error';
+  screenshot?: string;
+  question?: string;
+  answer?: string;
+  status: 'running' | 'awaiting-permission' | 'awaiting-input' | 'done' | 'error';
 }
 
 export interface WebAgentResult {
@@ -478,6 +524,7 @@ export interface PermissionRequest {
   category: 'mcp' | 'web-action' | 'gene-import' | 'local-file';
   title: string;
   description: string;
+  screenshot?: string;
   details: string;
   scopeKey: string;
 }
@@ -505,7 +552,7 @@ export type PermissionDecision = 'deny' | 'allow-once' | 'allow-always';
 export interface EmergentBridge {
   tabs: {
     list: () => Promise<{ tabs: TabInfo[]; activeTabId: string; splitTabId: string | null }>;
-    create: (url?: string) => Promise<TabInfo>;
+    create: (url?: string, options?: { activate?: boolean; incognito?: boolean }) => Promise<TabInfo>;
     activate: (id: string) => Promise<void>;
     close: (id: string) => Promise<void>;
     reopenClosed: () => Promise<TabInfo | null>;
@@ -519,6 +566,9 @@ export interface EmergentBridge {
     toggleMute: (id: string) => Promise<void>;
     duplicate: (id: string) => Promise<TabInfo | null>;
     setSplit: (tabId: string | null) => Promise<void>;
+    print: (id?: string) => Promise<boolean>;
+    savePdf: (id?: string) => Promise<string | null>;
+    openDevTools: (id?: string) => Promise<void>;
     onUpdate: (cb: (state: { tabs: TabInfo[]; activeTabId: string; splitTabId?: string | null }) => void) => () => void;
   };
   vault: {
@@ -532,6 +582,7 @@ export interface EmergentBridge {
     list: () => Promise<DownloadItemInfo[]>;
     open: (id: string) => Promise<void>;
     showInFolder: (id: string) => Promise<void>;
+    cancel: (id: string) => Promise<void>;
     clear: () => Promise<void>;
     onUpdate: (cb: (items: DownloadItemInfo[]) => void) => () => void;
   };
@@ -542,6 +593,9 @@ export interface EmergentBridge {
   };
   history: {
     search: (query: string) => Promise<HistoryEntry[]>;
+    list: () => Promise<HistoryEntry[]>;
+    remove: (url: string) => Promise<HistoryEntry[]>;
+    clear: () => Promise<void>;
   };
   observer: {
     getSuggestions: (dismissedIds?: string[]) => Promise<ProactiveSuggestion[]>;
@@ -549,6 +603,7 @@ export interface EmergentBridge {
   bookmarks: {
     list: () => Promise<BookmarkEntry[]>;
     toggle: (url: string, title: string) => Promise<{ bookmarked: boolean; bookmarks: BookmarkEntry[] }>;
+    importFromBrowser: () => Promise<{ imported: number; source: string; bookmarks: BookmarkEntry[]; error?: string }>;
   };
   viewport: {
     setBounds: (bounds: ViewportBounds) => void;
@@ -576,8 +631,18 @@ export interface EmergentBridge {
     getOverride: () => Promise<ShellOverrideConfig | null>;
     resetOverride: () => Promise<void>;
     onUpdate: (cb: (override: ShellOverrideConfig | null) => void) => () => void;
+    getTabBarMode: () => Promise<TabBarMode>;
+    setTabBarMode: (mode: TabBarMode) => Promise<TabBarMode>;
+    onTabBarMode: (cb: (mode: TabBarMode) => void) => () => void;
   };
-  kant: { link: () => Promise<boolean> };
+  kant: {
+    link: () => Promise<boolean>;
+    getPower: () => Promise<{ preventSleep: boolean; loginLaunch: boolean; womp: boolean; powernap: boolean }>;
+    setPreventSleep: (on: boolean) => Promise<boolean>;
+    setLoginLaunch: (on: boolean) => Promise<boolean>;
+    enableNetworkWake: () => Promise<{ ok: boolean; womp: boolean; powernap: boolean; error?: string }>;
+    onPowerUpdate: (cb: (preventSleep: boolean) => void) => () => void;
+  };
   attach: { extract: (name: string, base64: string) => Promise<AttachmentInfo> };
   plan: {
     assess: (goal: string, history: string) => Promise<{ ok: true; complex: boolean; reason: string } | { ok: false; error: string }>;
@@ -603,11 +668,14 @@ export interface EmergentBridge {
     stopFindInPage: () => Promise<void>;
     runAgent: (goal: string, maxSteps?: number, history?: string) => Promise<WebAgentResult>;
     runAgentBackground: (goal: string, maxSteps?: number, history?: string) => Promise<WebAgentResult & { jobId?: string; finalUrl?: string }>;
-    steerAgent: (text: string) => Promise<void>;
+    steerAgent: (text: string) => Promise<{ ok: boolean; mode?: 'answered' | 'steered' | 'followup'; error?: string }>;
     stopAgent: () => Promise<void>;
     startBackgroundAgent: (goal: string, startUrl?: string, maxSteps?: number) => Promise<BackgroundAgentJob>;
     listBackgroundAgents: () => Promise<BackgroundAgentJob[]>;
     cancelBackgroundAgent: (jobId: string) => Promise<void>;
+    deleteBackgroundAgent: (jobId: string) => Promise<void>;
+    replySession: (jobId: string, reply: string) => Promise<{ ok: boolean; mode?: 'answered' | 'steered' | 'followup'; error?: string }>;
+    approveSession: (jobId: string, approved: boolean) => Promise<{ ok: boolean }>;
     getSelection: () => Promise<PageSelectionEvent | null>;
     querySelectorText: (selector: string) => Promise<string[]>;
     highlightText: (text: string) => Promise<number>;
@@ -616,6 +684,7 @@ export interface EmergentBridge {
     onBackgroundJobsUpdate: (cb: (jobs: BackgroundAgentJob[]) => void) => () => void;
     onPageSelection: (cb: (sel: PageSelectionEvent) => void) => () => void;
     onContextEvolve: (cb: (picked: PickedDomElement) => void) => () => void;
+    onFindResult: (cb: (res: { matches: number; activeMatchOrdinal: number; finalUpdate: boolean }) => void) => () => void;
   };
   memory: {
     list: () => Promise<MemoryItem[]>;
@@ -675,11 +744,13 @@ export interface EmergentBridge {
     setUpdateRepo: (repo: string) => Promise<string>;
     checkForUpdates: () => Promise<UpdateInfo>;
     applyUpdateAndSelfImprove: (info: UpdateInfo) => Promise<{ ok: boolean; message: string; report?: UpgradeReport }>;
+    openExternal: (url: string) => Promise<boolean>;
     onRollbackNotice: (cb: (msg: string) => void) => () => void;
     onDownloadNotice: (cb: (notice: DownloadNotice) => void) => () => void;
     onUpgradeNotice: (cb: (report: UpgradeReport) => void) => () => void;
     onUpdateAvailable: (cb: (info: UpdateInfo) => void) => () => void;
-    onShortcut: (cb: (action: 'focus-url' | 'find' | 'slot-picker' | 'dom-picker' | 'ask-agents' | 'command-palette') => void) => () => void;
+    onGoogleAuthNotice: (cb: (notice: GoogleAuthNotice | null) => void) => () => void;
+    onShortcut: (cb: (action: 'focus-url' | 'find' | 'slot-picker' | 'dom-picker' | 'ask-agents' | 'command-palette' | 'history' | 'bookmarks-bar' | 'zoom-in' | 'zoom-out' | 'zoom-reset' | 'print' | 'devtools-tab') => void) => () => void;
   };
 }
 

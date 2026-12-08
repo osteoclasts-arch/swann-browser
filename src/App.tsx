@@ -13,6 +13,7 @@ import type {
   EvolutionAttachment,
   EvolutionPlan,
   EvolutionProgress,
+  GoogleAuthNotice,
   HistoryEntry,
   LLMConfig,
   LLMProvider,
@@ -22,6 +23,7 @@ import type {
   ProactiveSuggestion,
   ShellOverrideConfig,
   SlotName,
+  TabBarMode,
   TabInfo,
   UpdateInfo,
   ViewportBounds,
@@ -209,6 +211,22 @@ export const App: React.FC = () => {
   const [bookmarks, setBookmarks] = useState<BookmarkEntry[]>([]);
   const [genes, setGenes] = useState<CompiledGene[]>([]);
   const [shellOverride, setShellOverride] = useState<ShellOverrideConfig | null>(null);
+  const [tabBarMode, setTabBarMode] = useState<TabBarMode>(() => {
+    try {
+      return localStorage.getItem('emergent:tabBarMode') === 'vertical' ? 'vertical' : 'top';
+    } catch {
+      return 'top';
+    }
+  });
+  const [leftRailHidden, setLeftRailHidden] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem('emergent:leftRailHidden') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [leftRailWidth, setLeftRailWidth] = useState<number | null>(null);
+  const [rightRailWidth, setRightRailWidth] = useState<number | null>(null);
   const [llmConfig, setLlmConfig] = useState<LLMConfig>({
     provider: 'demo',
     model: 'built-in-demo',
@@ -239,7 +257,49 @@ export const App: React.FC = () => {
   // Phase 3: Proactive Observer suggestion card
   const [proactiveCard, setProactiveCard] = useState<ProactiveSuggestion | null>(null);
   const [habitSuggestion, setHabitSuggestion] = useState<EmergentHabitSuggestion | null>(null);
+  const [googleAuthNotice, setGoogleAuthNotice] = useState<GoogleAuthNotice | null>(null);
+  const [dismissedGoogleAuthKey, setDismissedGoogleAuthKey] = useState('');
   const [bgJobs, setBgJobs] = useState<BackgroundAgentJob[]>([]);
+  const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
+  const [sessionsViewOpen, setSessionsViewOpen] = useState(false);
+  const [sessionReplyText, setSessionReplyText] = useState('');
+  const selectedJob = useMemo(
+    () => bgJobs.find((j) => j.id === selectedSessionId) || null,
+    [bgJobs, selectedSessionId]
+  );
+  const renderApprovalCard = (job: BackgroundAgentJob) =>
+    job.status === 'waiting_approval' && job.pendingApproval ? (
+      <div className="session-approval-card">
+        <div className="session-approval-title">{job.pendingApproval.title}</div>
+        <div className="session-approval-desc">{job.pendingApproval.description}</div>
+        {job.pendingApproval.screenshot && (
+          <img
+            src={job.pendingApproval.screenshot}
+            alt="Action review"
+            className="session-step-shot"
+            style={{ maxWidth: '100%' }}
+          />
+        )}
+        <div className="session-approval-actions">
+          <button
+            type="button"
+            className="btn ghost"
+            style={{ height: 28, padding: '0 12px', fontSize: 12 }}
+            onClick={() => window.emergent.web.approveSession(job.id, false)}
+          >
+            취소
+          </button>
+          <button
+            type="button"
+            className="btn"
+            style={{ height: 28, padding: '0 14px', fontSize: 12 }}
+            onClick={() => window.emergent.web.approveSession(job.id, true)}
+          >
+            확인 ⌘↵
+          </button>
+        </div>
+      </div>
+    ) : null;
   const prevBgStatusRef = useRef<Map<string, string>>(new Map());
   const [availableUpdate, setAvailableUpdate] = useState<UpdateInfo | null>(null);
   const [applyingUpdate, setApplyingUpdate] = useState(false);
@@ -268,6 +328,17 @@ export const App: React.FC = () => {
 
   // Phase 2 + 3: Web Agent + Scheduled Agent Gene state
   const [agentRunning, setAgentRunning] = useState(false);
+  const activePanelJob = useMemo(
+    () =>
+      agentRunning
+        ? bgJobs.find(
+            (j) =>
+              j.isPanel &&
+              (j.status === 'running' || j.status === 'waiting_input' || j.status === 'waiting_approval')
+          ) || null
+        : null,
+    [agentRunning, bgJobs]
+  );
 
   const refreshApiUsage = useCallback(() => {
     window.emergent.ai.getUsage().then(setApiUsage).catch(() => {});
@@ -282,8 +353,11 @@ export const App: React.FC = () => {
   // Site Agent: persistent side panel (Aside-style) that works on the current page
   const [siteAgentOpen, setSiteAgentOpen] = useState(false);
   const [computerMode, setComputerMode] = useState(false);
+  const [preventSleep, setPreventSleep] = useState(true);
   useEffect(() => {
     void window.emergent.computer.getMode().then(setComputerMode);
+    void window.emergent.kant.getPower().then((p) => setPreventSleep(p.preventSleep));
+    return window.emergent.kant.onPowerUpdate(setPreventSleep);
   }, []);
   const [siteAgentGoal, setSiteAgentGoal] = useState('');
   const [siteAgentNeedsKey, setSiteAgentNeedsKey] = useState(false);
@@ -372,6 +446,33 @@ export const App: React.FC = () => {
     []
   );
 
+  const changeTabBarMode = useCallback(async (mode: TabBarMode) => {
+    const saved = await window.emergent.shell.setTabBarMode(mode);
+    setTabBarMode(saved);
+    try {
+      localStorage.setItem('emergent:tabBarMode', saved);
+    } catch {
+      // ignore
+    }
+    showToast(saved === 'vertical' ? '수직 탭바로 전환했습니다.' : '상단 탭바로 전환했습니다.');
+  }, [showToast]);
+
+  const toggleLeftRailHidden = useCallback(() => {
+    setLeftRailHidden((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem('emergent:leftRailHidden', next ? '1' : '0');
+      } catch {
+        // ignore
+      }
+      if (!next) {
+        setLeftRailWidth(null);
+        emitEmergentEvent('rail:expand', { slot: 'left-rail' });
+      }
+      return next;
+    });
+  }, []);
+
   const refreshConfig = useCallback(async () => {
     const cfg = await window.emergent.ai.getConfig();
     setLlmConfig(cfg);
@@ -452,6 +553,10 @@ export const App: React.FC = () => {
     window.emergent.adblock.getStatus().then(setAdBlock).catch(() => {});
     window.emergent.genes.list().then(setGenes);
     window.emergent.shell.getOverride().then(setShellOverride);
+    window.emergent.shell.getTabBarMode().then((mode) => {
+      setTabBarMode(mode);
+      try { localStorage.setItem('emergent:tabBarMode', mode); } catch {}
+    }).catch(() => {});
     window.emergent.bookmarks.list().then(setBookmarks);
     refreshConfig();
     window.emergent.system.isSafeMode().then(setSafeMode);
@@ -468,6 +573,10 @@ export const App: React.FC = () => {
     const offAdBlock = window.emergent.adblock.onUpdate(setAdBlock);
     const offGenes = window.emergent.genes.onUpdate(setGenes);
     const offShell = window.emergent.shell.onUpdate(setShellOverride);
+    const offTabBarMode = window.emergent.shell.onTabBarMode((mode) => {
+      setTabBarMode(mode);
+      try { localStorage.setItem('emergent:tabBarMode', mode); } catch {}
+    });
     const offProgress = window.emergent.genes.onProgress(setProgress);
     const offAgentStep = window.emergent.web.onAgentStep((step) => {
       setAgentSteps((prev) => [...prev.filter((s) => s.step !== step.step), step]);
@@ -506,6 +615,10 @@ export const App: React.FC = () => {
     const offUpdateAvail = window.emergent.system.onUpdateAvailable((info) => {
       if (info.available) setAvailableUpdate(info);
     });
+    const offGoogleAuth = window.emergent.system.onGoogleAuthNotice((notice) => {
+      setGoogleAuthNotice(notice);
+      if (!notice) setDismissedGoogleAuthKey('');
+    });
     const offPageSel = window.emergent.web.onPageSelection((sel) => {
       emitEmergentEvent('page:selection', sel);
     });
@@ -515,10 +628,14 @@ export const App: React.FC = () => {
     const offBgJobs = window.emergent.web.onBackgroundJobsUpdate((jobs) => {
       for (const j of jobs) {
         const prevStatus = prevBgStatusRef.current.get(j.id);
-        if (prevStatus === 'running' && j.status === 'done') {
-          showToast(`백그라운드 에이전트 완료: ${j.goal.slice(0, 32)} — ${(j.summary || '').slice(0, 60)}`);
+        if (prevStatus === 'running' && j.status === 'waiting_input') {
+          showToast(`세션 질문 도착: ${(j.pendingQuestion || j.goal).slice(0, 48)}`);
+        } else if (prevStatus === 'running' && j.status === 'waiting_approval') {
+          showToast(`실행 확인 필요: ${(j.pendingApproval?.title || j.goal).slice(0, 44)}`);
+        } else if (prevStatus === 'running' && j.status === 'done') {
+          showToast(`작업 완료: ${j.goal.slice(0, 32)} — ${(j.summary || '').slice(0, 60)}`);
         } else if (prevStatus === 'running' && j.status === 'error') {
-          showToast(`백그라운드 에이전트 오류: ${j.goal.slice(0, 28)}`);
+          showToast(`작업 오류: ${j.goal.slice(0, 28)}`);
         }
         prevBgStatusRef.current.set(j.id, j.status);
       }
@@ -538,6 +655,7 @@ export const App: React.FC = () => {
       offAdBlock();
       offGenes();
       offShell();
+      offTabBarMode();
       offProgress();
       offAgentStep();
       offContextEvolve();
@@ -546,6 +664,7 @@ export const App: React.FC = () => {
       offDownload();
       offUpgrade();
       offUpdateAvail();
+      offGoogleAuth();
       offPageSel();
       offHabit();
       offBgJobs();
@@ -677,6 +796,15 @@ export const App: React.FC = () => {
     };
   }, [tabs, activeTabId, genes, dismissedSuggestions, vibeModal.open, inspectMode, permissionReq]);
 
+  const googleAuthKey = googleAuthNotice ? `${googleAuthNotice.reason}:${googleAuthNotice.openUrl}` : '';
+  const showGoogleAuthRibbon = Boolean(
+    googleAuthNotice &&
+      googleAuthKey !== dismissedGoogleAuthKey &&
+      !vibeModal.open &&
+      !inspectMode &&
+      !permissionReq
+  );
+
   // Hide native WebContentsView whenever an HTML overlay blocks it
   useEffect(() => {
     const overlayBlocking = inspectMode || vibeModal.open || Boolean(permissionReq) || commandPaletteOpen;
@@ -699,10 +827,10 @@ export const App: React.FC = () => {
       rafIdRef.current = null;
       const rect = el.getBoundingClientRect();
       const next: ViewportBounds = {
-        x: Math.round(rect.left),
-        y: Math.round(rect.top),
-        width: Math.max(0, Math.round(rect.width)),
-        height: Math.max(0, Math.round(rect.height)),
+        x: Math.round(rect.left) + 1,
+        y: Math.round(rect.top) + 1,
+        width: Math.max(0, Math.round(rect.width) - 2),
+        height: Math.max(0, Math.round(rect.height) - 2),
       };
       const prev = lastBoundsRef.current;
       if (
@@ -735,7 +863,7 @@ export const App: React.FC = () => {
         rafIdRef.current = null;
       }
     };
-  }, [activeGenes.length, findBarOpen, Boolean(proactiveCard), Boolean(habitSuggestion), Boolean(availableUpdate), Boolean(toast), historySuggestions.length, showBookmarksBar, bookmarks.length, downloadsOpen, downloads.length]);
+  }, [activeGenes.length, findBarOpen, Boolean(proactiveCard), Boolean(habitSuggestion), Boolean(availableUpdate), showGoogleAuthRibbon, Boolean(toast), historySuggestions.length, showBookmarksBar, bookmarks.length, downloadsOpen, downloads.length, vaultOpen, leftRailWidth, rightRailWidth, tabBarMode, leftRailHidden]);
 
   const hiddenSlots = useMemo(() => {
     const set = new Set<SlotName>();
@@ -943,7 +1071,11 @@ export const App: React.FC = () => {
       setVibeModal((p) => ({ ...p, open: false, prompt: '', pickedElement: undefined }));
       if (res.action === 'shell') {
         showToast(
-          `Tier 2 코어 셸 변이 완료: ${res.shellOverride?.themeName || '기본 셸 복원'}`,
+          res.tabBarMode
+            ? res.tabBarMode === 'vertical'
+              ? '수직 탭바로 전환했습니다.'
+              : '상단 탭바로 전환했습니다.'
+            : `Tier 2 코어 셸 변이 완료: ${res.shellOverride?.themeName || '기본 셸 복원'}`,
           { showRollback: true }
         );
       } else if (res.action === 'delete') {
@@ -1010,7 +1142,7 @@ export const App: React.FC = () => {
   useEffect(() => {
     const el = siteLogRef.current;
     if (el) el.scrollTop = el.scrollHeight;   // 대화가 길어져도 새 질문·답이 보이게
-  }, [pastTurns.length, sideAsked, agentSummary, sideIdea, agentSteps.length, sideIdeaBusy]);
+  }, [pastTurns.length, sideAsked, agentSummary, sideIdea, agentSteps.length, sideIdeaBusy, activePanelJob?.status, steerSent.length]);
   // 에이전트·아이디어 엔진에 넘기는 이전 대화(맥락). 최근 6턴
   const buildHistory = () =>
     siteTurnsRef.current
@@ -1028,8 +1160,10 @@ export const App: React.FC = () => {
     if (forcePlan) goal = goal.replace(/^(계획|plan)\s*[:：]\s*/i, '');
     if (!goal) return;
     if (agentRunning) {
-      await window.emergent.web.steerAgent(goal);
-      setSteerSent((p) => [...p, goal]);
+      const res = await window.emergent.web.steerAgent(goal);
+      if (res?.mode !== 'answered') {
+        setSteerSent((p) => [...p, goal]);
+      }
       setSiteAgentGoal('');
       return;
     }
@@ -1043,7 +1177,11 @@ export const App: React.FC = () => {
     const goalForPlan = filesBlock ? `${goal}\n\n[첨부 파일 내용 일부]\n${filesBlock.slice(0, 3000)}` : goal;
     // "KANT 연결해줘"는 에이전트를 돌리지 않고 QR 창을 띄워 바로 연결한다
     // 아이폰 연결 = KANT 앱 연결. 블루투스·에어드롭·USB로 연결하라는 말이면 제외
-    if (/(kant|칸트|아이폰|iphone|폰)/i.test(goal) && /(연결|붙여|link|페어링)/i.test(goal) && !/(블루투스|bluetooth|에어드롭|airdrop|usb|케이블|미러링)/i.test(goal)) {
+    if (
+      /(kant|칸트|아이폰|iphone|폰)/i.test(goal) &&
+      /(연결|붙여|페어링|\blink\b)/i.test(goal) &&
+      !/(보내|전송|전달|공유|send|share|블루투스|bluetooth|에어드롭|airdrop|usb|케이블|미러링)/i.test(goal)
+    ) {
       setSideAsked(goal);
       setSiteAgentGoal('');
       setAgentSteps([]);
@@ -1169,7 +1307,7 @@ export const App: React.FC = () => {
     const goalWithFiles = filesBlock ? `${goal}\n\n[사용자가 첨부한 파일 내용 — 글자로 바꾼 것]\n${filesBlock}` : goal;
     const task =
       kind === 'search'
-        ? `[검색 모드] 페이지에서 클릭·입력·제출 같은 변경은 하지 말고, 지금 페이지와 필요하면 웹 검색으로 정보를 찾아 출처와 함께 답하세요.\n요청: ${goal}`
+        ? `[검색 모드] 현재 페이지가 질문과 무관하면 관련 사이트나 웹 검색으로 직접 이동(navigate)해서 정보를 찾아 답하세요. 결제·제출·삭제 같은 변경은 하지 마세요.\n요청: ${goal}`
         : opts?.plan
           ? `${goalWithFiles}\n\n[사용자가 확정한 작업 계획: 이 순서와 방식을 따르되, 막히면 조정하고 바꾼 이유를 요약에 남기세요]\n${opts.plan}`
           : goalWithFiles;
@@ -1194,6 +1332,9 @@ export const App: React.FC = () => {
   };
 
   const newSideChat = () => {
+    setSelectedSessionId(null);
+    setSessionsViewOpen(false);
+    setSessionReplyText('');
     setPlanDraft(null);
     siteTurnsRef.current = [];
     setPastTurns([]);
@@ -1308,11 +1449,24 @@ export const App: React.FC = () => {
       onAutoHealGene: handleAutoHealGene,
       onDisableGene: handleDisableGene,
       onRollback: () => handleRollback(),
+      onRailWidthChange: (slot: 'left-rail' | 'right-rail', width: number | null) => {
+        if (slot === 'left-rail') {
+          setLeftRailWidth(width);
+          if (width === 0) {
+            setLeftRailHidden(true);
+            try { localStorage.setItem('emergent:leftRailHidden', '1'); } catch {}
+          } else {
+            setLeftRailHidden(false);
+            try { localStorage.setItem('emergent:leftRailHidden', '0'); } catch {}
+          }
+        } else {
+          setRightRailWidth(width);
+        }
+      },
     }),
     [tabs, activeTabId, shellOverride?.updatedAt, showToast, openEvolution, handleAutoHealGene, handleDisableGene, handleRollback]
   );
 
-  const showDefaultTabStrip = !hiddenSlots.has('tab-strip');
   const isInternalStudio = activeTab?.url === 'emergent://studio';
   const isInternalNewTab = activeTab?.url === 'emergent://newtab';
   const isLiveWebPage = Boolean(activeTab && !activeTab.url.startsWith('emergent://'));
@@ -1325,6 +1479,17 @@ export const App: React.FC = () => {
   const overlayGenes = genesForSlot('overlay');
   const newTabGenes = genesForSlot('new-tab');
   const activeWebGenesCount = activeGenes.filter((g) => Boolean(g.manifest.web)).length;
+  const hasLeftTabGene = leftGenes.some((g) => g.manifest.slots.hide?.includes('tab-strip'));
+  const showBuiltinVerticalTabs = tabBarMode === 'vertical' && !hasLeftTabGene;
+  const showDefaultTabStrip = tabBarMode === 'top' && !hiddenSlots.has('tab-strip');
+  const showLeftRail = leftGenes.length > 0 || showBuiltinVerticalTabs;
+  const isLeftRailHidden = showLeftRail && (leftRailHidden || leftRailWidth === 0);
+  const effectiveLeftRailWidth = leftGenes.length > 0 && leftRailWidth && leftRailWidth > 0 ? leftRailWidth : null;
+  const isLeftRailCollapsed =
+    effectiveLeftRailWidth !== null && effectiveLeftRailWidth > 0 && effectiveLeftRailWidth < 120;
+  const isRightRailZero = rightRailWidth === 0;
+  const isRightRailCollapsed =
+    rightRailWidth !== null && rightRailWidth > 0 && rightRailWidth < 120;
 
   return (
     <div
@@ -1468,6 +1633,22 @@ export const App: React.FC = () => {
               <path d="M21 3v6h-6" />
             </IconSvg>
           </button>
+          {showLeftRail && (
+            <button
+              className={`capsule-icon-btn ${!isLeftRailHidden ? 'active' : ''}`}
+              onClick={(e) => {
+                e.stopPropagation();
+                toggleLeftRailHidden();
+              }}
+              title={isLeftRailHidden ? '사이드탭 펼치기' : '사이드탭 접기'}
+              aria-label={isLeftRailHidden ? '사이드탭 펼치기' : '사이드탭 접기'}
+            >
+              <IconSvg size={14}>
+                <rect x="3" y="4" width="18" height="16" rx="2.5" />
+                <path d="M9 4v16" />
+              </IconSvg>
+            </button>
+          )}
         </div>
 
         <form className="url-form" onSubmit={handleAddressSubmit}>
@@ -1573,6 +1754,18 @@ export const App: React.FC = () => {
           <span>{computerMode ? '제어 모드 켜짐' : '제어 모드'}</span>
         </button>
 
+        {/* 절전 방지: 켜면 맥이 잠들지 않아 언제든 아이폰 KANT에서 제어·깨우기를 할 수 있다 */}
+        <button
+          className={`ask-agents-pill ${preventSleep ? 'active-mode' : ''}`}
+          onClick={(e) => {
+            e.stopPropagation();
+            void window.emergent.kant.setPreventSleep(!preventSleep).then(setPreventSleep);
+          }}
+          title="절전 방지: 켜면 KANT 연결 중 맥이 잠자기 모드로 들어가지 않아요"
+        >
+          <span>{preventSleep ? '절전 방지 켜짐' : '절전 방지'}</span>
+        </button>
+
         {/* Unified Utility Capsule */}
         <div className="toolbar-capsule">
           <button
@@ -1629,6 +1822,31 @@ export const App: React.FC = () => {
               <circle cx="15" cy="16" r="2" fill="currentColor" />
             </IconSvg>
             <span style={{ fontVariantNumeric: 'tabular-nums' }}>{activeGenes.length}</span>
+          </button>
+
+          <button
+            className={`capsule-action-btn ${tabBarMode === 'vertical' || hasLeftTabGene ? 'active' : ''}`}
+            style={{ padding: '0 8px', fontSize: 11.5 }}
+            onClick={(e) => {
+              e.stopPropagation();
+              const nextMode: TabBarMode = tabBarMode === 'vertical' || hasLeftTabGene ? 'top' : 'vertical';
+              void changeTabBarMode(nextMode);
+            }}
+            title={
+              tabBarMode === 'vertical' || hasLeftTabGene
+                ? '상단 탭바로 전환'
+                : '수직 탭바로 전환'
+            }
+          >
+            <IconSvg size={13}>
+              <rect x="3" y="4" width="18" height="16" rx="2.5" />
+              {tabBarMode === 'vertical' || hasLeftTabGene ? (
+                <path d="M3 9h18" />
+              ) : (
+                <path d="M9 4v16" />
+              )}
+            </IconSvg>
+            <span>{tabBarMode === 'vertical' || hasLeftTabGene ? '상단 탭' : '수직 탭'}</span>
           </button>
 
           <button
@@ -2114,86 +2332,124 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* Emergent Habit Synthesizer Docked Ribbon (never occluded by WebContentsView!) */}
-      {habitSuggestion && !availableUpdate && !vibeModal.open && !inspectMode && !permissionReq && (
-        <div
-          className="proactive-ribbon"
-          style={{ borderColor: 'rgba(88, 86, 214, 0.32)' }}
-        >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-            <span className="badge accent">창발 루틴</span>
-            <strong style={{ fontSize: 13, whiteSpace: 'nowrap' }}>{habitSuggestion.title}</strong>
-            <span
-              style={{
-                fontSize: 12,
-                color: 'var(--muted)',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {habitSuggestion.description}
+      {/* Google Login External Browser Fallback Ribbon */}
+      {showGoogleAuthRibbon && googleAuthNotice && (
+        <div className="proactive-ribbon">
+          <div className="proactive-ribbon-lead">
+            <span className="proactive-ribbon-dot" />
+            <span className="proactive-ribbon-tag">Google 로그인</span>
+            <span className="proactive-ribbon-title">
+              {googleAuthNotice.reason === 'rejected'
+                ? 'Google이 내장 브라우저 로그인을 차단했습니다'
+                : googleAuthNotice.reason === 'error-400'
+                  ? 'Google 로그인 세션이 만료되었거나 오류(400)가 발생했습니다'
+                  : '로컬 콜백(localhost) Google 로그인 감지'}
+            </span>
+            <span className="proactive-ribbon-desc">
+              {googleAuthNotice.reason === 'rejected'
+                ? '기본 브라우저(Chrome/Safari)에서 로그인을 진행할 수 있습니다.'
+                : googleAuthNotice.reason === 'error-400'
+                  ? '원래 사이트에서 다시 시작하거나 기본 브라우저에서 로그인하세요.'
+                  : '기본 브라우저에서 로그인하면 앱으로 인증이 돌아옵니다.'}
             </span>
           </div>
-          <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+          <div className="proactive-ribbon-actions">
+            {googleAuthNotice.retryUrl && !googleAuthNotice.isPopup && activeTab && (
+              <button
+                className="pill-btn"
+                style={{ height: 28, fontSize: 11.5 }}
+                onClick={() => {
+                  setDismissedGoogleAuthKey(googleAuthKey);
+                  void window.emergent.tabs.navigate(activeTab.id, googleAuthNotice.retryUrl!);
+                }}
+              >
+                원래 사이트에서 다시 시도
+              </button>
+            )}
             <button
               className="pill-btn primary"
               style={{ height: 28, fontSize: 11.5 }}
+              onClick={async () => {
+                const ok = await window.emergent.system.openExternal(googleAuthNotice.openUrl);
+                if (ok) {
+                  setDismissedGoogleAuthKey(googleAuthKey);
+                  showToast('기본 브라우저에서 로그인 페이지를 열었습니다.');
+                }
+              }}
+            >
+              기본 브라우저로 열기
+            </button>
+            <button
+              className="btn ghost"
+              style={{ height: 28, padding: '0 10px', fontSize: 12 }}
+              onClick={() => setDismissedGoogleAuthKey(googleAuthKey)}
+            >
+              닫기
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Repeated Flow Suggestion Ribbon */}
+      {habitSuggestion && !availableUpdate && !vibeModal.open && !inspectMode && !permissionReq && (
+        <div className="proactive-ribbon">
+          <div className="proactive-ribbon-lead">
+            <span className="proactive-ribbon-dot" />
+            <span className="proactive-ribbon-title">{habitSuggestion.title}</span>
+            <span className="proactive-ribbon-desc">{habitSuggestion.description}</span>
+          </div>
+          <div className="proactive-ribbon-actions">
+            <button
+              className="btn"
+              style={{ height: 28, padding: '0 12px', fontSize: 12 }}
               onClick={() => {
                 const s = habitSuggestion;
                 setHabitSuggestion(null);
                 openEvolution(undefined, s.suggestedPrompt, 'right-rail', 'evolve');
               }}
             >
-              워크플로우 합성
+              자동화 만들기
             </button>
             <button
-              className="pill-btn"
-              style={{ height: 28, fontSize: 11.5 }}
+              className="btn ghost"
+              style={{ height: 28, padding: '0 10px', fontSize: 12 }}
               onClick={() => {
                 window.emergent.habits.dismiss(habitSuggestion.patternKey);
                 setHabitSuggestion(null);
               }}
             >
-              무시
+              닫기
             </button>
           </div>
         </div>
       )}
 
-      {/* Phase 3: Proactive Observer Inline Glass Ribbon (never occluded by WebContentsView!) */}
+      {/* Proactive Observer Inline Ribbon */}
       {proactiveCard && !vibeModal.open && !inspectMode && !permissionReq && (
         <div className="proactive-ribbon">
-          <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0 }}>
-            <span className="badge accent">{proactiveCard.badge}</span>
-            <strong style={{ fontSize: 13, whiteSpace: 'nowrap' }}>{proactiveCard.title}</strong>
-            <span
-              style={{
-                fontSize: 12,
-                color: 'var(--muted)',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                whiteSpace: 'nowrap',
-              }}
-            >
-              {proactiveCard.description}
-            </span>
+          <div className="proactive-ribbon-lead">
+            <span className="proactive-ribbon-dot" />
+            {proactiveCard.badge && proactiveCard.badge !== 'AI 능동 제안' && (
+              <span className="proactive-ribbon-tag">{proactiveCard.badge}</span>
+            )}
+            <span className="proactive-ribbon-title">{proactiveCard.title}</span>
+            <span className="proactive-ribbon-desc">{proactiveCard.description}</span>
           </div>
-          <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>
+          <div className="proactive-ribbon-actions">
             <button
-              className="pill-btn primary"
-              style={{ height: 28, fontSize: 11.5 }}
+              className="btn"
+              style={{ height: 28, padding: '0 12px', fontSize: 12 }}
               onClick={() => {
                 const card = proactiveCard;
                 dismissSuggestion(card.id);
                 runEvolution({ prompt: card.prompt, targetSlot: card.targetSlot });
               }}
             >
-              바로 적용
+              적용
             </button>
             <button
-              className="pill-btn"
-              style={{ height: 28, fontSize: 11.5 }}
+              className="btn ghost"
+              style={{ height: 28, padding: '0 10px', fontSize: 12 }}
               onClick={() => dismissSuggestion(proactiveCard.id)}
             >
               닫기
@@ -2204,12 +2460,102 @@ export const App: React.FC = () => {
 
       {/* Main Workspace: Vertical Crystal Rails + Floating Webpage Pane */}
       <div className="main-body">
-        {leftGenes.length > 0 && (
+        {showLeftRail && (
           <div
-            className="rail-slot inspect-target"
+            className={`rail-slot inspect-target ${isLeftRailCollapsed ? 'collapsed' : ''}`}
             data-slot="left-rail"
+            style={
+              isLeftRailHidden
+                ? { display: 'none' }
+                : effectiveLeftRailWidth !== null
+                ? { width: effectiveLeftRailWidth }
+                : undefined
+            }
             onClick={(e) => handleSlotPick('left-rail', e)}
           >
+            {showBuiltinVerticalTabs && (
+              <div className="rail-gene-card">
+                <div className="builtin-vtabs">
+                  <div className="builtin-vtabs-head">
+                    <div className="builtin-vtabs-title">
+                      <span>탭</span>
+                      <span className="builtin-vtabs-count">{tabs.length}</span>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                      <button
+                        type="button"
+                        className="builtin-vtabs-icon-btn"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          window.emergent.tabs.create('emergent://newtab');
+                        }}
+                        title="새 탭 (Cmd+T)"
+                      >
+                        +
+                      </button>
+                      <button
+                        type="button"
+                        className="builtin-vtabs-icon-btn"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          toggleLeftRailHidden();
+                        }}
+                        title="사이드탭 접기"
+                        aria-label="사이드탭 접기"
+                      >
+                        «
+                      </button>
+                    </div>
+                  </div>
+                  <div className="builtin-vtabs-list">
+                    {tabs.map((tab) => (
+                      <div
+                        key={tab.id}
+                        draggable
+                        onDragStart={() => setDraggingTabId(tab.id)}
+                        onDragOver={(e) => e.preventDefault()}
+                        onDrop={(e) => {
+                          e.preventDefault();
+                          if (draggingTabId && draggingTabId !== tab.id) {
+                            window.emergent.tabs.reorder(draggingTabId, tab.id);
+                          }
+                          setDraggingTabId(null);
+                        }}
+                        onDragEnd={() => setDraggingTabId(null)}
+                        onContextMenu={(e) => {
+                          e.preventDefault();
+                          window.emergent.tabs.togglePin(tab.id);
+                          showToast(tab.pinned ? '탭 고정을 해제했습니다.' : '탭을 왼쪽에 고정했습니다.');
+                        }}
+                        className={`builtin-vtab-row ${tab.id === activeTabId ? 'active' : ''}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          window.emergent.tabs.activate(tab.id);
+                        }}
+                        title={tab.url}
+                      >
+                        <span className="builtin-vtab-dot" />
+                        <span className="builtin-vtab-title">
+                          {tab.pinned ? '📌 ' : ''}
+                          {tab.title || tab.url}
+                        </span>
+                        <button
+                          type="button"
+                          className="builtin-vtab-close"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            window.emergent.tabs.close(tab.id);
+                          }}
+                          title="탭 닫기"
+                        >
+                          ×
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+            )}
             {leftGenes.map((g) => (
               <div key={g.manifest.id} className="rail-gene-card">
                 <div className="rail-gene-actions">
@@ -2245,6 +2591,8 @@ export const App: React.FC = () => {
             <StudioView
               genes={genes}
               shellOverride={shellOverride}
+              tabBarMode={tabBarMode}
+              onChangeTabBarMode={changeTabBarMode}
               llmConfig={llmConfig}
               onRefreshConfig={refreshConfig}
               onOpenEvolution={(geneId, prefill) => openEvolution(geneId, prefill || '')}
@@ -2440,6 +2788,26 @@ export const App: React.FC = () => {
               >
                 계획 {autoPlan ? '켬' : '끔'}
               </button>
+              <button
+                className={`gene-mini-btn ${sessionsViewOpen ? 'active' : ''}`}
+                style={{
+                  marginRight: 4,
+                  ...(bgJobs.some((j) => j.status === 'waiting_input' || j.status === 'waiting_approval')
+                    ? { borderColor: 'var(--accent)', color: 'var(--accent)' }
+                    : {}),
+                }}
+                onClick={() => {
+                  setSessionsViewOpen((v) => !v);
+                }}
+                title="작업 세션 목록 보기"
+              >
+                세션{bgJobs.length > 0 ? ` ${bgJobs.length}` : ''}
+                {bgJobs.some((j) => j.status === 'waiting_input' || j.status === 'waiting_approval')
+                  ? ' · ?'
+                  : bgJobs.some((j) => j.status === 'running')
+                    ? ' · •'
+                    : ''}
+              </button>
               <button className="gene-mini-btn" style={{ marginRight: 8 }} onClick={newSideChat} title="새 채팅">
                 + 새 채팅
               </button>
@@ -2492,6 +2860,224 @@ export const App: React.FC = () => {
               </div>
             </div>
             <div className="site-agent-log" ref={siteLogRef}>
+              {sessionsViewOpen ? (
+                <div className="session-list">
+                  <div className="session-detail-bar">
+                    <strong style={{ fontSize: 12.5 }}>작업 세션 ({bgJobs.length})</strong>
+                    <button
+                      type="button"
+                      className="gene-mini-btn"
+                      onClick={() => {
+                        setSessionsViewOpen(false);
+                        setSelectedSessionId(null);
+                      }}
+                    >
+                      + 새 작업
+                    </button>
+                  </div>
+                  {bgJobs.length === 0 ? (
+                    <p className="site-agent-empty">아직 실행한 작업 세션이 없습니다. work 모드에서 일을 시키면 여기에 세션별로 기록됩니다.</p>
+                  ) : (
+                    bgJobs.map((job) => {
+                      const statusLabel =
+                        job.status === 'waiting_approval'
+                          ? '확인 필요'
+                          : job.status === 'waiting_input'
+                            ? '질문 대기'
+                            : job.status === 'running'
+                              ? '작업 중'
+                              : job.status === 'done'
+                                ? '완료'
+                                : job.status === 'cancelled'
+                                  ? '중단됨'
+                                  : '오류';
+                      let host = '';
+                      try {
+                        host = new URL(job.currentUrl || job.startUrl).hostname;
+                      } catch {
+                        host = '';
+                      }
+                      return (
+                        <div
+                          key={job.id}
+                          className={`session-card ${job.status === 'waiting_input' || job.status === 'waiting_approval' ? 'waiting' : ''}`}
+                          onClick={() => {
+                            setSelectedSessionId(job.id);
+                            setSessionsViewOpen(false);
+                            setSessionReplyText('');
+                          }}
+                        >
+                          <div className="session-card-head">
+                            <span className={`session-status-pill ${job.status === 'waiting_approval' ? 'waiting_input' : job.status}`}>
+                              {(job.status === 'running' || job.status === 'waiting_input' || job.status === 'waiting_approval') && (
+                                <span className="site-chat-dots" style={{ width: 6, height: 6 }} />
+                              )}
+                              {statusLabel}
+                            </span>
+                            {(job.status === 'running' || job.status === 'waiting_input' || job.status === 'waiting_approval') ? (
+                              <button
+                                type="button"
+                                className="gene-mini-btn"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  window.emergent.web.cancelBackgroundAgent(job.id);
+                                }}
+                              >
+                                중단
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                className="gene-mini-btn del"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void window.emergent.web.deleteBackgroundAgent(job.id);
+                                  if (selectedSessionId === job.id) setSelectedSessionId(null);
+                                }}
+                              >
+                                삭제
+                              </button>
+                            )}
+                          </div>
+                          <div className="session-card-title">{job.goal}</div>
+                          <div className="session-card-meta">
+                            {job.mode === 'here' ? '이 페이지' : '뒤에서'} · 단계 {job.steps.length}
+                            {host ? ` · ${host}` : ''}
+                          </div>
+                          {job.pendingQuestion && (
+                            <div className="session-question-card" style={{ marginTop: 2, padding: '6px 8px', fontSize: 11.5 }}>
+                              질문: {job.pendingQuestion}
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              ) : selectedJob ? (
+                <>
+                  <div className="session-detail-bar">
+                    <button
+                      type="button"
+                      className="gene-mini-btn"
+                      onClick={() => {
+                        setSelectedSessionId(null);
+                        setSessionsViewOpen(true);
+                      }}
+                    >
+                      ← 세션 목록
+                    </button>
+                    <span className={`session-status-pill ${selectedJob.status === 'waiting_approval' ? 'waiting_input' : selectedJob.status}`}>
+                      {selectedJob.status === 'waiting_approval'
+                        ? '확인 필요'
+                        : selectedJob.status === 'waiting_input'
+                          ? '질문 대기'
+                          : selectedJob.status === 'running'
+                            ? '작업 중'
+                            : selectedJob.status === 'done'
+                              ? '완료'
+                              : selectedJob.status === 'cancelled'
+                                ? '중단됨'
+                                : '오류'}
+                    </span>
+                    <div style={{ display: 'flex', gap: 4 }}>
+                      {selectedJob.currentUrl && /^https?:/i.test(selectedJob.currentUrl) && (
+                        <button
+                          type="button"
+                          className="gene-mini-btn"
+                          onClick={() => window.emergent.tabs.create(selectedJob.currentUrl)}
+                          title="이 세션이 보고 있는 페이지 탭으로 열기"
+                        >
+                          페이지 ↗
+                        </button>
+                      )}
+                      {(selectedJob.status === 'running' || selectedJob.status === 'waiting_input' || selectedJob.status === 'waiting_approval') ? (
+                        <button
+                          type="button"
+                          className="gene-mini-btn del"
+                          onClick={() => window.emergent.web.cancelBackgroundAgent(selectedJob.id)}
+                        >
+                          중단
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className="gene-mini-btn del"
+                          onClick={() => {
+                            void window.emergent.web.deleteBackgroundAgent(selectedJob.id);
+                            setSelectedSessionId(null);
+                            setSessionsViewOpen(true);
+                          }}
+                        >
+                          삭제
+                        </button>
+                      )}
+                    </div>
+                  </div>
+
+                  <div className="site-chat-me">{selectedJob.goal}</div>
+
+                  {selectedJob.steps.map((s) => (
+                    <div key={s.step} className="site-agent-step" style={{ flexDirection: 'column', gap: 4 }}>
+                      <div style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}>
+                        <span className="badge accent">#{s.step}</span>
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <strong>{s.thought}</strong>
+                          {s.detail && s.action !== 'ask' && (
+                            <div className="site-agent-detail">
+                              <Md text={s.detail} />
+                            </div>
+                          )}
+                          {s.screenshot && (
+                            <img
+                              src={s.screenshot}
+                              alt={`Step ${s.step}`}
+                              className="session-step-shot"
+                            />
+                          )}
+                          {s.action === 'ask' && s.question && (
+                            <div className="session-question-card">
+                              <div className="session-question-label">에이전트 질문</div>
+                              <div>{s.question}</div>
+                            </div>
+                          )}
+                          {s.answer && (
+                            <div className="site-chat-me" style={{ marginTop: 6, marginLeft: 'auto' }}>
+                              {s.answer}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+
+                  {selectedJob.status === 'running' && (
+                    <div className="site-chat-status">
+                      <span className="site-chat-dots" />
+                      생각하고 실행하는 중…
+                    </div>
+                  )}
+
+                  {selectedJob.status === 'waiting_input' && selectedJob.pendingQuestion && (
+                    <div className="session-question-card">
+                      <div className="session-question-label">답변을 기다리고 있어요</div>
+                      <div>{selectedJob.pendingQuestion}</div>
+                    </div>
+                  )}
+
+                  {renderApprovalCard(selectedJob)}
+
+                  {selectedJob.summary && selectedJob.status !== 'running' && (
+                    <div className="site-agent-summary">
+                      <Md text={selectedJob.summary} />
+                      <div className="site-msg-actions">
+                        <CopyBtn text={selectedJob.summary} />
+                      </div>
+                    </div>
+                  )}
+                </>
+              ) : (
+                <>
               {pastTurns.map((t, i) => (
                 <React.Fragment key={i}>
                   <div className="site-chat-me">{t.goal}</div>
@@ -2542,15 +3128,28 @@ export const App: React.FC = () => {
               {agentSteps.map((s) => (
                 <div key={s.step} className="site-agent-step">
                   <span className="badge accent">#{s.step}</span>
-                  <div>
+                  <div style={{ minWidth: 0, flex: 1 }}>
                     <strong>{s.thought}</strong>
-                    {s.detail && <div className="site-agent-detail"><Md text={s.detail} /></div>}
+                    {s.detail && s.action !== 'ask' && <div className="site-agent-detail"><Md text={s.detail} /></div>}
+                    {s.screenshot && (
+                      <img src={s.screenshot} alt={`Step ${s.step}`} className="session-step-shot" />
+                    )}
+                    {s.action === 'ask' && s.question && (
+                      <div className="session-question-card">
+                        <div className="session-question-label">에이전트 질문</div>
+                        <div>{s.question}</div>
+                      </div>
+                    )}
+                    {s.answer && (
+                      <div className="site-chat-me" style={{ marginTop: 6 }}>{s.answer}</div>
+                    )}
                   </div>
                 </div>
               ))}
               {steerSent.map((t, i) => (
                 <div key={i} className="site-agent-detail">추가 지시: {t}</div>
               ))}
+              {activePanelJob && renderApprovalCard(activePanelJob)}
               {agentSummary && (
                 <div className="site-agent-summary">
                   <Md text={agentSummary} />
@@ -2637,7 +3236,59 @@ export const App: React.FC = () => {
               {siteAgentNeedsKey && (
                 <button type="button" className="btn" onClick={openKeyConnect}>API 키 연결하기</button>
               )}
+                </>
+              )}
             </div>
+            {selectedJob ? (
+              <form
+                className="site-agent-form"
+                onSubmit={async (e) => {
+                  e.preventDefault();
+                  const text = sessionReplyText.trim();
+                  if (!text) return;
+                  setSessionReplyText('');
+                  const res = await window.emergent.web.replySession(selectedJob.id, text);
+                  if (!res.ok && res.error === 'followup') {
+                    setSelectedSessionId(null);
+                    setSessionsViewOpen(false);
+                    void runSiteAgent(`${text}\n\n[이전 세션(${selectedJob.goal}) 요약]\n${selectedJob.summary || ''}`);
+                  }
+                }}
+              >
+                <textarea
+                  value={sessionReplyText}
+                  onChange={(e) => setSessionReplyText(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      e.currentTarget.form?.requestSubmit();
+                    }
+                  }}
+                  placeholder={
+                    selectedJob.status === 'waiting_input'
+                      ? '질문에 답장하기 (예: 로그인했어)...'
+                      : selectedJob.status === 'running'
+                        ? '작업 중인 세션에 추가 지시...'
+                        : '이 세션에 이어서 시키기...'
+                  }
+                  rows={2}
+                />
+                <div className="site-agent-form-actions">
+                  {(selectedJob.status === 'running' || selectedJob.status === 'waiting_input' || selectedJob.status === 'waiting_approval') && (
+                    <button
+                      type="button"
+                      className="btn danger"
+                      onClick={() => window.emergent.web.cancelBackgroundAgent(selectedJob.id)}
+                    >
+                      중지
+                    </button>
+                  )}
+                  <button type="submit" className="btn site-submit-btn" disabled={!sessionReplyText.trim()}>
+                    {selectedJob.status === 'waiting_input' ? '답장 보내기' : selectedJob.status === 'running' ? '추가 지시' : '이어서 실행'}
+                  </button>
+                </div>
+              </form>
+            ) : (
             <form
               className="site-agent-form"
               onSubmit={(e) => {
@@ -2688,7 +3339,15 @@ export const App: React.FC = () => {
                     runSiteAgent();
                   }
                 }}
-                placeholder={sideMode === 'search' ? '찾을 정보를 입력' : sideMode === 'ask' ? '질문을 입력' : '시킬 일을 입력'}
+                placeholder={
+                  activePanelJob?.status === 'waiting_input'
+                    ? '질문에 답장하기...'
+                    : sideMode === 'search'
+                      ? '찾을 정보를 입력'
+                      : sideMode === 'ask'
+                        ? '질문을 입력'
+                        : '시킬 일을 입력'
+                }
                 rows={3}
               />
               <div className="site-agent-form-actions">
@@ -2703,17 +3362,19 @@ export const App: React.FC = () => {
                   </button>
                 )}
                 <button type="submit" className="btn site-submit-btn" disabled={!siteAgentGoal.trim()}>
-                  {agentRunning ? '추가 지시' : '실행'}
+                  {activePanelJob?.status === 'waiting_input' ? '답장 보내기' : agentRunning ? '추가 지시' : '실행'}
                 </button>
               </div>
             </form>
+            )}
           </aside>
         )}
 
-        {rightGenes.length > 0 && (
+        {rightGenes.length > 0 && !isRightRailZero && (
           <div
-            className="rail-slot inspect-target"
+            className={`rail-slot inspect-target ${isRightRailCollapsed ? 'collapsed' : ''}`}
             data-slot="right-rail"
+            style={rightRailWidth !== null ? { width: rightRailWidth } : undefined}
             onClick={(e) => handleSlotPick('right-rail', e)}
           >
             {rightGenes.map((g) => (

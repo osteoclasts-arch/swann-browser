@@ -8,22 +8,250 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import http from 'node:http';
+import dgram from 'node:dgram';
 import crypto from 'node:crypto';
-import { spawn } from 'node:child_process';
-import { app, BrowserWindow, dialog } from 'electron';
+import { execFile, spawn } from 'node:child_process';
+import { promisify } from 'node:util';
+import { app, BrowserWindow, dialog, powerMonitor, powerSaveBlocker } from 'electron';
 import QRCode from 'qrcode';
 import { isHumanCheckPage } from './web-agent';
-import { jobContext } from './computer-control';
+import { jobContext, type JobInputFile, type PhoneAskOpts } from './computer-control';
+import type { MacCursor } from '../shared/types';
 
-const RELAY = 'https://vnjcnqegufqpwetomxnj.supabase.co/functions/v1/relay';
+const RELAY = process.env.SWANN_KANT_RELAY || 'https://vnjcnqegufqpwetomxnj.supabase.co/functions/v1/relay';
 const RESEARCH = process.env.SWANN_RESEARCH || path.join(os.homedir(), 'Documents/코딩/swann 클로드/research/research.py');
 const keyFile = () => path.join(app.getPath('userData'), 'kant-bridge.json');
+const powerFile = () => path.join(app.getPath('userData'), 'kant-power.json');
+const threadSyncFile = () => path.join(app.getPath('userData'), 'kant-thread-sync.json');
+const execFileAsync = promisify(execFile);
 
-type Job = { id: string; kind: 'research' | 'browser'; goal: string };
+type InputFileRef = { id: string; name: string; size: number };
+type DeletedThreadRef = { thread_id: string; deleted_at: string; source?: string };
+type Job = { id: string; kind: 'research' | 'browser'; goal: string; threadId?: string; inputFiles?: InputFileRef[] };
 type Run = { ok: boolean; result: string };
-/** capture: 지금 작업 중인 브라우저 화면(base64 JPEG). 폰에서 '실시간 화면 보기'를 펼쳤을 때만 불린다. */
+/** capture: 지금 작업 중인 브라우저 또는 맥 화면(base64 JPEG). 폰에서 '실시간 화면 보기'를 펼쳤을 때만 불린다. */
 export type Capture = () => Promise<string>;
-export type BridgeDeps = { browser: (goal: string, onCapture: (c: Capture) => void) => Promise<Run>; env: () => Record<string, string> };
+export type BrowserJobParams = {
+  threadId?: string;
+  jobDir?: string;
+  inputFiles?: JobInputFile[];
+  onCapture: (c: Capture) => void;
+  onProgress: (p: string) => void;
+  onSteer: (fn: (text: string) => void) => void;
+  onCancel: (fn: () => void) => void;
+};
+export type BridgeDeps = {
+  browser: (goal: string, opts: BrowserJobParams) => Promise<Run>;
+  env: () => Record<string, string>;
+  onThreadsDeleted?: (threadIds: string[]) => void;
+  onWake?: () => void;
+  onPowerChanged?: (preventSleep: boolean) => void;
+};
+
+// --- 절전 방지 · 원격 깨우기 (powerSaveBlocker + caffeinate + WoL + powerMonitor) ---
+
+let systemBlockerId: number | null = null;
+let displayBlockerId: number | null = null;
+let displayBoostTimer: NodeJS.Timeout | null = null;
+let wakeBoostUntil = 0;
+let activeJobs = 0;
+let wakeAckPending = false;
+let powerExplicitPending = false;
+let loopAbort: AbortController | null = null;
+let sleepAbort: (() => void) | null = null;
+let powerHooksRegistered = false;
+let capsCache: { at: number; womp: boolean; powernap: boolean } | null = null;
+
+export function isPreventSleep(): boolean {
+  try {
+    const parsed = JSON.parse(fs.readFileSync(powerFile(), 'utf8'));
+    if (typeof parsed.preventSleep === 'boolean') return parsed.preventSleep;
+  } catch {
+    // default ON when KANT is linked so the Mac stays reachable
+  }
+  return true;
+}
+
+export function getLoginLaunch(): boolean {
+  try {
+    return app.getLoginItemSettings().openAtLogin;
+  } catch {
+    return false;
+  }
+}
+
+export function setLoginLaunch(on: boolean): boolean {
+  try {
+    app.setLoginItemSettings({ openAtLogin: Boolean(on) });
+  } catch {
+    // ignore
+  }
+  return getLoginLaunch();
+}
+
+export function syncPowerAssertions(): void {
+  const prevent = isPreventSleep();
+  const needSystem = (started && prevent) || activeJobs > 0 || wakeBoostUntil > Date.now();
+  if (needSystem && (systemBlockerId === null || !powerSaveBlocker.isStarted(systemBlockerId))) {
+    systemBlockerId = powerSaveBlocker.start('prevent-app-suspension');
+  } else if (!needSystem && systemBlockerId !== null) {
+    if (powerSaveBlocker.isStarted(systemBlockerId)) powerSaveBlocker.stop(systemBlockerId);
+    systemBlockerId = null;
+  }
+
+  const needDisplay = activeJobs > 0 || wakeBoostUntil > Date.now();
+  if (needDisplay && (displayBlockerId === null || !powerSaveBlocker.isStarted(displayBlockerId))) {
+    displayBlockerId = powerSaveBlocker.start('prevent-display-sleep');
+  } else if (!needDisplay && displayBlockerId !== null) {
+    if (powerSaveBlocker.isStarted(displayBlockerId)) powerSaveBlocker.stop(displayBlockerId);
+    displayBlockerId = null;
+  }
+}
+
+export function stopPowerAssertions(): void {
+  if (displayBoostTimer) {
+    clearTimeout(displayBoostTimer);
+    displayBoostTimer = null;
+  }
+  if (systemBlockerId !== null && powerSaveBlocker.isStarted(systemBlockerId)) {
+    powerSaveBlocker.stop(systemBlockerId);
+  }
+  if (displayBlockerId !== null && powerSaveBlocker.isStarted(displayBlockerId)) {
+    powerSaveBlocker.stop(displayBlockerId);
+  }
+  systemBlockerId = null;
+  displayBlockerId = null;
+}
+
+export function setPreventSleep(on: boolean, fromLocalUser = true): boolean {
+  const next = Boolean(on);
+  try {
+    fs.writeFileSync(powerFile(), JSON.stringify({ preventSleep: next }), { mode: 0o600 });
+  } catch {
+    // ignore
+  }
+  if (fromLocalUser) powerExplicitPending = true;
+  syncPowerAssertions();
+  deps?.onPowerChanged?.(next);
+  if (fromLocalUser) interruptPollLoop();
+  return next;
+}
+
+export function wakeMacDisplay(boostMs = 60_000): void {
+  if (process.platform === 'darwin') {
+    try {
+      const p = spawn('/usr/bin/caffeinate', ['-u', '-t', '10'], { detached: true, stdio: 'ignore' });
+      p.unref();
+    } catch {
+      // ignore
+    }
+  }
+  wakeBoostUntil = Math.max(wakeBoostUntil, Date.now() + boostMs);
+  syncPowerAssertions();
+  if (displayBoostTimer) clearTimeout(displayBoostTimer);
+  displayBoostTimer = setTimeout(() => {
+    displayBoostTimer = null;
+    syncPowerAssertions();
+  }, boostMs + 200);
+  deps?.onWake?.();
+}
+
+export async function getSystemPowerCaps(force = false): Promise<{ womp: boolean; powernap: boolean }> {
+  if (process.platform !== 'darwin') return { womp: false, powernap: false };
+  if (!force && capsCache && Date.now() - capsCache.at < 30_000) {
+    return { womp: capsCache.womp, powernap: capsCache.powernap };
+  }
+  try {
+    const { stdout } = await execFileAsync('/usr/bin/pmset', ['-g'], { timeout: 2000 });
+    const womp = /\bwomp\s+1\b/.test(stdout);
+    const powernap = /\bpowernap\s+1\b/.test(stdout);
+    capsCache = { at: Date.now(), womp, powernap };
+    return { womp, powernap };
+  } catch {
+    return { womp: false, powernap: false };
+  }
+}
+
+export async function enableNetworkWake(): Promise<{ ok: boolean; womp: boolean; powernap: boolean; error?: string }> {
+  if (process.platform !== 'darwin') return { ok: false, womp: false, powernap: false, error: 'macOS 전용 기능이에요.' };
+  try {
+    await execFileAsync(
+      '/usr/bin/osascript',
+      ['-e', 'do shell script "pmset -a womp 1 powernap 1 tcpkeepalive 1" with administrator privileges'],
+      { timeout: 60_000 }
+    );
+    const caps = await getSystemPowerCaps(true);
+    interruptPollLoop();
+    return { ok: true, ...caps };
+  } catch (e) {
+    const caps = await getSystemPowerCaps(true);
+    return { ok: false, ...caps, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+function ipv4Broadcast(ip: string, mask: string): string | null {
+  const a = ip.split('.').map(Number);
+  const m = mask.split('.').map(Number);
+  if (a.length !== 4 || m.length !== 4 || [...a, ...m].some((n) => !Number.isInteger(n) || n < 0 || n > 255)) return null;
+  const b = a.map((octet, i) => (octet | (~m[i] & 0xff)) & 0xff);
+  return b.join('.');
+}
+
+function collectNetInterfaces(): { macs: string[]; ips: string[]; broadcasts: string[] } {
+  const macs: string[] = [];
+  const ips: string[] = [];
+  const broadcasts: string[] = [];
+  try {
+    const ifaces = os.networkInterfaces();
+    for (const entries of Object.values(ifaces)) {
+      if (!entries) continue;
+      for (const e of entries) {
+        if (e.internal || e.family !== 'IPv4') continue;
+        const mac = (e.mac || '').toLowerCase();
+        if (mac && mac !== '00:00:00:00:00:00' && !macs.includes(mac)) macs.push(mac);
+        if (e.address && !ips.includes(e.address)) ips.push(e.address);
+        const bc = e.netmask ? ipv4Broadcast(e.address, e.netmask) : null;
+        if (bc && !broadcasts.includes(bc)) broadcasts.push(bc);
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return { macs: macs.slice(0, 6), ips: ips.slice(0, 6), broadcasts: broadcasts.slice(0, 6) };
+}
+
+function sendWolPacket(mac: string, targets: string[]): void {
+  const hex = mac.replace(/[^0-9a-f]/gi, '');
+  if (hex.length !== 12) return;
+  const macBuf = Buffer.from(hex, 'hex');
+  const packet = Buffer.alloc(102);
+  packet.fill(0xff, 0, 6);
+  for (let i = 0; i < 16; i++) macBuf.copy(packet, 6 + i * 6);
+  const dests = Array.from(new Set(['255.255.255.255', ...targets.filter(Boolean)]));
+  const sock = dgram.createSocket('udp4');
+  sock.once('error', () => {
+    try { sock.close(); } catch { /* ignore */ }
+  });
+  sock.bind(0, () => {
+    try {
+      sock.setBroadcast(true);
+      let pending = dests.length * 2;
+      const done = () => { if (--pending <= 0) try { sock.close(); } catch { /* ignore */ } };
+      for (const host of dests) {
+        for (const port of [9, 7]) {
+          sock.send(packet, 0, packet.length, port, host, done);
+        }
+      }
+    } catch {
+      try { sock.close(); } catch { /* ignore */ }
+    }
+  });
+}
+
+function interruptPollLoop(): void {
+  try { loopAbort?.abort(); } catch { /* ignore */ }
+  try { sleepAbort?.(); } catch { /* ignore */ }
+}
 
 const readKey = (): string => {
   try {
@@ -60,8 +288,9 @@ export async function pairWithQR(): Promise<boolean> {
   try {
     while (!win.isDestroyed() && Date.now() < end) {
       try {
-        const { job } = (await call('/mac/next', {}, key)) as { job: Job | null };   // 폰이 묶기 전까지는 401
+        const { job, deletedThreads } = (await call('/mac/next', {}, key)) as { job: Job | null; deletedThreads?: DeletedThreadRef[] };   // 폰이 묶기 전까지는 401
         fs.writeFileSync(keyFile(), JSON.stringify({ key }), { mode: 0o600 });
+        handleDeletedThreads(deletedThreads);
         if (job) void handle(job);
         void dialog.showMessageBox({ type: 'info', message: 'KANT와 연결했어요', detail: '이 브라우저가 켜져 있는 동안 KANT가 맡긴 조사와 웹 작업을 여기서 실행해요.' });
         if (deps) startKantBridge(deps);
@@ -78,39 +307,208 @@ export async function pairWithQR(): Promise<boolean> {
 
 export function startKantBridge(d: BridgeDeps): void {
   deps = d;
+  if (!powerHooksRegistered) {
+    powerHooksRegistered = true;
+    const onWakeBack = () => {
+      wakeMacDisplay(30_000);
+      interruptPollLoop();
+    };
+    powerMonitor.on('resume', onWakeBack);
+    powerMonitor.on('unlock-screen', onWakeBack);
+  }
+  syncPowerAssertions();
   if (started || !readKey()) return;
   started = true;
+  syncPowerAssertions();
+  pruneOldJobDirs();
+  void syncThreadDeletionsOnStart();
   void loop();
 }
 
-async function call(route: string, body: unknown, key = readKey()): Promise<any> {
+function pruneOldJobDirs(): void {
+  const root = path.join(os.tmpdir(), 'swann-kant');
+  try {
+    const cutoff = Date.now() - 24 * 60 * 60_000;
+    for (const d of fs.readdirSync(root, { withFileTypes: true })) {
+      if (!d.isDirectory()) continue;
+      const full = path.join(root, d.name);
+      if (fs.statSync(full).mtimeMs < cutoff) fs.rmSync(full, { recursive: true, force: true });
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function readThreadSyncSince(): string {
+  try {
+    return JSON.parse(fs.readFileSync(threadSyncFile(), 'utf8')).since || '';
+  } catch {
+    return '';
+  }
+}
+
+function writeThreadSyncSince(since: string): void {
+  try {
+    fs.writeFileSync(threadSyncFile(), JSON.stringify({ since }), { mode: 0o600 });
+  } catch {
+    // ignore
+  }
+}
+
+function handleDeletedThreads(items?: DeletedThreadRef[]): void {
+  if (!Array.isArray(items) || !items.length) return;
+  let latest = readThreadSyncSince();
+  const ids: string[] = [];
+  for (const it of items) {
+    if (it.source && it.source !== 'phone') continue;
+    const tid = typeof it.thread_id === 'string' ? it.thread_id.trim() : '';
+    if (tid) ids.push(tid);
+    if (typeof it.deleted_at === 'string' && it.deleted_at > latest) latest = it.deleted_at;
+  }
+  if (latest) writeThreadSyncSince(latest);
+  if (ids.length) deps?.onThreadsDeleted?.(Array.from(new Set(ids)));
+}
+
+async function syncThreadDeletionsOnStart(): Promise<void> {
+  const key = readKey();
+  if (!key) return;
+  const since = readThreadSyncSince();
+  const qs = since ? `?since=${encodeURIComponent(since)}` : '';
+  try {
+    const r = await fetch(`${RELAY}/mac/thread-deletions${qs}`, {
+      method: 'GET',
+      headers: { 'x-mac-key': key },
+      signal: AbortSignal.timeout(15_000),
+    });
+    if (!r.ok) return;
+    const body = (await r.json()) as { deletions?: DeletedThreadRef[] };
+    handleDeletedThreads(body.deletions);
+  } catch {
+    // ignore
+  }
+}
+
+/** Swann에서 스레드(세션)를 삭제할 때 KANT 앱과 양방향 삭제 동기화. */
+export async function deleteRemoteThread(threadId: string): Promise<boolean> {
+  const key = readKey();
+  const clean = (threadId || '').trim();
+  if (!key || !clean) return false;
+  try {
+    await call('/mac/thread-delete', { thread_id: clean }, key);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function call(route: string, body: unknown, key = readKey(), extSignal?: AbortSignal): Promise<any> {
+  const sig = extSignal ? AbortSignal.any([AbortSignal.timeout(60_000), extSignal]) : AbortSignal.timeout(60_000);
   const r = await fetch(`${RELAY}${route}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-mac-key': key },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(60_000),
+    signal: sig,
   });
   if (r.status === 401) throw Object.assign(new Error('unlinked'), { unlinked: true });
   if (!r.ok) throw new Error(`relay ${r.status}`);
   return r.json();
 }
 
+type PollResp = {
+  job: Job | null;
+  deletedThreads?: DeletedThreadRef[];
+  powerCommand?: { wake?: boolean; preventSleep?: boolean };
+  wakePeers?: Array<{ id: string; name: string; macs: string[]; ips?: string[]; broadcasts?: string[] }>;
+};
+
 async function loop(): Promise<void> {
   while (true) {
     const key = readKey();
+    loopAbort = new AbortController();
+    const wasExplicit = powerExplicitPending;
+    const wasWakeAck = wakeAckPending;
     try {
-      const { job } = (await call('/mac/next', {}, key)) as { job: Job | null };
+      const caps = await getSystemPowerCaps();
+      const net = collectNetInterfaces();
+      const payload: Record<string, unknown> = {
+        power: {
+          preventSleep: isPreventSleep(),
+          womp: caps.womp,
+          powernap: caps.powernap,
+          loginLaunch: getLoginLaunch(),
+          ...net,
+        },
+      };
+      if (wasExplicit) payload.powerExplicit = true;
+      if (wasWakeAck) payload.wakeAck = true;
+
+      const { job, deletedThreads, powerCommand, wakePeers } = (await call('/mac/next', payload, key, loopAbort.signal)) as PollResp;
+      if (wasExplicit) powerExplicitPending = false;
+      if (wasWakeAck) wakeAckPending = false;
+      handleDeletedThreads(deletedThreads);
+
+      if (powerCommand) {
+        if (typeof powerCommand.preventSleep === 'boolean' && powerCommand.preventSleep !== isPreventSleep()) {
+          setPreventSleep(powerCommand.preventSleep, false);
+        }
+        if (powerCommand.wake) {
+          wakeMacDisplay(90_000);
+          wakeAckPending = true;
+        }
+      }
+      if (Array.isArray(wakePeers)) {
+        for (const peer of wakePeers) {
+          const targets = [...(peer.broadcasts || []), ...(peer.ips || [])];
+          for (const mac of peer.macs || []) sendWolPacket(mac, targets);
+        }
+      }
+
       if (!job) continue;
       void handle(job);   // 다음 일을 바로 받는다: 조사와 웹 작업이 함께 돌 수 있다
     } catch (e: any) {
+      if (e?.name === 'AbortError') continue;   // 잠자기 복귀·설정 변경: 기다리지 않고 즉시 다시 연결한다
       if (e?.unlinked && key !== readKey()) continue;   // 그사이 QR로 새 키를 받았다: 새 키로 이어 간다
       if (e?.unlinked) {
         started = false;   // 키가 바뀌었거나 지워짐: 다시 연결할 때까지 멈춘다
+        syncPowerAssertions();
         return;
       }
-      await new Promise((r) => setTimeout(r, 15_000));
+      await new Promise<void>((r) => {
+        const t = setTimeout(() => {
+          sleepAbort = null;
+          r();
+        }, 15_000);
+        sleepAbort = () => {
+          clearTimeout(t);
+          sleepAbort = null;
+          r();
+        };
+      });
     }
   }
+}
+
+/** 폰에서 첨부한 입력 파일(inputFiles)을 GET /mac/file/:id 로 내려받아 임시 작업 폴더에 원본 이름으로 저장한다. */
+async function downloadInputFiles(jobId: string, refs?: InputFileRef[]): Promise<{ jobDir?: string; files: JobInputFile[] }> {
+  if (!refs?.length) return { files: [] };
+  const key = readKey();
+  const jobDir = path.join(os.tmpdir(), 'swann-kant', jobId);
+  fs.mkdirSync(jobDir, { recursive: true });
+  const files: JobInputFile[] = [];
+  for (const ref of refs) {
+    const safeName = path.basename(String(ref.name || 'attachment')).replace(/[\\/:\0]/g, '_').slice(0, 120) || 'attachment';
+    const dest = path.join(jobDir, safeName);
+    const r = await fetch(`${RELAY}/mac/file/${ref.id}`, {
+      method: 'GET',
+      headers: { 'x-mac-key': key },
+      signal: AbortSignal.timeout(120_000),
+    });
+    if (!r.ok) throw new Error(`첨부 파일을 내려받지 못했어요: ${safeName} (${r.status})`);
+    const buf = Buffer.from(await r.arrayBuffer());
+    fs.writeFileSync(dest, buf);
+    files.push({ id: ref.id, name: safeName, size: buf.length, path: dest });
+  }
+  return { jobDir, files };
 }
 
 const MAX_FILE = 25 * 1024 * 1024;   // shortcut: 한 번에 통째로 올린다, 더 큰 파일은 서버가 받는 방식(분할)을 정한 뒤 늘린다
@@ -130,14 +528,21 @@ async function uploadFile(jobId: string, file: string): Promise<string> {
   return `${path.basename(file)} 을(를) KANT 채팅으로 보냈어요.`;
 }
 
-/** 폰이 시키지 않아도 이 맥이 먼저 KANT로 파일을 보낸다(swann send-to-phone). 서버에 일을 하나 만들고, 파일을 붙이고, 끝낸다. */
+/** 폰이 시키지 않아도 이 맥이 먼저 KANT로 파일·링크·메모를 보낸다(swann send-to-phone, send_to_phone). 서버에 일을 하나 만들고, 필요하면 파일을 붙인 뒤 끝낸다. */
 export async function sendToPhone(files: string[], note = ''): Promise<string> {
-  if (!readKey()) throw new Error('아직 KANT와 연결되지 않았어요. 메뉴 Swann Browser → "KANT 연결"로 먼저 연결해 주세요.');
-  if (!files.length) throw new Error('보낼 파일을 하나 이상 주세요.');
+  if (!readKey()) throw new Error('아직 KANT와 연결되지 않았어요. "KANT 연결해줘"라고 말하거나 메뉴 Swann Browser → "KANT 연결"로 먼저 연결해 주세요.');
+  const cleanNote = note.trim();
+  if (!files.length && !cleanNote) throw new Error('보낼 링크·메시지나 파일을 하나 이상 주세요.');
   if (files.length > 10) throw new Error('한 번에 10개까지 보낼 수 있어요.');
   for (const f of files) if (!fs.statSync(f, { throwIfNoEntry: false })?.isFile()) throw new Error(`파일을 찾지 못했어요: ${f}`);
-  const { id } = (await call('/mac/push', { note })) as { id: string };
-  let out: Run = { ok: true, result: note };
+  let id: string;
+  try {
+    ({ id } = (await call('/mac/push', { note: cleanNote })) as { id: string });
+  } catch (e: any) {
+    if (e?.unlinked) throw new Error('KANT 연결이 해제되었어요. "KANT 연결해줘"라고 말하거나 메뉴 Swann Browser → "KANT 연결"로 다시 연결해 주세요.');
+    throw e;
+  }
+  let out: Run = { ok: true, result: cleanNote };
   try {
     for (const f of files) await uploadFile(id, f);
   } catch (e) {
@@ -145,20 +550,112 @@ export async function sendToPhone(files: string[], note = ''): Promise<string> {
   }
   await call(`/mac/result/${id}`, out);
   if (!out.ok) throw new Error(out.result);
+  if (!files.length) return '아이폰 KANT로 보냈어요.';
   return `${files.map((f) => path.basename(f)).join(', ')} 을(를) KANT로 보냈어요.`;
 }
 
+/** 폰 KANT 채팅에 보안 입력 카드(인증번호·비밀번호·본인인증 확인)를 띄우고 답이 올 때까지 기다린다. */
+async function askPhone(jobId: string, opts: PhoneAskOpts): Promise<string> {
+  const ttl = Math.min(600, Math.max(30, opts.ttlSeconds ?? 300));
+  await call(`/mac/ask/${jobId}`, {
+    title: opts.title,
+    prompt: opts.prompt ?? (opts.options?.length ? '원하는 방법을 골라 주세요.' : '인증번호를 입력해 주세요.'),
+    placeholder: opts.placeholder ?? (opts.options?.length ? '' : '인증번호'),
+    secret: opts.secret === true,
+    login: opts.login === true,
+    options: opts.options ?? [],
+    ttl_seconds: ttl,
+  });
+  const deadline = Date.now() + (ttl + 15) * 1000;
+  while (Date.now() < deadline) {
+    const res = (await call(`/mac/reply/${jobId}`, {})) as { reply?: string; waiting?: boolean; canceled?: boolean; expired?: boolean };
+    if (res.canceled) throw new Error('사용자가 인증을 취소했어요.');
+    if (res.expired) throw new Error('인증 입력 시간이 만료되었어요.');
+    if (typeof res.reply === 'string') return res.reply;
+  }
+  throw new Error('인증 입력 시간이 만료되었어요.');
+}
+
+type LiveStreamState = {
+  capture: Capture | null;
+  progress: string;
+  sentProgress: string;
+  cursor: MacCursor | null;
+  cursorDirty: boolean;
+  running: boolean;
+  pendingSteers: string[];
+  onSteer: ((text: string) => void) | null;
+  onCancel: (() => void) | null;
+};
+
 async function handle(job: Job): Promise<void> {
+  activeJobs += 1;
+  if (job.kind !== 'research') wakeMacDisplay(120_000);
+  else syncPowerAssertions();
   let out: Run;
-  const live = { capture: null as Capture | null, running: true };
-  if (job.kind === 'browser') void stream(job.id, live);
+  const live: LiveStreamState = {
+    capture: null,
+    progress: '',
+    sentProgress: '',
+    cursor: null,
+    cursorDirty: false,
+    running: true,
+    pendingSteers: [],
+    onSteer: null,
+    onCancel: null,
+  };
+  let canceled = false;
+  const triggerCancel = () => {
+    if (canceled) return;
+    canceled = true;
+    live.running = false;
+    live.onCancel?.();
+  };
+  void stream(job.id, live, triggerCancel);
   try {
-    out = job.kind === 'research' ? await research(job.goal) : await jobContext.run({ upload: (f) => uploadFile(job.id, f) }, () => deps!.browser(job.goal, (c) => (live.capture = c)));
+    const downloaded = await downloadInputFiles(job.id, job.inputFiles);
+    const goalWithFiles = downloaded.files.length
+      ? `${job.goal}\n\n[아이폰 첨부 파일 다운로드 완료 — 임시 작업 폴더: ${downloaded.jobDir}]\n${downloaded.files.map((f) => `- ${f.name} (${f.size} bytes): ${f.path}`).join('\n')}`
+      : job.goal;
+    out =
+      job.kind === 'research'
+        ? await research(goalWithFiles, (fn) => (live.onCancel = fn))
+        : await jobContext.run(
+            {
+              upload: (f) => uploadFile(job.id, f),
+              ask: (o) => askPhone(job.id, o),
+              setCursor: (c) => {
+                live.cursor = c;
+                live.cursorDirty = true;
+              },
+              jobDir: downloaded.jobDir,
+              inputFiles: downloaded.files,
+            },
+            () =>
+              deps!.browser(goalWithFiles, {
+                threadId: job.threadId,
+                jobDir: downloaded.jobDir,
+                inputFiles: downloaded.files,
+                onCapture: (c) => (live.capture = c),
+                onProgress: (p) => (live.progress = p),
+                onSteer: (fn) => {
+                  live.onSteer = fn;
+                  for (const s of live.pendingSteers.splice(0, live.pendingSteers.length)) fn(s);
+                },
+                onCancel: (fn) => {
+                  live.onCancel = fn;
+                  if (canceled) fn();
+                },
+              })
+          );
   } catch (e) {
     out = { ok: false, result: e instanceof Error ? e.message : String(e) };
   } finally {
+    activeJobs = Math.max(0, activeJobs - 1);
+    syncPowerAssertions();
     live.running = false;
   }
+  if (canceled) return;   // 서버가 이미 status='canceled'로 둔 상태이므로 결과 덮어쓰기를 건너뛴다
   for (let i = 0; i < 3; i++) {
     try {
       await call(`/mac/result/${job.id}`, out);
@@ -169,22 +666,39 @@ async function handle(job: Job): Promise<void> {
   }
 }
 
-/** 폰이 보고 있는 동안만 화면을 보낸다. 안 볼 때는 화면 없이 "보고 있나?"만 가끔 묻는다. */
-async function stream(id: string, live: { capture: Capture | null; running: boolean }): Promise<void> {
+/** 폰이 보고 있는 동안만 화면(0.4초)과 AI 커서 좌표를 보내고, 응답의 watch / steer / canceled를 즉시 반영한다. */
+async function stream(id: string, live: LiveStreamState, onCanceled: () => void): Promise<void> {
   let watch = false;
   while (live.running) {
     const frame: string = watch && live.capture ? await live.capture().catch(() => '') : '';
+    const nextProgress = live.progress && live.progress !== live.sentProgress ? live.progress : '';
+    const payload: Record<string, unknown> = {};
+    if (frame) payload.frame = frame;
+    if (nextProgress) payload.progress = nextProgress;
+    if (live.cursor && (watch || live.cursorDirty)) payload.cursor = live.cursor;
     try {
-      watch = (await call(`/mac/frame/${id}`, frame ? { frame } : {})).watch === true;
+      const res = (await call(`/mac/frame/${id}`, payload)) as { watch?: boolean; steer?: string; canceled?: boolean };
+      if (nextProgress) live.sentProgress = nextProgress;
+      live.cursorDirty = false;
+      if (res.canceled === true) {
+        onCanceled();
+        return;
+      }
+      if (typeof res.steer === 'string' && res.steer.trim()) {
+        const s = res.steer.trim();
+        if (live.onSteer) live.onSteer(s);
+        else live.pendingSteers.push(s);
+      }
+      watch = res.watch === true;
     } catch {
       watch = false;
     }
-    await new Promise((r) => setTimeout(r, watch ? 700 : 2500));
+    await new Promise((r) => setTimeout(r, watch ? 400 : 1500));
   }
 }
 
 /** 로그인 셸로 띄운다: Finder에서 켠 앱에는 python3의 PATH가 없을 수 있다. 검색은 이 브라우저가 맡도록 로컬 주소를 넘긴다. */
-export async function research(goal: string): Promise<Run> {
+export async function research(goal: string, onCancel?: (fn: () => void) => void): Promise<Run> {
   if (!fs.existsSync(RESEARCH)) return { ok: false, result: `리서치 엔진을 찾지 못했어요: ${RESEARCH}` };
   const token = crypto.randomBytes(16).toString('hex');
   const server = http.createServer(async (req, res) => {
@@ -202,6 +716,7 @@ export async function research(goal: string): Promise<Run> {
         cwd: path.dirname(RESEARCH),
         env: { ...process.env, ...deps!.env(), SWANN_SEARCH_URL: `http://127.0.0.1:${port}/search?t=${token}` },
       });
+      onCancel?.(() => p.kill());
       let out = '', err = '';
       p.stdout.on('data', (b) => (out += b));
       p.stderr.on('data', (b) => (err = (err + b).slice(-2000)));

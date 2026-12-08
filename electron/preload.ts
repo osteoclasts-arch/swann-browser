@@ -12,6 +12,7 @@ import type {
   EvolutionRequest,
   GeneExportBundle,
   GeneManifest,
+  GoogleAuthNotice,
   LLMProvider,
   McpServerConfig,
   MemoryKind,
@@ -31,7 +32,7 @@ import type {
 const api: EmergentBridge = {
   tabs: {
     list: () => ipcRenderer.invoke('tabs:list'),
-    create: (url?: string) => ipcRenderer.invoke('tabs:create', url),
+    create: (url?: string, options?: { activate?: boolean; incognito?: boolean }) => ipcRenderer.invoke('tabs:create', url, options),
     activate: (id: string) => ipcRenderer.invoke('tabs:activate', id),
     close: (id: string) => ipcRenderer.invoke('tabs:close', id),
     reopenClosed: () => ipcRenderer.invoke('tabs:reopenClosed'),
@@ -45,6 +46,9 @@ const api: EmergentBridge = {
     toggleMute: (id: string) => ipcRenderer.invoke('tabs:toggleMute', id),
     duplicate: (id: string) => ipcRenderer.invoke('tabs:duplicate', id),
     setSplit: (tabId: string | null) => ipcRenderer.invoke('tabs:setSplit', tabId),
+    print: (id?: string) => ipcRenderer.invoke('tabs:print', id),
+    savePdf: (id?: string) => ipcRenderer.invoke('tabs:savePdf', id),
+    openDevTools: (id?: string) => ipcRenderer.invoke('tabs:openDevTools', id),
     onUpdate: (cb: (state: { tabs: TabInfo[]; activeTabId: string; splitTabId?: string | null }) => void) => {
       const listener = (_: Electron.IpcRendererEvent, state: { tabs: TabInfo[]; activeTabId: string; splitTabId?: string | null }) => cb(state);
       ipcRenderer.on('tabs:updated', listener);
@@ -62,6 +66,7 @@ const api: EmergentBridge = {
     list: () => ipcRenderer.invoke('downloads:list'),
     open: (id: string) => ipcRenderer.invoke('downloads:open', id),
     showInFolder: (id: string) => ipcRenderer.invoke('downloads:showInFolder', id),
+    cancel: (id: string) => ipcRenderer.invoke('downloads:cancel', id),
     clear: () => ipcRenderer.invoke('downloads:clear'),
     onUpdate: (cb: (items: DownloadItemInfo[]) => void) => {
       const listener = (_: Electron.IpcRendererEvent, items: DownloadItemInfo[]) => cb(items);
@@ -80,6 +85,9 @@ const api: EmergentBridge = {
   },
   history: {
     search: (query: string) => ipcRenderer.invoke('history:search', query),
+    list: () => ipcRenderer.invoke('history:list'),
+    remove: (url: string) => ipcRenderer.invoke('history:remove', url),
+    clear: () => ipcRenderer.invoke('history:clear'),
   },
   observer: {
     getSuggestions: (dismissedIds: string[] = []) =>
@@ -88,6 +96,7 @@ const api: EmergentBridge = {
   bookmarks: {
     list: () => ipcRenderer.invoke('bookmarks:list'),
     toggle: (url: string, title: string) => ipcRenderer.invoke('bookmarks:toggle', url, title),
+    importFromBrowser: () => ipcRenderer.invoke('bookmarks:importFromBrowser'),
   },
   viewport: {
     setBounds: (bounds: ViewportBounds) => ipcRenderer.send('viewport:setBounds', bounds),
@@ -129,8 +138,26 @@ const api: EmergentBridge = {
       ipcRenderer.on('shell:updated', listener);
       return () => ipcRenderer.removeListener('shell:updated', listener);
     },
+    getTabBarMode: () => ipcRenderer.invoke('shell:getTabBarMode'),
+    setTabBarMode: (mode: 'top' | 'vertical') => ipcRenderer.invoke('shell:setTabBarMode', mode),
+    onTabBarMode: (cb: (mode: 'top' | 'vertical') => void) => {
+      const listener = (_: Electron.IpcRendererEvent, mode: 'top' | 'vertical') => cb(mode);
+      ipcRenderer.on('shell:tabBarMode', listener);
+      return () => ipcRenderer.removeListener('shell:tabBarMode', listener);
+    },
   },
-  kant: { link: () => ipcRenderer.invoke('kant:link') as Promise<boolean> },
+  kant: {
+    link: () => ipcRenderer.invoke('kant:link') as Promise<boolean>,
+    getPower: () => ipcRenderer.invoke('kant:getPower'),
+    setPreventSleep: (on: boolean) => ipcRenderer.invoke('kant:setPreventSleep', on) as Promise<boolean>,
+    setLoginLaunch: (on: boolean) => ipcRenderer.invoke('kant:setLoginLaunch', on) as Promise<boolean>,
+    enableNetworkWake: () => ipcRenderer.invoke('kant:enableNetworkWake'),
+    onPowerUpdate: (cb: (preventSleep: boolean) => void) => {
+      const listener = (_: Electron.IpcRendererEvent, on: boolean) => cb(on);
+      ipcRenderer.on('kant:powerUpdated', listener);
+      return () => ipcRenderer.removeListener('kant:powerUpdated', listener);
+    },
+  },
   attach: { extract: (name: string, base64: string) => ipcRenderer.invoke('attach:extract', name, base64) },
   plan: {
     assess: (goal: string, history: string) => ipcRenderer.invoke('plan:assess', goal, history),
@@ -162,6 +189,9 @@ const api: EmergentBridge = {
       ipcRenderer.invoke('web:startBackgroundAgent', goal, startUrl, maxSteps),
     listBackgroundAgents: () => ipcRenderer.invoke('web:listBackgroundAgents'),
     cancelBackgroundAgent: (jobId: string) => ipcRenderer.invoke('web:cancelBackgroundAgent', jobId),
+    deleteBackgroundAgent: (jobId: string) => ipcRenderer.invoke('web:deleteBackgroundAgent', jobId),
+    replySession: (jobId: string, reply: string) => ipcRenderer.invoke('web:replySession', jobId, reply),
+    approveSession: (jobId: string, approved: boolean) => ipcRenderer.invoke('web:approveSession', jobId, approved),
     getSelection: () => ipcRenderer.invoke('web:getSelection'),
     querySelectorText: (selector: string) => ipcRenderer.invoke('web:querySelectorText', selector),
     highlightText: (text: string) => ipcRenderer.invoke('web:highlightText', text),
@@ -185,6 +215,11 @@ const api: EmergentBridge = {
       const listener = (_: Electron.IpcRendererEvent, picked: PickedDomElement) => cb(picked);
       ipcRenderer.on('web:contextEvolve', listener);
       return () => ipcRenderer.removeListener('web:contextEvolve', listener);
+    },
+    onFindResult: (cb: (res: { matches: number; activeMatchOrdinal: number; finalUpdate: boolean }) => void) => {
+      const listener = (_: Electron.IpcRendererEvent, res: { matches: number; activeMatchOrdinal: number; finalUpdate: boolean }) => cb(res);
+      ipcRenderer.on('web:findResult', listener);
+      return () => ipcRenderer.removeListener('web:findResult', listener);
     },
   },
   memory: {
@@ -265,6 +300,7 @@ const api: EmergentBridge = {
     checkForUpdates: () => ipcRenderer.invoke('system:checkForUpdates'),
     applyUpdateAndSelfImprove: (info: UpdateInfo) =>
       ipcRenderer.invoke('system:applyUpdateAndSelfImprove', info),
+    openExternal: (url: string) => ipcRenderer.invoke('system:openExternal', url),
     onRollbackNotice: (cb: (msg: string) => void) => {
       const listener = (_: Electron.IpcRendererEvent, msg: string) => cb(msg);
       ipcRenderer.on('system:rollbackNotice', listener);
@@ -285,10 +321,15 @@ const api: EmergentBridge = {
       ipcRenderer.on('system:updateAvailable', listener);
       return () => ipcRenderer.removeListener('system:updateAvailable', listener);
     },
-    onShortcut: (cb: (action: 'focus-url' | 'find' | 'slot-picker' | 'dom-picker' | 'ask-agents' | 'command-palette') => void) => {
+    onGoogleAuthNotice: (cb: (notice: GoogleAuthNotice | null) => void) => {
+      const listener = (_: Electron.IpcRendererEvent, notice: GoogleAuthNotice | null) => cb(notice);
+      ipcRenderer.on('system:googleAuthNotice', listener);
+      return () => ipcRenderer.removeListener('system:googleAuthNotice', listener);
+    },
+    onShortcut: (cb: (action: 'focus-url' | 'find' | 'slot-picker' | 'dom-picker' | 'ask-agents' | 'command-palette' | 'history' | 'bookmarks-bar' | 'zoom-in' | 'zoom-out' | 'zoom-reset' | 'print' | 'devtools-tab') => void) => {
       const listener = (
         _: Electron.IpcRendererEvent,
-        action: 'focus-url' | 'find' | 'slot-picker' | 'dom-picker' | 'ask-agents' | 'command-palette'
+        action: 'focus-url' | 'find' | 'slot-picker' | 'dom-picker' | 'ask-agents' | 'command-palette' | 'history' | 'bookmarks-bar' | 'zoom-in' | 'zoom-out' | 'zoom-reset' | 'print' | 'devtools-tab'
       ) => cb(action);
       ipcRenderer.on('system:shortcut', listener);
       return () => ipcRenderer.removeListener('system:shortcut', listener);
