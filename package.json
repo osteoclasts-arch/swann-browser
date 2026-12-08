@@ -16,7 +16,8 @@
     "verify": "node scripts/verify-mvp.mjs",
     "dev": "node scripts/dev.mjs",
     "start": "npm run build && electron .",
-    "dist:mac": "npm run build && CSC_IDENTITY_AUTO_DISCOVERY=false npx --yes electron-builder --mac dmg --publish never",
+    "dist:mac": "node scripts/build-mac.mjs",
+    "install:mac": "node scripts/build-mac.mjs --install",
     "dist:mac:signed": "npm run build && npx --yes electron-builder --mac dmg -c.mac.hardenedRuntime=true -c.mac.gatekeeperAssess=true --publish never",
     "dist:win": "npm run build && npx --yes electron-builder --win nsis --publish never",
     "dist:linux": "npm run build && npx --yes electron-builder --linux AppImage --publish never"
@@ -49,7 +50,8 @@
       "entitlementsInherit": "build/entitlements.mac.inherit.plist",
       "extendInfo": {
         "NSBluetoothAlwaysUsageDescription": "Swann Browser controls paired headphones and Bluetooth audio devices on your Mac when you authorize it.",
-        "NSAppleEventsUsageDescription": "Swann Browser controls macOS audio volume and Shortcuts when you authorize it."
+        "NSAppleEventsUsageDescription": "Swann Browser controls macOS audio volume and Shortcuts when you authorize it.",
+        "NSScreenCaptureUsageDescription": "Swann Browser uses Screen Recording only when Mac Control or iPhone live screen view is enabled."
       },
       "target": [
         {

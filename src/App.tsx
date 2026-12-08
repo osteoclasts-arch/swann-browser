@@ -428,6 +428,7 @@ export const App: React.FC = () => {
       if (
         p &&
         p.platform === 'darwin' &&
+        p.computerMode &&
         (!p.screen || !p.accessibility) &&
         localStorage.getItem('swann.macSetupDismissed') !== '1'
       ) {
@@ -5311,7 +5312,7 @@ export const App: React.FC = () => {
               <div>
                 <strong style={{ fontSize: 16.5 }}>맥 컨트롤 · KANT 초기 설정 가이드</strong>
                 <div style={{ fontSize: 12.5, color: 'var(--muted)', marginTop: 3 }}>
-                  폰에서 맥 작업을 시킬 때 시스템 오류 창이 뜨지 않도록 최초 1회 권한을 허용해 주세요.
+                  이 Mac에서 최초 1회만 허용하면 이후 브라우저를 업데이트하거나 재설치해도 설정을 다시 하지 않아도 돼요.
                 </div>
               </div>
               <button className="pill-btn quiet" onClick={() => void refreshMacPerms()}>

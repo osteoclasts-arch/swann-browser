@@ -313,9 +313,12 @@ const pairPage = (qr: string) => {
     ok
       ? '<span class="badge ok">허용됨 ✓</span>'
       : '<span class="badge warn">설정 필요</span>';
+  const allReady = screenOk && axOk && compOn;
   const setupChecklist = isMac
-    ? `<div class="guide">
-  <div class="guide-head">맥 컨트롤 사전 설정 (최초 1회)</div>
+    ? allReady
+      ? `<div class="guide"><div style="display:flex;align-items:center;justify-content:space-between;font-size:12.5px"><b>맥 컨트롤 준비 완료</b><span class="badge ok">권한 유지됨 ✓</span></div></div>`
+      : `<div class="guide">
+  <div class="guide-head">맥 컨트롤 사전 설정 (최초 1회 · 업데이트 후에도 유지)</div>
   <div class="guide-row">
     <div><b>1. 화면 및 시스템 오디오 녹음</b><div class="sub">Swann Browser 켜기 → <b>종료 및 다시 열기</b> 필수</div></div>
     <div class="acts">${badge(screenOk)} <a class="btn" href="swann-action://open-screen">설정 열기</a></div>
