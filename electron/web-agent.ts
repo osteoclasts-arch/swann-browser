@@ -575,8 +575,16 @@ interface PlannedAgentAction {
     | 'switchTab'
     | 'mcpTool'
     | 'siteTool'
+    | 'batch'
     | 'ask'
     | 'done';
+  steps?: Array<{
+    action: 'type' | 'click' | 'select' | 'pressKey';
+    ref?: string;
+    text?: string;
+    submit?: boolean;
+    key?: string;
+  }>;
   ref?: string;
   toRef?: string;
   x?: number;
@@ -626,7 +634,8 @@ Return ONLY valid JSON:
 {
   "thought": "짧은 한글 판단 이유",
   "step": "선택: 화면 하단 배지(최대 30자, 예: 패스 따기, 수량, 색 보정)",
-  "action": "click" | "clickPoint" | "type" | "pressKey" | "scroll" | "hover" | "select" | "drag" | "scrollTo" | "wait" | "navigate" | "newTab" | "switchTab" | "mcpTool" | "siteTool" | "ask" | "done",
+  "action": "click" | "clickPoint" | "type" | "pressKey" | "scroll" | "hover" | "select" | "drag" | "scrollTo" | "wait" | "navigate" | "newTab" | "switchTab" | "mcpTool" | "siteTool" | "batch" | "ask" | "done",
+  "steps": [{"action": "type", "ref": "e1", "text": "값"}, {"action": "click", "ref": "e2"}],
   "ref": "e1",
   "toRef": "e2",
   "x": 320,
@@ -649,6 +658,7 @@ Return ONLY valid JSON:
 
 Rules:
 - Prefer DOM "click" with "ref" whenever available; use "clickPoint" (normalized screenshot x, y coordinates) ONLY for visual/canvas/SPA controls missing from DOM refs.
+- 속도 최적화(배치 실행): 같은 화면에 여러 입력칸·드롭다운·버튼(예: 아이디+비밀번호+로그인, 이름+연락처+이메일+다음)이 한꺼번에 보이면 매 칸마다 턴을 나누지 말고 action="batch"에 steps 배열(최대 5개: type/select/click/pressKey)로 한 번에 처리하라. 결제·최종 제출 버튼만 마지막에 따로 확인한다.
 - Extra actions: "hover" (ref; opens hover menus), "select" (ref of a <select>, text = option label or value), "drag" (ref = source, toRef = target), "scrollTo" (ref; bring an off-screen element into view). Elements flagged offscreen:true are outside the viewport; refs like "f1e3" live inside an iframe. Elements with expanded:"false" are collapsed menus: click them to open. Page text begins with a [scrollY ...] summary.
 - Use "pressKey" ("Escape" to close popups/modals, "Enter" to submit) or "wait" if a dynamic SPA page is still loading.
 - If the goal can already be answered from the screenshot or page text, return action="done" with a crisp Korean summary immediately.
@@ -935,7 +945,9 @@ async function runLoop(
       historyLog.push(`Step ${stepNum}: 사람 확인을 사용자가 완료함`);
       continue;
     }
-    const visionCapture = active?.wc && snapshot ? await captureViewportJpeg(active.wc) : null;
+    // Skip unnecessary GPU viewport capture when the active provider is text-only (e.g. antigravity) or Mac desktop control
+    const needViewportVision = Boolean(active?.wc && snapshot && !isMacControlGoal && cfg.provider !== 'antigravity');
+    const visionCapture = needViewportVision && active?.wc ? await captureViewportJpeg(active.wc) : null;
     const screenShot = takeScreenShot();   // 컴퓨터 제어 도구가 방금 화면을 봤다면 웹뷰 대신 이 화면 전체를 모델에 보여 준다
     onStep({
       step: stepNum,
@@ -1057,6 +1069,36 @@ async function runLoop(
       };
       steps.push(askStep);
       onStep(askStep);
+
+      const askPhoneCtx = jobContext.getStore();
+      if (askPhoneCtx) {
+        try {
+          const isLoginAsk = /로그인|아이디|비밀번호/.test(q);
+          const isConfirmOnly = /완료.*알려|눌러.*완료|진행할까요|제출할까요|결제할까요/.test(q);
+          const answer = await askPhoneCtx.ask({
+            title: isLoginAsk ? '로그인이 필요해요' : '확인이 필요해요',
+            prompt: q,
+            login: isLoginAsk && /아이디/.test(q) && /비밀번호/.test(q),
+            placeholder: isConfirmOnly ? '' : '답변 입력',
+            options: isConfirmOnly ? ['완료했어요 · 계속 진행', '취소'] : undefined,
+            ttlSeconds: 300,
+          });
+          if (isAborted() || answer.includes('취소')) {
+            return { ok: false, summary: '사용자가 작업을 중단했습니다.', steps };
+          }
+          askStep.answer = answer;
+          askStep.status = 'done';
+          onStep({ ...askStep });
+          historyLog.push(`Step ${stepNum}: asked phone user "${q}" -> user replied "${answer}"`);
+          continue;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : '아이폰 응답 대기 중 취소됨';
+          askStep.status = 'error';
+          askStep.detail = msg;
+          onStep({ ...askStep });
+          return { ok: false, summary: msg, steps, error: msg };
+        }
+      }
 
       if (opts?.askUser) {
         try {
@@ -1294,6 +1336,62 @@ async function runLoop(
         detail = res.ok
           ? `MCP ${plan.toolName} 성공: ${JSON.stringify(res.content).slice(0, 180)}`
           : `MCP 오류: ${res.error}`;
+      } else if (plan.action === 'batch' && Array.isArray(plan.steps) && plan.steps.length > 0 && active?.wc) {
+        const wc = active.wc;
+        const ran: string[] = [];
+        for (const sub of plan.steps.slice(0, 5)) {
+          if (sub.action === 'type' && sub.ref && REF_RE.test(sub.ref)) {
+            const text = sub.text || '';
+            const shouldSubmit = Boolean(sub.submit);
+            const editable = (await wc.executeJavaScript(
+              refScript(
+                sub.ref,
+                `el.scrollIntoView({ block: 'center' });
+                el.focus();
+                if (el.isContentEditable) { el.ownerDocument.execCommand('selectAll'); return true; }
+                const desc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value');
+                if (desc && desc.set) desc.set.call(el, ${JSON.stringify(text)}); else el.value = ${JSON.stringify(text)};
+                el.dispatchEvent(new Event('input', { bubbles: true }));
+                el.dispatchEvent(new Event('change', { bubbles: true }));
+                if (${shouldSubmit}) {
+                  el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
+                  if (el.form) el.form.requestSubmit ? el.form.requestSubmit() : el.form.submit();
+                }
+                return false;`
+              ),
+              true
+            )) as boolean;
+            if (editable && text) await withAgentInput(wc, async () => { await wc.insertText(text); });
+            ran.push(`입력[${sub.ref}]`);
+          } else if (sub.action === 'select' && sub.ref && REF_RE.test(sub.ref)) {
+            await wc.executeJavaScript(
+              refScript(
+                sub.ref,
+                `if (el.tagName === 'SELECT') {
+                  const want = ${JSON.stringify((sub.text || '').trim())};
+                  const opt = Array.from(el.options).find((o) => o.value === want || o.label.trim() === want || o.label.toLowerCase().includes(want.toLowerCase()));
+                  if (opt) { el.focus(); Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value').set.call(el, opt.value); el.dispatchEvent(new Event('input', { bubbles: true })); el.dispatchEvent(new Event('change', { bubbles: true })); }
+                }`
+              ),
+              true
+            );
+            ran.push(`선택[${sub.ref}]`);
+          } else if (sub.action === 'click' && sub.ref && REF_RE.test(sub.ref)) {
+            const ok = await trustedClick(wc, sub.ref).catch(() => false);
+            if (!ok) {
+              await wc.executeJavaScript(refScript(sub.ref, `el.scrollIntoView({ block: 'center' }); el.click();`), true);
+            }
+            ran.push(`클릭[${sub.ref}]`);
+          } else if (sub.action === 'pressKey' && sub.key) {
+            await wc.executeJavaScript(
+              `(() => { const t = document.activeElement || document.body; t.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(sub.key)}, bubbles: true })); t.dispatchEvent(new KeyboardEvent('keyup', { key: ${JSON.stringify(sub.key)}, bubbles: true })); })()`,
+              true
+            );
+            ran.push(`키[${sub.key}]`);
+          }
+          await new Promise((r) => setTimeout(r, 80));
+        }
+        detail = `일괄 실행(${ran.length}): ${ran.join(' → ')}`;
       } else if (active?.wc) {
         if (plan.action === 'click' && plan.ref) {
           const wc = active.wc;
@@ -1521,9 +1619,10 @@ async function runLoop(
         await active.wc.executeJavaScript("document.getElementById('__swann_mark')?.remove()", true).catch(() => {});
       }
 
-      // Let page settle briefly & verify post-action URL/title change
+      // Let page settle briefly & check URL change (skip duplicate inspectWebContents; next loop reads fresh DOM)
       const prevUrl = active?.info.url || '';
-      await new Promise((r) => setTimeout(r, 450));
+      const settleMs = plan.action === 'navigate' || plan.action === 'newTab' ? 250 : 160;
+      await new Promise((r) => setTimeout(r, settleMs));
       const afterActive = controller.getActiveTab();
       const urlDelta = afterActive && afterActive.info.url !== prevUrl ? ` → ${afterActive.info.url}` : '';
 
@@ -1537,19 +1636,7 @@ async function runLoop(
       };
       steps.push(doneStep);
       onStep(doneStep);
-      let noEffect = '';
-      if (snapshot && afterActive?.wc && ['click', 'clickPoint', 'type', 'navigate'].includes(plan.action)) {
-        const after = await inspectWebContents(afterActive.info.id, afterActive.wc).catch(() => null);
-        if (
-          after &&
-          after.url === snapshot.url &&
-          after.title === snapshot.title &&
-          after.textExcerpt === snapshot.textExcerpt
-        ) {
-          noEffect = ' (효과 없음: 다른 방법 시도)';
-        }
-      }
-      historyLog.push(`Step ${stepNum}: ${plan.action} -> ${detail}${urlDelta}${noEffect}`);
+      historyLog.push(`Step ${stepNum}: ${plan.action} -> ${detail}${urlDelta}`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
       const failStep: WebAgentStep = {
