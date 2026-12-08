@@ -4,6 +4,9 @@
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const readline = require('node:readline');
+
+const AGENT_FILE = path.join(os.homedir(), '.swann-browser', 'agent.json');
 
 const HELP = `swann — Swann 브라우저를 터미널에서 조종 (사용자 로그인 상태 그대로)
 
@@ -20,9 +23,12 @@ const HELP = `swann — Swann 브라우저를 터미널에서 조종 (사용자 
   swann press [key]                 키 누르기 (기본 Enter)
   swann scroll [dy]                 아래로 dy px (음수면 위로, 기본 600)
   swann screenshot [path]           보이는 탭을 PNG로 저장하고 경로 출력
+  swann memory [query]              장기 메모리 검색/조회 (--domain <host>)
+  swann history [query]             방문 기록 검색
   swann exec "<할 일>" [--url u]     Swann 웹 에이전트에게 통째로 맡기기(숨은 창, 수 분)
   swann research "<질문>"           Swann 리서치 엔진으로 출처 대조 보고서(수 분)
-  swann send-to-phone <파일…> [메모]  아이폰 KANT로 파일 보내기(25MB, 10개까지. 파일이 아닌 말은 메모)
+  swann send-to-phone <파일…> [--note "메모"]  아이폰 KANT로 파일/메모 보내기(25MB, 10개까지)
+  swann mcp                         stdio MCP 서버 모드로 실행 (JSON-RPC 2.0)
 
 공통: --tab <id> 로 활성 탭 대신 다른 탭을 지정. --json 으로 원본 JSON 출력.`;
 
@@ -57,20 +63,319 @@ function parse(argv) {
   const pos = [], flags = {};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
-    if (a.startsWith('--')) {
+    if (a === '-h') {
+      flags.help = true;
+    } else if (a.startsWith('--')) {
       const k = a.slice(2);
-      if (['submit', 'here', 'json'].includes(k)) flags[k] = true;
+      if (['submit', 'here', 'json', 'help'].includes(k)) flags[k] = true;
       else flags[k] = argv[++i];
     } else pos.push(a);
   }
   return { pos, flags };
 }
 
+async function callSwannApi(body, timeoutMs = 5 * 60_000) {
+  let cfg;
+  try { cfg = JSON.parse(fs.readFileSync(AGENT_FILE, 'utf8')); } catch {
+    throw new Error('Swann 브라우저가 켜져 있지 않아요. `open -a "Swann Browser"`로 켠 뒤 다시 해 주세요.');
+  }
+  let res;
+  try {
+    res = await fetch(`http://127.0.0.1:${cfg.port}/v1`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${cfg.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+  } catch (e) {
+    throw new Error(`Swann 브라우저에 연결하지 못했어요(꺼졌거나 다시 켜는 중): ${e.cause?.code || e.message}`);
+  }
+  return res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+}
+
+const MCP_TOOLS = [
+  {
+    name: 'swann_tabs',
+    cmd: 'tabs',
+    description: 'List open tabs in Swann Browser (id, active, title, url).',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'swann_open',
+    cmd: 'open',
+    description: 'Open a URL in a new tab (or navigate an existing tab when here=true) and wait for load.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        url: { type: 'string', description: 'URL to open' },
+        here: { type: 'boolean', description: 'Navigate current/specified tab instead of opening a new tab' },
+        tab: { type: 'string', description: 'Optional target tab id' },
+      },
+      required: ['url'],
+    },
+  },
+  {
+    name: 'swann_use',
+    cmd: 'use',
+    description: 'Activate/focus a tab by id.',
+    inputSchema: {
+      type: 'object',
+      properties: { tab: { type: 'string', description: 'Tab id' } },
+      required: ['tab'],
+    },
+  },
+  {
+    name: 'swann_close',
+    cmd: 'close',
+    description: 'Close a tab by id (or active tab if omitted).',
+    inputSchema: {
+      type: 'object',
+      properties: { tab: { type: 'string', description: 'Optional tab id' } },
+    },
+  },
+  {
+    name: 'swann_snapshot',
+    cmd: 'snapshot',
+    description: 'Inspect interactive elements (refs like e1, f1e2) and text excerpt of the active or specified tab.',
+    inputSchema: {
+      type: 'object',
+      properties: { tab: { type: 'string', description: 'Optional tab id' } },
+    },
+  },
+  {
+    name: 'swann_click',
+    cmd: 'click',
+    description: 'Click an element by ref from swann_snapshot.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ref: { type: 'string', description: 'Element ref (e.g. e12)' },
+        tab: { type: 'string', description: 'Optional tab id' },
+      },
+      required: ['ref'],
+    },
+  },
+  {
+    name: 'swann_type',
+    cmd: 'type',
+    description: 'Type text into an input/editable element by ref, optionally submitting with Enter.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ref: { type: 'string', description: 'Element ref' },
+        text: { type: 'string', description: 'Text to type' },
+        submit: { type: 'boolean', description: 'Press Enter after typing' },
+        tab: { type: 'string', description: 'Optional tab id' },
+      },
+      required: ['ref', 'text'],
+    },
+  },
+  {
+    name: 'swann_press',
+    cmd: 'press',
+    description: 'Send a keyboard key (default Enter) to the active or specified tab.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        key: { type: 'string', description: 'Key name (Enter, Escape, Tab, etc.)' },
+        tab: { type: 'string', description: 'Optional tab id' },
+      },
+    },
+  },
+  {
+    name: 'swann_scroll',
+    cmd: 'scroll',
+    description: 'Scroll the page vertically by dy pixels (positive=down, negative=up).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        dy: { type: 'number', description: 'Pixels to scroll vertically (default 600)' },
+        tab: { type: 'string', description: 'Optional tab id' },
+      },
+    },
+  },
+  {
+    name: 'swann_text',
+    cmd: 'text',
+    description: 'Get full masked text content of the active or specified tab.',
+    inputSchema: {
+      type: 'object',
+      properties: { tab: { type: 'string', description: 'Optional tab id' } },
+    },
+  },
+  {
+    name: 'swann_screenshot',
+    cmd: 'screenshot',
+    description: 'Capture PNG screenshot of a visible tab and return file path and dimensions.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        path: { type: 'string', description: 'Optional output path inside /tmp, Downloads, Desktop, or Pictures' },
+        tab: { type: 'string', description: 'Optional tab id' },
+      },
+    },
+  },
+  {
+    name: 'swann_exec',
+    cmd: 'exec',
+    description: 'Run Swann autonomous web agent for a multi-step goal.',
+    timeoutMs: 15 * 60_000,
+    inputSchema: {
+      type: 'object',
+      properties: {
+        goal: { type: 'string', description: 'Goal description' },
+        url: { type: 'string', description: 'Optional starting URL' },
+      },
+      required: ['goal'],
+    },
+  },
+  {
+    name: 'swann_research',
+    cmd: 'research',
+    description: 'Run Swann deep research engine with cross-checked sources.',
+    timeoutMs: 15 * 60_000,
+    inputSchema: {
+      type: 'object',
+      properties: { q: { type: 'string', description: 'Research question' } },
+      required: ['q'],
+    },
+  },
+  {
+    name: 'swann_memory_search',
+    cmd: 'memory',
+    description: 'Search Swann long-term memory (user preferences and past research).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        q: { type: 'string', description: 'Search query (omit to list recent items)' },
+        domain: { type: 'string', description: 'Optional domain filter' },
+        limit: { type: 'number', description: 'Max results (default 10)' },
+      },
+    },
+  },
+  {
+    name: 'swann_history_search',
+    cmd: 'history',
+    description: 'Search Swann local browsing history (sensitive domains excluded).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        q: { type: 'string', description: 'Search query (omit for recent visits)' },
+        limit: { type: 'number', description: 'Max results (default 15)' },
+      },
+    },
+  },
+  {
+    name: 'swann_send_to_phone',
+    cmd: 'send-to-phone',
+    description: 'Send files or a note/URL to the user phone via KANT (requires Computer Control Mode for files).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        files: { type: 'array', items: { type: 'string' }, description: 'Optional file paths' },
+        note: { type: 'string', description: 'Optional note or URL' },
+      },
+    },
+  },
+];
+
+function formatApiText(out) {
+  if (!out.ok) return `오류: ${out.error}`;
+  if (typeof out.result === 'string') return out.result;
+  if (out.result && typeof out.result.result === 'string') return out.result.result;
+  return JSON.stringify(out.result, null, 2);
+}
+
+function runMcpServer() {
+  const writeMsg = (obj) => process.stdout.write(JSON.stringify(obj) + '\n');
+  const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
+
+  rl.on('line', async (line) => {
+    const trimmed = line.trim();
+    if (!trimmed) return;
+    let msg;
+    try {
+      msg = JSON.parse(trimmed);
+    } catch {
+      writeMsg({ jsonrpc: '2.0', id: null, error: { code: -32700, message: 'Parse error' } });
+      return;
+    }
+    const { id, method, params } = msg;
+    // Notifications (no id) must not receive a response
+    if (id === undefined || id === null) return;
+
+    if (method === 'initialize') {
+      const protocolVersion = typeof params?.protocolVersion === 'string' ? params.protocolVersion : '2024-11-05';
+      writeMsg({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          protocolVersion,
+          capabilities: { tools: {} },
+          serverInfo: { name: 'swann-browser', version: '0.4.0' },
+        },
+      });
+      return;
+    }
+    if (method === 'ping') {
+      writeMsg({ jsonrpc: '2.0', id, result: {} });
+      return;
+    }
+    if (method === 'tools/list') {
+      writeMsg({
+        jsonrpc: '2.0',
+        id,
+        result: {
+          tools: MCP_TOOLS.map(({ name, description, inputSchema }) => ({ name, description, inputSchema })),
+        },
+      });
+      return;
+    }
+    if (method === 'tools/call') {
+      const toolName = params?.name;
+      const tool = MCP_TOOLS.find((t) => t.name === toolName);
+      if (!tool) {
+        writeMsg({
+          jsonrpc: '2.0',
+          id,
+          result: { content: [{ type: 'text', text: `Unknown tool: ${toolName}` }], isError: true },
+        });
+        return;
+      }
+      const args = params?.arguments && typeof params.arguments === 'object' ? params.arguments : {};
+      try {
+        const out = await callSwannApi({ cmd: tool.cmd, ...args }, tool.timeoutMs || 5 * 60_000);
+        const isErr = !out.ok || out.result?.ok === false;
+        writeMsg({
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [{ type: 'text', text: formatApiText(out) }],
+            isError: isErr,
+          },
+        });
+      } catch (err) {
+        writeMsg({
+          jsonrpc: '2.0',
+          id,
+          result: {
+            content: [{ type: 'text', text: err instanceof Error ? err.message : String(err) }],
+            isError: true,
+          },
+        });
+      }
+      return;
+    }
+    writeMsg({ jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } });
+  });
+}
+
 async function main() {
   const { pos, flags } = parse(process.argv.slice(2));
   const [cmd, ...rest] = pos;
-  if (!cmd || cmd === 'help' || cmd === '-h' || flags.help) return console.log(HELP);
+  if (!cmd || cmd === 'help' || flags.help) return console.log(HELP);
   if (cmd === 'guide') return console.log(GUIDE);
+  if (cmd === 'mcp') return runMcpServer();
 
   const body = { cmd, tab: flags.tab };
   if (cmd === 'open') Object.assign(body, { url: rest[0], here: flags.here });
@@ -80,39 +385,54 @@ async function main() {
   else if (cmd === 'press') body.key = rest[0];
   else if (cmd === 'scroll') body.dy = rest[0];
   else if (cmd === 'screenshot') body.path = rest[0] && path.resolve(rest[0]);
+  else if (cmd === 'memory') Object.assign(body, { q: rest.join(' '), domain: flags.domain, limit: flags.limit });
+  else if (cmd === 'history') Object.assign(body, { q: rest.join(' '), limit: flags.limit });
   else if (cmd === 'exec') Object.assign(body, { goal: rest.join(' '), url: flags.url });
   else if (cmd === 'research') body.q = rest.join(' ');
   else if (cmd === 'send-to-phone') {
     const isFile = (a) => { try { return fs.statSync(a).isFile(); } catch { return false; } };
-    body.files = rest.filter(isFile).map((a) => path.resolve(a));
-    body.note = flags.note || rest.filter((a) => !isFile(a)).join(' ');
-    if (!body.files.length) { console.error('보낼 파일 경로를 주세요. 예: swann send-to-phone ~/Desktop/a.pdf "회의 자료"'); process.exit(2); }
+    const looksLikePath = (a) =>
+      !/^https?:\/\//i.test(a) && (
+        /^(?:\/|\.\.?\/|~\/)/.test(a) ||
+        a.includes('/') ||
+        a.includes('\\') ||
+        /\.(?:pdf|png|jpe?g|gif|webp|heic|svg|psd|xlsx?|pptx?|docx?|txt|md|csv|json|zip|tar|gz|mp3|mp4|mov|wav|dmg|apk|ipa)$/i.test(a)
+      );
+    const files = [];
+    const noteParts = [];
+    for (const a of rest) {
+      if (isFile(a)) {
+        files.push(path.resolve(a));
+      } else if (looksLikePath(a) || fs.existsSync(a)) {
+        console.error(`파일을 찾을 수 없어요(또는 일반 파일이 아닙니다): ${a}\n텍스트 메모로 보내려면 --note "..." 옵션을 사용하세요.`);
+        process.exit(2);
+      } else {
+        noteParts.push(a);
+      }
+    }
+    body.files = files;
+    body.note = flags.note || noteParts.join(' ');
+    if (!body.files.length && !body.note) { console.error('보낼 파일 경로나 메모(링크)를 주세요. 예: swann send-to-phone ~/Desktop/a.pdf --note "회의 자료"'); process.exit(2); }
   }
 
-  const file = path.join(os.homedir(), '.swann-browser', 'agent.json');
-  let cfg;
-  try { cfg = JSON.parse(fs.readFileSync(file, 'utf8')); } catch {
-    console.error('Swann 브라우저가 켜져 있지 않아요. `open -a "Swann Browser"`로 켠 뒤 다시 해 주세요.');
-    process.exit(2);
-  }
-  let res;
+  let out;
   try {
-    res = await fetch(`http://127.0.0.1:${cfg.port}/v1`, {
-      method: 'POST',
-      headers: { authorization: `Bearer ${cfg.token}`, 'content-type': 'application/json' },
-      body: JSON.stringify(body),
-      signal: AbortSignal.timeout(['exec', 'research'].includes(cmd) ? 15 * 60_000 : 5 * 60_000), // 권한 창을 기다릴 수 있다
-    });
+    out = await callSwannApi(body, ['exec', 'research'].includes(cmd) ? 15 * 60_000 : 5 * 60_000);
   } catch (e) {
-    console.error(`Swann 브라우저에 연결하지 못했어요(꺼졌거나 다시 켜는 중): ${e.cause?.code || e.message}`);
+    console.error(e instanceof Error ? e.message : String(e));
     process.exit(2);
   }
-  const out = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
   if (flags.json) console.log(JSON.stringify(out, null, 2));
   else if (!out.ok) console.error(`오류: ${out.error}`);
   else if (typeof out.result === 'string') console.log(out.result);
   else if (out.result && typeof out.result.result === 'string') console.log(out.result.result); // exec·research
-  else if (Array.isArray(out.result)) for (const t of out.result) console.log(`${t.active ? '*' : ' '} ${t.id}  ${t.title}  ${t.url}`);
+  else if (Array.isArray(out.result)) {
+    for (const t of out.result) {
+      if ('url' in t && !('kind' in t)) console.log(`${t.active ? '*' : ' '} ${t.id || '-'}  ${t.title}  ${t.url}`);
+      else if ('kind' in t) console.log(`[${t.kind}] ${t.title}${t.domain ? ` (${t.domain})` : ''}: ${String(t.content || '').replace(/\s+/g, ' ').slice(0, 140)}`);
+      else console.log(JSON.stringify(t));
+    }
+  }
   else console.log(JSON.stringify(out.result));
   process.exit(out.ok && out.result?.ok !== false ? 0 : 1);
 }

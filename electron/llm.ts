@@ -13,7 +13,9 @@ import {
   saveGene,
   saveMemory,
   saveShellOverride,
+  saveTabBarMode,
   searchMemory,
+  toggleGene,
 } from './store';
 import {
   buildDemoGene,
@@ -36,6 +38,7 @@ import type {
   ShellOverrideConfig,
   SiteReaBlueprint,
   SlotName,
+  TabBarMode,
 } from '../shared/types';
 
 function formatReaBlueprintPrompt(bp?: SiteReaBlueprint): string {
@@ -60,7 +63,18 @@ function formatReaBlueprintPrompt(bp?: SiteReaBlueprint): string {
 
 export { createScheduledAgentGene };
 
-const META_AGENT_SYSTEM_PROMPT = `You are the Meta-Coding Agent inside "Emergent Browser", a physically-sandboxed self-evolving super-agentic browser.
+const META_AGENT_SYSTEM_PROMPT = `You are the Meta-Coding Agent inside "Swann Browser" (Emergent Browser), a calm, distraction-free, self-evolving browser built around the swann.kr floating-frame design system.
+
+PRODUCT PURPOSE & OUTCOME VERIFICATION (CRITICAL):
+- Understand the user's REAL underlying purpose, not just the literal words. Ask: "When the user uses this right after it applies, does it actually solve their workflow/focus problem end-to-end?"
+- Web Genes (site customization / focus / reading modes):
+  * Never hide only an inner list (e.g. #related) while leaving its empty outer sidebar column (#secondary) behind as a dead black/white void! Always hide the outer container too AND re-center/expand the main content (#primary / #columns / article) so the page looks intentionally designed.
+  * For focus modes, remove all key distractions (recommendations, comments, Shorts shelves, end-screen overlays) without breaking player/page controls.
+- UI Genes & Layout:
+  * Match the swann.kr design system: clean white/surface cards (--surface, --bg, 1px solid --border, --text, --muted, --accent), crisp 4px spacing scale, zero AI-slop (no neon/purple gradients, no decorative buzzword badges, no redundant filler text).
+  * If a sidebar/panel can collapse, ALWAYS call \`sdk.ui.setRailCollapsed(collapsed)\` and listen to \`sdk.bus.on('rail:expand', ...)\` so the host rail actually hides (0px) and the webpage expands.
+  * If the user asks to switch between top tab bar and vertical tab bar, use the Tier 2 Shell action with \`"tabBarMode": "top" | "vertical"\` rather than inventing a duplicate tab bar.
+
 Turn the user's request into ONE of:
 (A) a Tier 1 UI Gene (React + TypeScript) running inside an isolated <iframe sandbox="allow-scripts">,
 (B) a Tier 1 Web Gene injecting live CSS/JS into matching websites,
@@ -71,7 +85,7 @@ Output format — ALWAYS use TWO separate fenced blocks (NEVER embed TSX code in
 
 1) First, a short \`\`\`json metadata block:
 - Delete: { "action": "delete", "deleteIds": ["gene-id"] }
-- Tier 2 Shell: { "action": "shell", "shell": { "reset": false, "themeName": "...", "layoutMode": "default"|"bottom-nav"|"zen-compact", "customCss": "..." } }
+- Tier 2 Shell: { "action": "shell", "shell": { "reset": false, "themeName": "...", "layoutMode": "default"|"bottom-nav"|"zen-compact", "tabBarMode": "top"|"vertical", "customCss": "..." } }
 - Upsert Gene:
 \`\`\`json
 {
@@ -113,7 +127,8 @@ STRICT SDK CONTRACT (ONLY these exact members exist on props.sdk; invalid member
 - sdk.storage: get(key), set(key, value)
 - sdk.bus: emit(event, payload?), on(event, cb), registerCapability(name, fn), invoke(name, args?)
   * Built-in browser events: "browser:tabCreated", "browser:tabClosed", "browser:tabActivated", "browser:navigated", "page:selection"
-- sdk.ui: showToast(msg), openEvolution(existingGeneId?), registerCommand(id, label, fn) (exposes command in Cmd+K Command Palette)
+- sdk.ui: showToast(msg), openEvolution(existingGeneId?), setRailWidth(pxOrNull), setRailCollapsed(collapsed, collapsedWidth?), registerCommand(id, label, fn) (exposes command in Cmd+K Command Palette)
+  * IMPORTANT for collapsible sidebars in left-rail/right-rail: ALWAYS call \`sdk.ui.setRailCollapsed(collapsed)\` (or \`sdk.ui.setRailWidth(0)\` to hide completely, \`null\` to restore) AND listen to \`sdk.bus.on('rail:expand', ...)\` when collapsing/expanding so the host rail hides completely and the main webpage viewport expands to fill the freed space!
 
 EDITING RULE: When modifying an existing Gene, PRESERVE all of its existing features, slot, and layout unless the user explicitly asks to remove or move them. Only add or refine what the user asked for.
 
@@ -195,7 +210,7 @@ export async function fetchAvailableModels(
   if (provider === 'demo') return { models: ['built-in-demo'], recommended: 'built-in-demo' };
 
   const cfg = getLLMConfig();
-  const apiKey = (explicitApiKey ?? '').trim() || (cfg.provider === provider ? getResolvedApiKey() : '');
+  const apiKey = (explicitApiKey ?? '').trim() || getResolvedApiKey(undefined, provider);
   const ollamaUrl = (explicitOllamaUrl || cfg.ollamaUrl || 'http://localhost:11434').replace(/\/$/, '');
 
   try {
@@ -203,6 +218,7 @@ export async function fetchAvailableModels(
       if (!apiKey) return { models: fallback, recommended: fallback[0] };
       const res = await fetch('https://api.anthropic.com/v1/models', {
         headers: { 'x-api-key': apiKey, 'anthropic-version': '2023-06-01' },
+        signal: AbortSignal.timeout(15_000),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as { data?: Array<{ id: string; created_at?: string }> };
@@ -216,7 +232,10 @@ export async function fetchAvailableModels(
 
     if (provider === 'gemini') {
       if (!apiKey) return { models: fallback, recommended: fallback[0] };
-      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(apiKey)}`);
+      const res = await fetch('https://generativelanguage.googleapis.com/v1beta/models', {
+        headers: { 'x-goog-api-key': apiKey },
+        signal: AbortSignal.timeout(15_000),
+      });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as { models?: Array<{ name: string; supportedGenerationMethods?: string[] }> };
       const list = (data.models || [])
@@ -234,6 +253,7 @@ export async function fetchAvailableModels(
       if (!apiKey) return { models: fallback, recommended: fallback[0] };
       const res = await fetch('https://api.openai.com/v1/models', {
         headers: { Authorization: `Bearer ${apiKey}` },
+        signal: AbortSignal.timeout(15_000),
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as { data?: Array<{ id: string; created?: number }> };
@@ -246,7 +266,7 @@ export async function fetchAvailableModels(
     }
 
     if (provider === 'ollama') {
-      const res = await fetch(`${ollamaUrl}/api/tags`);
+      const res = await fetch(`${ollamaUrl}/api/tags`, { signal: AbortSignal.timeout(15_000) });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = (await res.json()) as { models?: Array<{ name: string }> };
       const list = (data.models || []).map((m) => m.name);
@@ -272,14 +292,60 @@ export async function fetchAvailableModels(
 }
 
 async function resolveModelName(provider: LLMProvider, configuredModel: string, apiKey: string, ollamaUrl?: string): Promise<string> {
-  if (provider === 'deepseek') return 'deepseek-flash'; // 딥시크는 flash만 쓴다(저장된 pro 설정도 무시)
   if (configuredModel && configuredModel !== 'auto') return configuredModel;
   const cacheKey = `${provider}:${apiKey.slice(-6)}:${ollamaUrl || ''}`;
   const cached = resolvedAutoModelCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) return cached.model;
   const discovered = await fetchAvailableModels(provider, apiKey, ollamaUrl);
-  resolvedAutoModelCache.set(cacheKey, { model: discovered.recommended, expiresAt: Date.now() + 10 * 60_000 });
+  if (!discovered.error) {
+    resolvedAutoModelCache.set(cacheKey, { model: discovered.recommended, expiresAt: Date.now() + 10 * 60_000 });
+  }
   return discovered.recommended;
+}
+
+function supportsCustomTemperature(provider: LLMProvider, model: string): boolean {
+  return provider !== 'openai' || !/^(o\d|gpt-5|gpt-6)/i.test(model.trim());
+}
+
+function supportsReasoningEffort(provider: LLMProvider, model: string): boolean {
+  return provider === 'deepseek' && /reasoner|r1|think/i.test(model);
+}
+
+async function fetchOpenAICompat(
+  provider: LLMProvider,
+  apiKey: string,
+  body: Record<string, unknown>,
+  label: string
+): Promise<Response> {
+  const url = chatUrl(provider);
+  const payload: Record<string, unknown> = { ...body };
+  const send = () =>
+    fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
+      body: JSON.stringify(payload),
+      signal: AbortSignal.timeout(120_000),
+    });
+
+  let res = await send();
+  if (!res.ok && res.status === 400) {
+    const errText = await res.text();
+    let retried = false;
+    if (payload.temperature !== undefined && /temperature/i.test(errText)) {
+      delete payload.temperature;
+      retried = true;
+    }
+    if (payload.reasoning_effort !== undefined && /reasoning_effort/i.test(errText)) {
+      delete payload.reasoning_effort;
+      retried = true;
+    }
+    if (!retried) throw new Error(`${label} (${res.status}): ${errText}`);
+    res = await send();
+    if (!res.ok) throw new Error(`${label} (${res.status}): ${await res.text()}`);
+    return res;
+  }
+  if (!res.ok) throw new Error(`${label} (${res.status}): ${await res.text()}`);
+  return res;
 }
 
 // Live SSE / NDJSON streaming reader shared across all 4 providers
@@ -295,27 +361,35 @@ async function readStreamChunks(
   let full = '';
   let lastEmit = 0;
 
+  const handleLine = (rawLine: string) => {
+    const line = rawLine.trim();
+    if (!line) return;
+    const payload = line.startsWith('data:') ? line.slice(5).trim() : line;
+    if (!payload || payload === '[DONE]') return;
+    const delta = extractDelta(payload);
+    if (delta) {
+      full += delta;
+      if (onToken && Date.now() - lastEmit > 80) {
+        lastEmit = Date.now();
+        onToken(full);
+      }
+    }
+  };
+
   while (true) {
     const { done, value } = await reader.read();
     if (done) break;
     buf += decoder.decode(value, { stream: true });
     let idx = buf.indexOf('\n');
     while (idx !== -1) {
-      const line = buf.slice(0, idx).trim();
+      handleLine(buf.slice(0, idx));
       buf = buf.slice(idx + 1);
-      const payload = line.startsWith('data:') ? line.slice(5).trim() : line;
-      if (payload && payload !== '[DONE]') {
-        const delta = extractDelta(payload);
-        if (delta) {
-          full += delta;
-          if (onToken && Date.now() - lastEmit > 80) {
-            lastEmit = Date.now();
-            onToken(full);
-          }
-        }
-      }
       idx = buf.indexOf('\n');
     }
+  }
+  buf += decoder.decode();
+  for (const rem of buf.split('\n')) {
+    handleLine(rem);
   }
   onToken?.(full);
   return full;
@@ -399,35 +473,39 @@ async function invokeProviderStream(
 
   if (provider === 'gemini') {
     if (!apiKey) throw new Error('Gemini API key is not configured.');
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse&key=${encodeURIComponent(apiKey)}`;
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`;
     const parts: Array<Record<string, unknown>> = [
       ...imgs.map((img) => ({ inlineData: { mimeType: img.mimeType, data: img.base64 } })),
       { text: userPrompt },
     ];
     const res = await fetch(url, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
       body: JSON.stringify({
-        systemInstruction: { parts: [{ text: systemPrompt }] },
+        ...(systemPrompt && systemPrompt.trim() ? { systemInstruction: { parts: [{ text: systemPrompt }] } } : {}),
         contents: [{ role: 'user', parts }],
         generationConfig: { temperature: 0.2 },
       }),
+      signal: AbortSignal.timeout(120_000),
     });
     if (!res.ok) throw new Error(`Gemini API (${res.status}): ${await res.text()}`);
     const text = await readStreamChunks(
       res,
       (line) => {
+        let j: {
+          error?: { message?: string };
+          candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
+          usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
+        };
         try {
-          const j = JSON.parse(line) as {
-            candidates?: Array<{ content?: { parts?: Array<{ text?: string }> } }>;
-            usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number };
-          };
-          if (j.usageMetadata?.promptTokenCount) usage.inputTokens = j.usageMetadata.promptTokenCount;
-          if (j.usageMetadata?.candidatesTokenCount) usage.outputTokens = j.usageMetadata.candidatesTokenCount;
-          return j.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
+          j = JSON.parse(line);
         } catch {
           return '';
         }
+        if (j.error) throw new Error(`Gemini stream error: ${j.error.message || JSON.stringify(j.error)}`);
+        if (j.usageMetadata?.promptTokenCount) usage.inputTokens = j.usageMetadata.promptTokenCount;
+        if (j.usageMetadata?.candidatesTokenCount) usage.outputTokens = j.usageMetadata.candidatesTokenCount;
+        return j.candidates?.[0]?.content?.parts?.map((p) => p.text || '').join('') || '';
       },
       onToken
     );
@@ -458,28 +536,36 @@ async function invokeProviderStream(
         model,
         max_tokens: 8192,
         stream: true,
-        system: [{ type: 'text', text: systemPrompt, cache_control: { type: 'ephemeral' } }],
+        ...(systemPrompt && systemPrompt.trim()
+          ? { system: [{ type: 'text', text: systemPrompt, cache_control: { type: 'ephemeral' } }] }
+          : {}),
         messages: [{ role: 'user', content: userContent }],
       }),
+      signal: AbortSignal.timeout(120_000),
     });
     if (!res.ok) throw new Error(`Anthropic API (${res.status}): ${await res.text()}`);
     const text = await readStreamChunks(
       res,
       (line) => {
+        let j: {
+          type?: string;
+          error?: { message?: string };
+          delta?: { text?: string };
+          message?: { usage?: { input_tokens?: number; output_tokens?: number } };
+          usage?: { input_tokens?: number; output_tokens?: number };
+        };
         try {
-          const j = JSON.parse(line) as {
-            type?: string;
-            delta?: { text?: string };
-            message?: { usage?: { input_tokens?: number; output_tokens?: number } };
-            usage?: { input_tokens?: number; output_tokens?: number };
-          };
-          if (j.message?.usage?.input_tokens) usage.inputTokens = j.message.usage.input_tokens;
-          if (j.usage?.input_tokens) usage.inputTokens = j.usage.input_tokens;
-          if (j.usage?.output_tokens) usage.outputTokens = j.usage.output_tokens;
-          return j.type === 'content_block_delta' ? j.delta?.text || '' : '';
+          j = JSON.parse(line);
         } catch {
           return '';
         }
+        if (j.type === 'error' || j.error) {
+          throw new Error(`Anthropic stream error: ${j.error?.message || JSON.stringify(j.error || j)}`);
+        }
+        if (j.message?.usage?.input_tokens) usage.inputTokens = j.message.usage.input_tokens;
+        if (j.usage?.input_tokens) usage.inputTokens = j.usage.input_tokens;
+        if (j.usage?.output_tokens) usage.outputTokens = j.usage.output_tokens;
+        return j.type === 'content_block_delta' ? j.delta?.text || '' : '';
       },
       onToken
     );
@@ -498,36 +584,40 @@ async function invokeProviderStream(
             { type: 'text', text: userPrompt },
           ]
         : userPrompt;
-    const res = await fetch(chatUrl(provider), {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-      body: JSON.stringify({
+    const messages = [
+      ...(systemPrompt && systemPrompt.trim() ? [{ role: 'system', content: systemPrompt }] : []),
+      { role: 'user', content: userContent },
+    ];
+    const res = await fetchOpenAICompat(
+      provider,
+      apiKey,
+      {
         model,
-        temperature: 0.2,
-        ...(provider === 'deepseek' && { reasoning_effort: 'low' }), // 딥시크는 기본으로 길게 생각해 느리다
+        ...(supportsCustomTemperature(provider, model) ? { temperature: 0.2 } : {}),
+        ...(supportsReasoningEffort(provider, model) ? { reasoning_effort: 'low' } : {}),
         stream: true,
         stream_options: { include_usage: true },
-        messages: [
-          { role: 'system', content: systemPrompt },
-          { role: 'user', content: userContent },
-        ],
-      }),
-    });
-    if (!res.ok) throw new Error(`OpenAI API (${res.status}): ${await res.text()}`);
+        messages,
+      },
+      'OpenAI API'
+    );
     const text = await readStreamChunks(
       res,
       (line) => {
+        let j: {
+          error?: { message?: string };
+          choices?: Array<{ delta?: { content?: string } }>;
+          usage?: { prompt_tokens?: number; completion_tokens?: number };
+        };
         try {
-          const j = JSON.parse(line) as {
-            choices?: Array<{ delta?: { content?: string } }>;
-            usage?: { prompt_tokens?: number; completion_tokens?: number };
-          };
-          if (j.usage?.prompt_tokens) usage.inputTokens = j.usage.prompt_tokens;
-          if (j.usage?.completion_tokens) usage.outputTokens = j.usage.completion_tokens;
-          return j.choices?.[0]?.delta?.content || '';
+          j = JSON.parse(line);
         } catch {
           return '';
         }
+        if (j.error) throw new Error(`OpenAI stream error: ${j.error.message || JSON.stringify(j.error)}`);
+        if (j.usage?.prompt_tokens) usage.inputTokens = j.usage.prompt_tokens;
+        if (j.usage?.completion_tokens) usage.outputTokens = j.usage.completion_tokens;
+        return j.choices?.[0]?.delta?.content || '';
       },
       onToken
     );
@@ -545,27 +635,31 @@ async function invokeProviderStream(
         model,
         stream: true,
         messages: [
-          { role: 'system', content: systemPrompt },
+          ...(systemPrompt && systemPrompt.trim() ? [{ role: 'system', content: systemPrompt }] : []),
           userMsg,
         ],
       }),
+      signal: AbortSignal.timeout(120_000),
     });
     if (!res.ok) throw new Error(`Ollama (${res.status}): ${await res.text()}`);
     const text = await readStreamChunks(
       res,
       (line) => {
+        let j: {
+          error?: string;
+          message?: { content?: string };
+          prompt_eval_count?: number;
+          eval_count?: number;
+        };
         try {
-          const j = JSON.parse(line) as {
-            message?: { content?: string };
-            prompt_eval_count?: number;
-            eval_count?: number;
-          };
-          if (j.prompt_eval_count) usage.inputTokens = j.prompt_eval_count;
-          if (j.eval_count) usage.outputTokens = j.eval_count;
-          return j.message?.content || '';
+          j = JSON.parse(line);
         } catch {
           return '';
         }
+        if (j.error) throw new Error(`Ollama stream error: ${j.error}`);
+        if (j.prompt_eval_count) usage.inputTokens = j.prompt_eval_count;
+        if (j.eval_count) usage.outputTokens = j.eval_count;
+        return j.message?.content || '';
       },
       onToken
     );
@@ -584,7 +678,7 @@ async function invokeProviderStream(
       '<USER_REQUEST>',
       userPrompt,
       '</USER_REQUEST>',
-    ].join('\n');
+    ].join('\n').slice(0, 64_000);
 
     const args = ['--output-format', 'stream-json', '--disable-slash-commands'];
     if (model && model !== 'auto') args.push('--model', model);
@@ -606,52 +700,62 @@ async function invokeProviderStream(
       let stderrText = '';
       let lastEmit = 0;
       let streamError = '';
+      let timedOut = false;
+
+      const timer = setTimeout(() => {
+        timedOut = true;
+        child.kill('SIGTERM');
+        setTimeout(() => child.kill('SIGKILL'), 2000).unref();
+      }, 120_000);
+
+      const handleAgyLine = (rawLine: string) => {
+        const line = rawLine.trim();
+        if (!line) return;
+        try {
+          const ev = JSON.parse(line) as {
+            event?: string;
+            step_update?: {
+              step_type?: string;
+              text_delta?: string;
+              usage?: { input_tokens?: number; output_tokens?: number };
+            };
+            result?: {
+              status?: string;
+              response?: string;
+              error?: string;
+              usage?: { input_tokens?: number; output_tokens?: number };
+            };
+          };
+          if (ev.event === 'step_update' && ev.step_update?.step_type === 'agent_response') {
+            if (ev.step_update.text_delta) {
+              acc += ev.step_update.text_delta;
+              if (onToken && Date.now() - lastEmit > 80) {
+                lastEmit = Date.now();
+                onToken(acc);
+              }
+            }
+            if (ev.step_update.usage?.input_tokens) usage.inputTokens = ev.step_update.usage.input_tokens;
+            if (ev.step_update.usage?.output_tokens) usage.outputTokens = ev.step_update.usage.output_tokens;
+          } else if (ev.event === 'result' && ev.result) {
+            if (ev.result.response) finalResponse = ev.result.response;
+            if (ev.result.usage?.input_tokens) usage.inputTokens = ev.result.usage.input_tokens;
+            if (ev.result.usage?.output_tokens) usage.outputTokens = ev.result.usage.output_tokens;
+            if (ev.result.status && ev.result.status !== 'SUCCESS') {
+              streamError = ev.result.error || `Antigravity CLI status: ${ev.result.status}`;
+            }
+          }
+        } catch {
+          // ignore non-JSON diagnostic lines
+        }
+      };
 
       child.stdout.setEncoding('utf8');
       child.stdout.on('data', (chunk: string) => {
         buf += chunk;
         let idx = buf.indexOf('\n');
         while (idx !== -1) {
-          const line = buf.slice(0, idx).trim();
+          handleAgyLine(buf.slice(0, idx));
           buf = buf.slice(idx + 1);
-          if (line) {
-            try {
-              const ev = JSON.parse(line) as {
-                event?: string;
-                step_update?: {
-                  step_type?: string;
-                  text_delta?: string;
-                  usage?: { input_tokens?: number; output_tokens?: number };
-                };
-                result?: {
-                  status?: string;
-                  response?: string;
-                  error?: string;
-                  usage?: { input_tokens?: number; output_tokens?: number };
-                };
-              };
-              if (ev.event === 'step_update' && ev.step_update?.step_type === 'agent_response') {
-                if (ev.step_update.text_delta) {
-                  acc += ev.step_update.text_delta;
-                  if (onToken && Date.now() - lastEmit > 80) {
-                    lastEmit = Date.now();
-                    onToken(acc);
-                  }
-                }
-                if (ev.step_update.usage?.input_tokens) usage.inputTokens = ev.step_update.usage.input_tokens;
-                if (ev.step_update.usage?.output_tokens) usage.outputTokens = ev.step_update.usage.output_tokens;
-              } else if (ev.event === 'result' && ev.result) {
-                if (ev.result.response) finalResponse = ev.result.response;
-                if (ev.result.usage?.input_tokens) usage.inputTokens = ev.result.usage.input_tokens;
-                if (ev.result.usage?.output_tokens) usage.outputTokens = ev.result.usage.output_tokens;
-                if (ev.result.status && ev.result.status !== 'SUCCESS') {
-                  streamError = ev.result.error || `Antigravity CLI status: ${ev.result.status}`;
-                }
-              }
-            } catch {
-              // ignore non-JSON diagnostic lines
-            }
-          }
           idx = buf.indexOf('\n');
         }
       });
@@ -662,10 +766,17 @@ async function invokeProviderStream(
       });
 
       child.on('error', (err) => {
+        clearTimeout(timer);
         reject(new Error(`Antigravity CLI (${bin}) 실행 실패: ${err.message}`));
       });
 
       child.on('close', (code) => {
+        clearTimeout(timer);
+        if (buf.trim()) handleAgyLine(buf);
+        if (timedOut) {
+          reject(new Error('Antigravity CLI 실행 시간이 초과되었습니다 (120s).'));
+          return;
+        }
         const text = (acc || finalResponse).trim();
         if (onToken && text) onToken(text);
         if (streamError) {
@@ -781,7 +892,9 @@ export async function callLLMVision(
           model,
           max_tokens: 2048,
           // 단계마다 같은 시스템 프롬프트를 캐시해 입력 비용을 줄인다
-          system: [{ type: 'text', text: systemPrompt, cache_control: { type: 'ephemeral' } }],
+          ...(systemPrompt && systemPrompt.trim()
+            ? { system: [{ type: 'text', text: systemPrompt, cache_control: { type: 'ephemeral' } }] }
+            : {}),
           messages: [
             {
               role: 'user',
@@ -792,6 +905,7 @@ export async function callLLMVision(
             },
           ],
         }),
+        signal: AbortSignal.timeout(120_000),
       });
       if (!res.ok) throw new Error(`Anthropic Vision (${res.status}): ${await res.text()}`);
       const data = (await res.json()) as {
@@ -813,12 +927,12 @@ export async function callLLMVision(
 
     if (cfg.provider === 'gemini') {
       if (!apiKey) throw new Error('Gemini API key is not configured.');
-      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent?key=${encodeURIComponent(apiKey)}`;
+      const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
       const res = await fetch(url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
         body: JSON.stringify({
-          systemInstruction: { parts: [{ text: systemPrompt }] },
+          ...(systemPrompt && systemPrompt.trim() ? { systemInstruction: { parts: [{ text: systemPrompt }] } } : {}),
           contents: [
             {
               role: 'user',
@@ -830,6 +944,7 @@ export async function callLLMVision(
           ],
           generationConfig: { temperature: 0.2 },
         }),
+        signal: AbortSignal.timeout(120_000),
       });
       if (!res.ok) throw new Error(`Gemini Vision (${res.status}): ${await res.text()}`);
       const data = (await res.json()) as {
@@ -854,15 +969,15 @@ export async function callLLMVision(
 
     if (cfg.provider === 'openai' || cfg.provider === 'deepseek') {
       if (!apiKey) throw new Error(`${cfg.provider} API key is not configured.`);
-      const res = await fetch(chatUrl(cfg.provider), {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
-        body: JSON.stringify({
+      const res = await fetchOpenAICompat(
+        cfg.provider,
+        apiKey,
+        {
           model,
-          temperature: 0.2,
-          ...(cfg.provider === 'deepseek' && { reasoning_effort: 'low' }),
+          ...(supportsCustomTemperature(cfg.provider, model) ? { temperature: 0.2 } : {}),
+          ...(supportsReasoningEffort(cfg.provider, model) ? { reasoning_effort: 'low' } : {}),
           messages: [
-            { role: 'system', content: systemPrompt },
+            ...(systemPrompt && systemPrompt.trim() ? [{ role: 'system', content: systemPrompt }] : []),
             {
               role: 'user',
               content: [
@@ -871,9 +986,9 @@ export async function callLLMVision(
               ],
             },
           ],
-        }),
-      });
-      if (!res.ok) throw new Error(`OpenAI Vision (${res.status}): ${await res.text()}`);
+        },
+        'OpenAI Vision'
+      );
       const data = (await res.json()) as {
         choices?: Array<{ message?: { content?: string } }>;
         usage?: { prompt_tokens?: number; completion_tokens?: number };
@@ -900,10 +1015,11 @@ export async function callLLMVision(
           model,
           stream: false,
           messages: [
-            { role: 'system', content: systemPrompt },
+            ...(systemPrompt && systemPrompt.trim() ? [{ role: 'system', content: systemPrompt }] : []),
             { role: 'user', content: userPrompt, images: [imageBase64] },
           ],
         }),
+        signal: AbortSignal.timeout(120_000),
       });
       if (!res.ok) throw new Error(`Ollama Vision (${res.status}): ${await res.text()}`);
       const data = (await res.json()) as {
@@ -973,6 +1089,44 @@ function fuzzyReplace(code: string, search: string, replace: string): string | n
   return lines.join('\n');
 }
 
+function extractBalancedJsonSpan(raw: string): { value: unknown; end: number } | null {
+  let idx = raw.indexOf('{');
+  while (idx !== -1) {
+    let depth = 0;
+    let inString = false;
+    let escaped = false;
+    for (let i = idx; i < raw.length; i++) {
+      const ch = raw[i];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === '"') inString = false;
+        continue;
+      }
+      if (ch === '"') inString = true;
+      else if (ch === '{') depth++;
+      else if (ch === '}') {
+        depth--;
+        if (depth === 0) {
+          try {
+            return { value: JSON.parse(raw.slice(idx, i + 1)), end: i + 1 };
+          } catch {
+            break;
+          }
+        }
+      }
+    }
+    idx = raw.indexOf('{', idx + 1);
+  }
+  return null;
+}
+
+export function extractJsonObject<T = unknown>(raw: string): T {
+  const span = extractBalancedJsonSpan(raw);
+  if (!span) throw new Error('JSON object not found in LLM output');
+  return span.value as T;
+}
+
 export function parseEvolutionResponse(raw: string): GeneratedGenePayload {
   const jsonMatch = raw.match(/```json\b\s*([\s\S]*?)```/i);
   const codeMatch =
@@ -980,21 +1134,22 @@ export function parseEvolutionResponse(raw: string): GeneratedGenePayload {
     raw.match(/```(?:tsx|typescript|ts|jsx|javascript|js)\b\s*([\s\S]+)$/i);
 
   let payload: GeneratedGenePayload;
+  let afterJsonStart = 0;
   if (jsonMatch) {
-    const body = jsonMatch[1].trim();
-    payload = JSON.parse(body.slice(body.indexOf('{'), body.lastIndexOf('}') + 1)) as GeneratedGenePayload;
+    payload = extractJsonObject<GeneratedGenePayload>(jsonMatch[1]);
+    afterJsonStart = (jsonMatch.index || 0) + jsonMatch[0].length;
   } else {
-    const start = raw.indexOf('{');
-    const end = raw.lastIndexOf('}');
-    if (start === -1 || end === -1) throw new Error('JSON metadata block not found in LLM output');
-    payload = JSON.parse(raw.slice(start, end + 1)) as GeneratedGenePayload;
+    const span = extractBalancedJsonSpan(raw);
+    if (!span) throw new Error('JSON metadata block not found in LLM output');
+    payload = span.value as GeneratedGenePayload;
+    afterJsonStart = span.end;
   }
 
   if (codeMatch && codeMatch[1].trim()) {
     payload.code = codeMatch[1].trim();
   } else if (!payload.code?.trim()) {
     // Fallback 1: untagged ``` code fence after the JSON block
-    const afterJson = jsonMatch ? raw.slice((jsonMatch.index || 0) + jsonMatch[0].length) : raw;
+    const afterJson = raw.slice(afterJsonStart);
     const genericFence = afterJson.match(/```\s*\n([\s\S]*?)(?:```|$)/);
     if (genericFence && /export\s+default|import\s+React/.test(genericFence[1])) {
       payload.code = genericFence[1].trim();
@@ -1048,9 +1203,10 @@ export async function classifyItems(
       `${instruction ? `Instruction: ${instruction}\n` : ''}Tabs:\n${JSON.stringify(items)}`,
       { operation: 'classify', label: 'tabs' }
     );
-    const s = text.indexOf('{');
-    const e = text.lastIndexOf('}');
-    if (s !== -1 && e !== -1) return { ...heuristicClassify(items), ...JSON.parse(text.slice(s, e + 1)) };
+    const parsed = extractBalancedJsonSpan(text);
+    if (parsed && parsed.value && typeof parsed.value === 'object') {
+      return { ...heuristicClassify(items), ...(parsed.value as Record<string, string>) };
+    }
   } catch {
     // instant fallback
   }
@@ -1093,8 +1249,13 @@ function bumpPatch(version: string): string {
   return parts.join('.');
 }
 
-const PLANNER_SYSTEM_PROMPT = `You are the Product Designer & Architect inside "Emergent Browser".
-Before writing production React code, produce a concise Mini-PRD and a clean visual HTML/CSS mockup so the user can review and approve the design first.
+const PLANNER_SYSTEM_PROMPT = `You are the Product Designer & Architect inside "Swann Browser", a calm, distraction-free, self-evolving browser with the swann.kr floating-frame design system.
+Before writing production React/Web code, understand the user's REAL underlying purpose (why they want this, what friction it removes, and what "actually working" looks like on screen) and produce a concise Mini-PRD + clean visual HTML/CSS mockup.
+
+PURPOSE & QUALITY CHECKS:
+- Focus/reading Web Genes must hide empty sidebar wrappers (not just inner lists) and center/expand the main content.
+- Collapsible rails must collapse the host rail (0px) so the webpage expands, and work with the top-bar toggle.
+- Visuals must follow swann.kr: clean --surface cards, 1px solid --border, muted metadata, black primary pill buttons, zero AI-slop gradients or hype badges.
 
 Output TWO fenced blocks:
 1) A \`\`\`json block (Mini-PRD):
@@ -1219,10 +1380,7 @@ export async function planEvolution(
 
     const jsonMatch = raw.match(/```json\b\s*([\s\S]*?)```/i);
     const htmlMatch = raw.match(/```html\b\s*([\s\S]*?)```/i);
-    const jsonBody = jsonMatch
-      ? jsonMatch[1].trim()
-      : raw.slice(raw.indexOf('{'), raw.lastIndexOf('}') + 1);
-    const meta = JSON.parse(jsonBody) as Partial<EvolutionPlan>;
+    const meta = extractJsonObject<Partial<EvolutionPlan>>(jsonMatch ? jsonMatch[1] : raw);
 
     const extendsGene =
       existing || existingGenes.find((g) => g.manifest.id === (meta as { extendsGeneId?: string }).extendsGeneId);
@@ -1245,6 +1403,26 @@ export async function planEvolution(
   }
 }
 
+function matchDirectTabBarSwitch(prompt: string): TabBarMode | null {
+  const p = (prompt || '').trim();
+  if (!p) return null;
+  const hasCustomFeatureRequest = /(검색|그룹|분류|메모리|자동\s*정리|추가|개선|수정|접기|펼치|테마|색상|다크|라이트|커스텀)/i.test(p);
+  if (hasCustomFeatureRequest) return null;
+  if (
+    /(수직\s*탭|세로\s*탭|사이드\s*탭|왼쪽\s*탭|vertical\s*tab)/i.test(p) &&
+    /(전환|바꿔|바꾸|변경|켜|사용|보여|쓰고|모드|해줘|switch|enable|use)/i.test(p)
+  ) {
+    return 'vertical';
+  }
+  if (
+    /(상단\s*탭|가로\s*탭|위쪽\s*탭|기본\s*탭|top\s*tab|horizontal\s*tab)/i.test(p) &&
+    /(전환|바꿔|바꾸|변경|켜|돌려|복원|사용|보여|모드|해줘|switch|restore|use)/i.test(p)
+  ) {
+    return 'top';
+  }
+  return null;
+}
+
 export async function evolveGene(
   req: EvolutionRequest,
   onProgress: (p: EvolutionProgress) => void
@@ -1256,6 +1434,25 @@ export async function evolveGene(
     : undefined;
 
   onProgress({ stage: 'planning', message: 'Analyzing intent & browser capabilities...' });
+
+  if (!existing) {
+    const directMode = matchDirectTabBarSwitch(req.prompt);
+    if (directMode) {
+      const saved = saveTabBarMode(directMode);
+      if (saved === 'top') {
+        for (const g of existingGenes) {
+          if (g.manifest.enabled && g.manifest.slots.hide?.includes('tab-strip')) {
+            await toggleGene(g.manifest.id, false);
+          }
+        }
+      }
+      onProgress({
+        stage: 'done',
+        message: saved === 'vertical' ? '수직 탭바로 전환했습니다.' : '상단 탭바로 전환했습니다.',
+      });
+      return { ok: true, action: 'shell', tabBarMode: saved };
+    }
+  }
 
   // CRITICAL: If user selected a real provider (anthropic/gemini/openai) but API key is missing or couldn't decrypt
   // (e.g. macOS Keychain mismatch between dev Electron and packaged Emergent.app), NEVER silently fall back to Demo!
@@ -1413,8 +1610,20 @@ export async function evolveGene(
           prompt: req.prompt,
           updatedAt: new Date().toISOString(),
         });
+        let nextTabMode: TabBarMode | undefined;
+        const requestedTabMode = (payload.shell as { tabBarMode?: TabBarMode }).tabBarMode;
+        if (requestedTabMode === 'top' || requestedTabMode === 'vertical') {
+          nextTabMode = saveTabBarMode(requestedTabMode);
+          if (nextTabMode === 'top') {
+            for (const g of existingGenes) {
+              if (g.manifest.enabled && g.manifest.slots.hide?.includes('tab-strip')) {
+                await toggleGene(g.manifest.id, false);
+              }
+            }
+          }
+        }
         onProgress({ stage: 'done', message: `Tier 2 shell updated: ${savedShell.themeName}` });
-        return { ok: true, action: 'shell', shellOverride: savedShell, usedDemo: false };
+        return { ok: true, action: 'shell', shellOverride: savedShell, tabBarMode: nextTabMode, usedDemo: false };
       }
 
       if (payload.action === 'delete') {

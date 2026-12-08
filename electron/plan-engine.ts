@@ -2,7 +2,7 @@
 //  - 일반(컨센서스) 계획: LLM이 평소 세우는 무난한 계획 한 개
 //  - 창발 계획: 서로 다른 관점의 뻔한 계획들을 모으고, 거기 깔린 숨은 전제를 깨는 후보 2개를 만들어 하나를 고른다(ask-engine과 같은 방식)
 // shortcut: 임베딩 거리로 뻔한 계획과의 거리를 재지 않고 심사 호출 하나로 고른다. 계획 단계에 임베딩 비용·시간을 쓰지 않으려고.
-import { callLLM } from './llm';
+import { callLLM, extractJsonObject } from './llm';
 import type { WorkPlan } from '../shared/types';
 
 const ENV = `[실행 환경] 브라우저 에이전트가 한 단계씩 페이지를 읽고 클릭·입력·이동한다. 사용자의 로그인 상태를 그대로 쓰고, 숨은 창에서(화면을 건드리지 않고) 하거나 사용자가 보는 탭에서 할 수 있다. 결제·삭제·전송은 사용자 승인을 거친다. 사람 확인(캡차)은 사용자에게 넘긴다. 에이전트는 한 번에 한 동작만 하므로 단계는 짧고 구체적이어야 한다.`;
@@ -24,9 +24,11 @@ const STRATEGIES: Array<[string, string]> = [
 const today = () => new Date().toISOString().slice(0, 10);
 
 function parseJson<T>(raw: string): T {
-  const m = raw.match(/\{[\s\S]*\}/);
-  if (!m) throw new Error('모델 응답을 해석하지 못했어요');
-  return JSON.parse(m[0]) as T;
+  try {
+    return extractJsonObject<T>(raw);
+  } catch {
+    throw new Error('모델 응답을 해석하지 못했어요');
+  }
 }
 
 function toPlan(raw: string): WorkPlan {
@@ -96,7 +98,7 @@ export async function emergentPlan(goal: string, history: string): Promise<WorkP
   )
     .filter((r): r is PromiseFulfilledResult<WorkPlan> => r.status === 'fulfilled')
     .map((r) => r.value);
-  if (cands.length === 0) throw new Error('창발 계획을 만들지 못했어요');
+  if (cands.length === 0) throw new Error('Swann Engine 계획을 만들지 못했어요');
   if (cands.length === 1) return cands[0];
 
   // 둘 중 실행 가능하면서 뻔한 계획과 더 다른 쪽

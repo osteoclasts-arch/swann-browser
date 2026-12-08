@@ -1,6 +1,6 @@
-# Emergent Browser — Community Gene Gallery
+# Swann Browser — Community Gene Gallery
 
-Ready-to-import `.gene.json` bundles (`emergent-gene-v1`) designed for **Emergent Browser**. Every Gene runs inside an opaque `null`-origin `<iframe sandbox="allow-scripts">`, uses React-only code with zero external imports, and adapts automatically to Liquid Glass & Tier 2 themes via CSS custom properties.
+Ready-to-import `.gene.json` bundles (`emergent-gene-v1`) designed for **Swann Browser**. Every Gene runs inside an opaque `null`-origin `<iframe sandbox="allow-scripts">`, uses React-only code with zero external imports, and adapts automatically to Liquid Glass & Tier 2 themes via CSS custom properties.
 
 ## Available Genes
 
@@ -12,7 +12,7 @@ Ready-to-import `.gene.json` bundles (`emergent-gene-v1`) designed for **Emergen
 
 ## How to Import a Gene
 
-1. Open **Emergent Browser** and click **Studio** in the top bar.
+1. Open **Swann Browser** and click **Studio** in the top bar.
 2. Open the **Import Gene** panel and select (or paste) any `.gene.json` file from this folder.
 3. Review the **Static Security Audit** summary (`auditGeneBundle`) and click **Import**.
 4. Your Gene compiles via `esbuild`, commits a snapshot to your local **Git Time Machine**, and hot-mounts immediately.

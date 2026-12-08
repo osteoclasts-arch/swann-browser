@@ -1,10 +1,11 @@
 # Swann Browser (스완 브라우저)
 
-**Now with a Site Agent side panel and the SWANN Emergent Idea Machine built into the engine.**
+**Powered by Swann Engine — Self-evolving macOS agent browser connected seamlessly with KANT (iPhone).**
 
-**The Self-Evolving, Physically-Sandboxed Super-Agentic Browser — Vibe-code live browser UI, websites, autonomous web agents, and macOS hardware in real time.**
+> **스완 브라우저 (Swann Browser)** — 말 한마디로 브라우저 UI와 웹사이트 화면을 즉시 진화시키고, 백그라운드 자율 웹 에이전트·맥 앱 제어·아이폰 KANT 원격 연동까지 물리 샌드박스와 Git 타임머신 위에서 안전하게 실행하는 로컬 우선(Local-First) 오픈소스 브라우저입니다.
+> 내부에서는 **Swann Engine**이 매 요청에 맞는 최적의 워크플로우를 탐색합니다.
 
-> **스완 브라우저 (Swann Browser)** — 브라우저 UI, 실시간 웹페이지 DOM, 자율 웹 에이전트, 그리고 macOS 블루투스·오디오 하드웨어까지 자연어로 즉시 진화시키고, 물리 샌드박스와 Git 타임머신으로 안전하게 격리하는 로컬 우선(Local-First) 오픈소스 브라우저입니다.
+- Website: [swann.kr/browser](https://swann.kr/browser) · Ecosystem: [swann.kr](https://swann.kr)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-6366f1.svg)](LICENSE)
 [![Platform: macOS](https://img.shields.io/badge/Platform-macOS-000000.svg)](#quick-start)
@@ -124,8 +125,8 @@ AI-generated UI and community-shared `.gene.json` bundles are treated as **untru
 ### Run Locally
 
 ```bash
-git clone https://github.com/your-org/emergent-browser.git
-cd emergent-browser
+git clone https://github.com/osteoclasts-arch/swann-browser.git
+cd swann-browser
 npm install
 npm start
 ```
@@ -155,9 +156,9 @@ npm run dist:mac
 Swann Browser is **100% local-first**—no account, no telemetry, no mandatory cloud proxy.
 
 - **Bring Your Own Key (BYOK):** Configure **Google Gemini**, **Anthropic Claude**, **OpenAI**, or **Ollama** (local open-weight models) directly in **Studio → Settings**.
-- **Auto-Latest Model Discovery:** Select `auto` and Emergent dynamically queries your provider's live model catalog to pick the newest flagship model automatically.
+- **Auto-Latest Model Discovery:** Select `auto` and Swann Browser dynamically queries your provider's live model catalog to pick the newest flagship model automatically.
 - **macOS Keychain Encryption:** API keys are encrypted at rest via Electron `safeStorage` (macOS Keychain)—never stored in plaintext when Keychain encryption is available.
-- **Zero-Key Demo Mode:** Want to explore first? Emergent works out of the box with a built-in Demo Mode before you even paste an API key.
+- **Zero-Key Demo Mode:** Want to explore first? Swann Browser works out of the box with a built-in Demo Mode before you even paste an API key.
 
 ---
 
@@ -165,7 +166,7 @@ Swann Browser is **100% local-first**—no account, no telemetry, no mandatory c
 
 Try these directly inside the **Ask agents** bar (`⌘⇧A` / Sparkle capsule):
 
-| Showcase | What You Ask (or Click) | What Emergent Builds Live |
+| Showcase | What You Ask (or Click) | What Swann Browser Builds Live |
 | :--- | :--- | :--- |
 | **1. Vertical Project Tabs** | *"Too many tabs. Build a left vertical tab bar that auto-clusters tabs by project."* | Compiles and mounts a sandboxed `left-rail` React Gene using `sdk.ai.classify` + `sdk.tabs`, hiding the default top strip on demand. |
 | **2. Web DOM Element Picker** | Click **Pick Web** (`⌘⇧D`) or right-click any element → *AI Evolve* and say *"Hide this recommendation sidebar permanently."* | Extracts the exact CSS selector and hostname, then generates a live **Web Gene** injected automatically whenever you visit that site. |
@@ -183,7 +184,7 @@ Browse ready-to-import `.gene.json` bundles in [`genes-gallery/`](genes-gallery/
 - [`reading-progress-web.gene.json`](genes-gallery/reading-progress-web.gene.json) — Live Web Gene adding a translucent top scroll-progress bar to every webpage + active reading indicator (`bottom-bar`).
 - [`tab-word-counter.gene.json`](genes-gallery/tab-word-counter.gene.json) — Active-tab word count, character count, and estimated reading time card (`right-rail`).
 
-Import any bundle in **Studio → Import Gene**—Emergent runs a static security audit before mounting it.
+Import any bundle in **Studio → Import Gene**—Swann Browser runs a static security audit before mounting it.
 
 ---
 

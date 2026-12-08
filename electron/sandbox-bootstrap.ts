@@ -73,8 +73,13 @@ class SandboxErrorBoundary extends React.Component<
 
 let setTabsGlobal: ((s: { tabs: unknown[]; activeTabId: string }) => void) | null = null;
 let mountedRoot: ReactDOM.Root | null = null;
+let activeResizeObserver: ResizeObserver | null = null;
 
 function mountGene(init: InitPayload) {
+  if (activeResizeObserver) {
+    activeResizeObserver.disconnect();
+    activeResizeObserver = null;
+  }
   applyCssVars(init.cssVars || {});
 
   let Component: React.ComponentType<{ sdk: unknown }>;
@@ -190,6 +195,21 @@ function mountGene(init: InitPayload) {
         showToast: (msg: string) => rpc('ui.showToast', [msg]),
         openEvolution: (existingGeneId?: string) =>
           rpc('ui.openEvolution', [existingGeneId || init.geneId]),
+        setRailWidth: (width: number | null) => {
+          window.parent.postMessage(
+            { __emergent: true, type: 'railResize', width },
+            '*'
+          );
+          return rpc('ui.setRailWidth', [width]);
+        },
+        setRailCollapsed: (collapsed: boolean, collapsedWidth = 0) => {
+          const width = collapsed ? collapsedWidth : null;
+          window.parent.postMessage(
+            { __emergent: true, type: 'railResize', collapsed, width },
+            '*'
+          );
+          return rpc('ui.setRailWidth', [width]);
+        },
         registerCommand: (id: string, label: string, handler: () => unknown | Promise<unknown>) => {
           const fullId = `${init.geneId}:${id}`;
           commandHandlers.set(fullId, handler);
@@ -221,15 +241,29 @@ function mountGene(init: InitPayload) {
   }
   mountedRoot.render(React.createElement(Wrapper));
 
-  // Auto-report content height to parent for dynamic bars/widgets
+  // Auto-report content height (and explicit narrow width on html/body) to parent
+  let lastReportedWidth: string | null = null;
   const ro = new ResizeObserver(() => {
     const h = container.scrollHeight || container.getBoundingClientRect().height;
     window.parent.postMessage({ __emergent: true, type: 'resize', height: Math.ceil(h) }, '*');
+    const explicitW = document.documentElement.style.width || document.body.style.width;
+    if (explicitW !== lastReportedWidth) {
+      lastReportedWidth = explicitW;
+      const px = explicitW.endsWith('px') ? parseFloat(explicitW) : NaN;
+      if (!Number.isNaN(px) && px >= 0 && px < 200) {
+        window.parent.postMessage({ __emergent: true, type: 'railResize', collapsed: true, width: px }, '*');
+      } else if (explicitW === '' || (!Number.isNaN(px) && px >= 200)) {
+        window.parent.postMessage({ __emergent: true, type: 'railResize', collapsed: false, width: null }, '*');
+      }
+    }
   });
+  activeResizeObserver = ro;
   ro.observe(container);
+  ro.observe(document.documentElement);
 }
 
 window.addEventListener('message', async (ev) => {
+  if (ev.source !== window.parent) return;
   const msg = ev.data;
   if (!msg || !msg.__emergent) return;
 

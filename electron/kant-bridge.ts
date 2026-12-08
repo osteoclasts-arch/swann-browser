@@ -16,6 +16,7 @@ import { app, BrowserWindow, dialog, powerMonitor, powerSaveBlocker } from 'elec
 import QRCode from 'qrcode';
 import { isHumanCheckPage } from './web-agent';
 import { jobContext, type JobInputFile, type PhoneAskOpts } from './computer-control';
+import { getLLMConfig, getResolvedApiKey } from './store';
 import type { MacCursor } from '../shared/types';
 
 const RELAY = process.env.SWANN_KANT_RELAY || 'https://vnjcnqegufqpwetomxnj.supabase.co/functions/v1/relay';
@@ -220,14 +221,40 @@ function collectNetInterfaces(): { macs: string[]; ips: string[]; broadcasts: st
   return { macs: macs.slice(0, 6), ips: ips.slice(0, 6), broadcasts: broadcasts.slice(0, 6) };
 }
 
+const isValidMac = (mac: string): boolean =>
+  typeof mac === 'string' && /^(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}$|^[0-9a-f]{12}$/i.test(mac.trim());
+
+const isValidIpv4 = (ip: string): boolean => {
+  if (typeof ip !== 'string') return false;
+  const parts = ip.trim().split('.');
+  if (parts.length !== 4) return false;
+  if (!parts.every((o) => /^\d{1,3}$/.test(o) && Number(o) >= 0 && Number(o) <= 255)) return false;
+  return ip.trim() !== '0.0.0.0';
+};
+
+function resolveJobDir(jobId: string): string {
+  const clean = String(jobId || '').replace(/[^a-zA-Z0-9._-]/g, '_');
+  if (!clean || clean === '.' || clean === '..') {
+    throw new Error('Invalid job ID');
+  }
+  const root = path.resolve(os.tmpdir(), 'swann-kant');
+  const resolved = path.resolve(root, clean);
+  if (!resolved.startsWith(root + path.sep)) {
+    throw new Error('Invalid job directory');
+  }
+  return resolved;
+}
+
 function sendWolPacket(mac: string, targets: string[]): void {
+  if (!isValidMac(mac)) return;
   const hex = mac.replace(/[^0-9a-f]/gi, '');
   if (hex.length !== 12) return;
   const macBuf = Buffer.from(hex, 'hex');
   const packet = Buffer.alloc(102);
   packet.fill(0xff, 0, 6);
   for (let i = 0; i < 16; i++) macBuf.copy(packet, 6 + i * 6);
-  const dests = Array.from(new Set(['255.255.255.255', ...targets.filter(Boolean)]));
+  const validTargets = targets.map((t) => String(t || '').trim()).filter(isValidIpv4);
+  const dests = Array.from(new Set(['255.255.255.255', ...validTargets]));
   const sock = dgram.createSocket('udp4');
   sock.once('error', () => {
     try { sock.close(); } catch { /* ignore */ }
@@ -458,8 +485,10 @@ async function loop(): Promise<void> {
       }
       if (Array.isArray(wakePeers)) {
         for (const peer of wakePeers) {
-          const targets = [...(peer.broadcasts || []), ...(peer.ips || [])];
-          for (const mac of peer.macs || []) sendWolPacket(mac, targets);
+          const targets = [...(peer.broadcasts || []), ...(peer.ips || [])].filter(isValidIpv4);
+          for (const mac of peer.macs || []) {
+            if (isValidMac(mac)) sendWolPacket(mac, targets);
+          }
         }
       }
 
@@ -492,13 +521,13 @@ async function loop(): Promise<void> {
 async function downloadInputFiles(jobId: string, refs?: InputFileRef[]): Promise<{ jobDir?: string; files: JobInputFile[] }> {
   if (!refs?.length) return { files: [] };
   const key = readKey();
-  const jobDir = path.join(os.tmpdir(), 'swann-kant', jobId);
+  const jobDir = resolveJobDir(jobId);
   fs.mkdirSync(jobDir, { recursive: true });
   const files: JobInputFile[] = [];
   for (const ref of refs) {
     const safeName = path.basename(String(ref.name || 'attachment')).replace(/[\\/:\0]/g, '_').slice(0, 120) || 'attachment';
     const dest = path.join(jobDir, safeName);
-    const r = await fetch(`${RELAY}/mac/file/${ref.id}`, {
+    const r = await fetch(`${RELAY}/mac/file/${encodeURIComponent(String(ref.id || ''))}`, {
       method: 'GET',
       headers: { 'x-mac-key': key },
       signal: AbortSignal.timeout(120_000),
@@ -518,7 +547,7 @@ async function uploadFile(jobId: string, file: string): Promise<string> {
   const st = fs.statSync(file);
   if (!st.isFile()) throw new Error('파일이 아니에요(폴더는 보낼 수 없어요).');
   if (st.size > MAX_FILE) throw new Error('25MB보다 큰 파일은 아직 보낼 수 없어요.');
-  const r = await fetch(`${RELAY}/mac/file/${jobId}`, {
+  const r = await fetch(`${RELAY}/mac/file/${encodeURIComponent(String(jobId || ''))}`, {
     method: 'POST',
     headers: { 'x-mac-key': readKey(), 'x-file-name': encodeURIComponent(path.basename(file)) },
     body: fs.readFileSync(file),
@@ -548,7 +577,7 @@ export async function sendToPhone(files: string[], note = ''): Promise<string> {
   } catch (e) {
     out = { ok: false, result: e instanceof Error ? e.message : String(e) };
   }
-  await call(`/mac/result/${id}`, out);
+  await call(`/mac/result/${encodeURIComponent(String(id || ''))}`, out);
   if (!out.ok) throw new Error(out.result);
   if (!files.length) return '아이폰 KANT로 보냈어요.';
   return `${files.map((f) => path.basename(f)).join(', ')} 을(를) KANT로 보냈어요.`;
@@ -557,7 +586,8 @@ export async function sendToPhone(files: string[], note = ''): Promise<string> {
 /** 폰 KANT 채팅에 보안 입력 카드(인증번호·비밀번호·본인인증 확인)를 띄우고 답이 올 때까지 기다린다. */
 async function askPhone(jobId: string, opts: PhoneAskOpts): Promise<string> {
   const ttl = Math.min(600, Math.max(30, opts.ttlSeconds ?? 300));
-  await call(`/mac/ask/${jobId}`, {
+  const encodedJobId = encodeURIComponent(String(jobId || ''));
+  await call(`/mac/ask/${encodedJobId}`, {
     title: opts.title,
     prompt: opts.prompt ?? (opts.options?.length ? '원하는 방법을 골라 주세요.' : '인증번호를 입력해 주세요.'),
     placeholder: opts.placeholder ?? (opts.options?.length ? '' : '인증번호'),
@@ -568,10 +598,11 @@ async function askPhone(jobId: string, opts: PhoneAskOpts): Promise<string> {
   });
   const deadline = Date.now() + (ttl + 15) * 1000;
   while (Date.now() < deadline) {
-    const res = (await call(`/mac/reply/${jobId}`, {})) as { reply?: string; waiting?: boolean; canceled?: boolean; expired?: boolean };
+    const res = (await call(`/mac/reply/${encodedJobId}`, {})) as { reply?: string; waiting?: boolean; canceled?: boolean; expired?: boolean };
     if (res.canceled) throw new Error('사용자가 인증을 취소했어요.');
     if (res.expired) throw new Error('인증 입력 시간이 만료되었어요.');
     if (typeof res.reply === 'string') return res.reply;
+    await new Promise((r) => setTimeout(r, 400));
   }
   throw new Error('인증 입력 시간이 만료되었어요.');
 }
@@ -658,7 +689,7 @@ async function handle(job: Job): Promise<void> {
   if (canceled) return;   // 서버가 이미 status='canceled'로 둔 상태이므로 결과 덮어쓰기를 건너뛴다
   for (let i = 0; i < 3; i++) {
     try {
-      await call(`/mac/result/${job.id}`, out);
+      await call(`/mac/result/${encodeURIComponent(String(job.id || ''))}`, out);
       return;
     } catch {
       await new Promise((r) => setTimeout(r, 5_000));
@@ -669,6 +700,7 @@ async function handle(job: Job): Promise<void> {
 /** 폰이 보고 있는 동안만 화면(0.4초)과 AI 커서 좌표를 보내고, 응답의 watch / steer / canceled를 즉시 반영한다. */
 async function stream(id: string, live: LiveStreamState, onCanceled: () => void): Promise<void> {
   let watch = false;
+  const encodedId = encodeURIComponent(String(id || ''));
   while (live.running) {
     const frame: string = watch && live.capture ? await live.capture().catch(() => '') : '';
     const nextProgress = live.progress && live.progress !== live.sentProgress ? live.progress : '';
@@ -677,7 +709,7 @@ async function stream(id: string, live: LiveStreamState, onCanceled: () => void)
     if (nextProgress) payload.progress = nextProgress;
     if (live.cursor && (watch || live.cursorDirty)) payload.cursor = live.cursor;
     try {
-      const res = (await call(`/mac/frame/${id}`, payload)) as { watch?: boolean; steer?: string; canceled?: boolean };
+      const res = (await call(`/mac/frame/${encodedId}`, payload)) as { watch?: boolean; steer?: string; canceled?: boolean };
       if (nextProgress) live.sentProgress = nextProgress;
       live.cursorDirty = false;
       if (res.canceled === true) {
@@ -699,22 +731,44 @@ async function stream(id: string, live: LiveStreamState, onCanceled: () => void)
 
 /** 로그인 셸로 띄운다: Finder에서 켠 앱에는 python3의 PATH가 없을 수 있다. 검색은 이 브라우저가 맡도록 로컬 주소를 넘긴다. */
 export async function research(goal: string, onCancel?: (fn: () => void) => void): Promise<Run> {
-  if (!fs.existsSync(RESEARCH)) return { ok: false, result: `리서치 엔진을 찾지 못했어요: ${RESEARCH}` };
+  const researchPath = path.resolve(RESEARCH);
+  const st = fs.statSync(researchPath, { throwIfNoEntry: false });
+  if (!st?.isFile() || path.extname(researchPath) !== '.py') {
+    return { ok: false, result: `리서치 엔진을 찾지 못했어요: ${researchPath}` };
+  }
   const token = crypto.randomBytes(16).toString('hex');
+  const expectedTokenBuf = Buffer.from(token, 'utf8');
   const server = http.createServer(async (req, res) => {
     const u = new URL(req.url || '/', 'http://127.0.0.1');
-    if (u.pathname !== '/search' || u.searchParams.get('t') !== token) return void res.writeHead(403).end();
+    const supplied = u.searchParams.get('t') || '';
+    const suppliedBuf = Buffer.from(supplied, 'utf8');
+    if (
+      u.pathname !== '/search' ||
+      suppliedBuf.length !== expectedTokenBuf.length ||
+      !crypto.timingSafeEqual(suppliedBuf, expectedTokenBuf)
+    ) {
+      return void res.writeHead(403).end();
+    }
     const hits = await browserSearch(u.searchParams.get('q') || '').catch(() => []);
     res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify(hits));
   });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   const port = (server.address() as { port: number }).port;
+  const cfg = getLLMConfig();
+  const activeKey = getResolvedApiKey();
+  const providerEnv: Record<string, string> = {};
+  if (activeKey) {
+    if (cfg.provider === 'deepseek') providerEnv.DEEPSEEK_API_KEY = activeKey;
+    else if (cfg.provider === 'openai') providerEnv.OPENAI_API_KEY = activeKey;
+    else if (cfg.provider === 'anthropic') providerEnv.ANTHROPIC_API_KEY = activeKey;
+    else if (cfg.provider === 'gemini') providerEnv.GEMINI_API_KEY = activeKey;
+  }
   try {
     return await new Promise((resolve) => {
       // 검색이 한 번에 하나씩이라 자료 모으는 시간을 넉넉히 준다
-      const p = spawn('/bin/zsh', ['-lc', 'PATH="/opt/homebrew/bin:$PATH" python3 "$0" --deep --budget 45 "$1"', RESEARCH, goal], {
-        cwd: path.dirname(RESEARCH),
-        env: { ...process.env, ...deps!.env(), SWANN_SEARCH_URL: `http://127.0.0.1:${port}/search?t=${token}` },
+      const p = spawn('/bin/zsh', ['-lc', 'PATH="/opt/homebrew/bin:$PATH" python3 "$0" --deep --budget 45 "$1"', researchPath, goal], {
+        cwd: path.dirname(researchPath),
+        env: { ...process.env, ...providerEnv, ...(deps?.env() || {}), SWANN_SEARCH_URL: `http://127.0.0.1:${port}/search?t=${token}` },
       });
       onCancel?.(() => p.kill());
       let out = '', err = '';

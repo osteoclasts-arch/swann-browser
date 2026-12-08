@@ -155,8 +155,9 @@ export async function toggleBluetoothDeviceConnection(
   if (process.platform !== 'darwin') {
     return { ok: false, message: 'macOS 전용 기능입니다.' };
   }
-  const needle = nameOrAddress.trim().toLowerCase();
-  if (!needle) return { ok: false, message: '기기 이름 또는 주소를 지정해 주세요.' };
+  const rawInput = nameOrAddress.trim();
+  const needle = rawInput.toLowerCase();
+  if (!needle || rawInput.startsWith('-')) return { ok: false, message: '기기 이름 또는 주소를 지정해 주세요.' };
 
   const blueutil = await findBlueutil();
   if (blueutil) {
@@ -166,7 +167,11 @@ export async function toggleBluetoothDeviceConnection(
         d.address.toLowerCase() === needle ||
         d.name.toLowerCase().includes(needle)
     );
-    const targetAddr = match?.address || nameOrAddress;
+    const targetAddr = (match?.address || rawInput).trim();
+    const isBtMac = /^(?:[0-9a-f]{2}[:-]){5}[0-9a-f]{2}$|^[0-9a-f]{12}$/i.test(targetAddr);
+    if (!targetAddr || targetAddr.startsWith('-') || (!match && !isBtMac)) {
+      return { ok: false, message: '유효하지 않은 블루투스 기기 이름 또는 MAC 주소입니다.' };
+    }
     try {
       await runCmd(blueutil, [action === 'disconnect' ? '--disconnect' : '--connect', targetAddr]);
       return {
@@ -291,9 +296,13 @@ export async function setMacAudio(opts: {
 
 export async function runMacShortcut(name: string): Promise<{ ok: boolean; output?: string; error?: string }> {
   if (process.platform !== 'darwin') return { ok: false, error: 'macOS 전용 기능입니다.' };
+  const cleanName = name.trim();
+  if (!cleanName || cleanName.startsWith('-')) {
+    return { ok: false, error: '유효하지 않은 단축어 이름입니다.' };
+  }
   try {
-    const output = await runCmd('/usr/bin/shortcuts', ['run', name], 20_000);
-    return { ok: true, output: output || `"${name}" 단축어 실행 완료` };
+    const output = await runCmd('/usr/bin/shortcuts', ['run', '--', cleanName], 20_000);
+    return { ok: true, output: output || `"${cleanName}" 단축어 실행 완료` };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }

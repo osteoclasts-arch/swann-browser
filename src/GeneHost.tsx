@@ -14,9 +14,30 @@ export interface RegisteredGeneCommand {
 
 const globalBusSubscribers = new Set<BusSubscriber>();
 const capabilityInvokers = new Map<string, (args: unknown) => Promise<unknown>>();
+const capabilityOwners = new Map<string, string>();
 const registeredCommands = new Map<string, RegisteredGeneCommand>();
+const railWidthsBySlot = new Map<'left-rail' | 'right-rail', Map<string, number | null>>();
 const recentBusEvents: Array<{ id: number; event: string; from: string; ts: number }> = [];
 let busSeq = 1;
+
+function computeEffectiveRailWidth(slot: 'left-rail' | 'right-rail'): number | null {
+  const slotMap = railWidthsBySlot.get(slot);
+  if (!slotMap || slotMap.size === 0) return null;
+  let effective: number | null = null;
+  for (const w of slotMap.values()) {
+    if (w !== null) effective = w;
+  }
+  return effective;
+}
+
+function hashBundle(str: string): string {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return (h >>> 0).toString(36);
+}
 
 export function emitEmergentEvent(event: string, payload?: unknown, from = 'browser') {
   recentBusEvents.unshift({ id: busSeq++, event, from, ts: Date.now() });
@@ -72,8 +93,11 @@ export function isMethodAllowedForGene(manifest: GeneManifest, method: string): 
   if (method === 'page.highlightText' || method === 'page.scrollTo') {
     return perms.has('web:modify') || perms.has('agent:run');
   }
-  if (method === 'memory.search' || method === 'memory.save') {
-    return true;
+  if (method === 'memory.search') {
+    return perms.has('memory') || perms.has('memory:read') || perms.has('tabs:read');
+  }
+  if (method === 'memory.save') {
+    return perms.has('memory') || perms.has('memory:write');
   }
   if (method === 'web.runAgent') {
     return perms.has('agent:run');
@@ -130,6 +154,18 @@ export interface GeneHostContext {
   onAutoHealGene?: (geneId: string, errorMessage: string) => void;
   onDisableGene: (id: string) => void;
   onRollback: () => void;
+  onRailWidthChange?: (slot: 'left-rail' | 'right-rail', width: number | null) => void;
+}
+
+function normalizeRailWidth(rawWidth: unknown, collapsed?: unknown): number | null {
+  if (collapsed === false) return null;
+  if (collapsed === true) return 0;
+  if (typeof rawWidth === 'number' && Number.isFinite(rawWidth)) {
+    if (rawWidth <= 0) return 0;
+    if (rawWidth >= 220) return null;
+    return Math.round(rawWidth);
+  }
+  return null;
 }
 
 export const GeneHost: React.FC<{
@@ -152,7 +188,7 @@ export const GeneHost: React.FC<{
 
   useEffect(() => {
     setRuntimeError(gene.error || '');
-  }, [gene.error, gene.manifest.updatedAt]);
+  }, [gene.error, gene.manifest.updatedAt, gene.bundle]);
 
   useEffect(() => {
     let alive = true;
@@ -201,6 +237,29 @@ export const GeneHost: React.FC<{
     let capSeq = 1;
     let cmdSeq = 1;
 
+    const railSlot = isRail ? (gene.manifest.slots.mount as 'left-rail' | 'right-rail') : null;
+    if (railSlot) {
+      let slotMap = railWidthsBySlot.get(railSlot);
+      if (!slotMap) {
+        slotMap = new Map();
+        railWidthsBySlot.set(railSlot, slotMap);
+      }
+      if (!slotMap.has(gene.manifest.id)) {
+        slotMap.set(gene.manifest.id, null);
+      }
+    }
+
+    const updateRailWidthForThisGene = (width: number | null) => {
+      if (!railSlot) return;
+      let slotMap = railWidthsBySlot.get(railSlot);
+      if (!slotMap) {
+        slotMap = new Map();
+        railWidthsBySlot.set(railSlot, slotMap);
+      }
+      slotMap.set(gene.manifest.id, width);
+      ctxRef.current.onRailWidthChange?.(railSlot, computeEffectiveRailWidth(railSlot));
+    };
+
     const busForwarder: BusSubscriber = (event, payload) => {
       if (!readyRef.current || !iframeRef.current?.contentWindow) return;
       iframeRef.current.contentWindow.postMessage(
@@ -214,6 +273,10 @@ export const GeneHost: React.FC<{
       const win = iframeRef.current?.contentWindow;
       if (!win || ev.source !== win) return;
       const msg = ev.data;
+      if (msg && msg.type === 'emergent:rail-resize' && isRail) {
+        updateRailWidthForThisGene(normalizeRailWidth(msg.width, msg.collapsed));
+        return;
+      }
       if (!msg || !msg.__emergent) return;
 
       if (msg.type === 'ready') {
@@ -239,6 +302,11 @@ export const GeneHost: React.FC<{
         return;
       }
 
+      if (msg.type === 'railResize' && isRail) {
+        updateRailWidthForThisGene(normalizeRailWidth(msg.width, msg.collapsed));
+        return;
+      }
+
       if (msg.type === 'runtimeError') {
         const errMsg = String(msg.message || '샌드박스 런타임 오류');
         setRuntimeError(errMsg);
@@ -247,12 +315,23 @@ export const GeneHost: React.FC<{
       }
 
       if (msg.type === 'busEmit') {
+        if (msg.event === 'rail:resize' && isRail && msg.payload && typeof msg.payload === 'object') {
+          const p = msg.payload as { width?: unknown; collapsed?: unknown };
+          updateRailWidthForThisGene(normalizeRailWidth(p.width, p.collapsed));
+        }
         emitEmergentEvent(String(msg.event), msg.payload, gene.manifest.id);
         return;
       }
 
       if (msg.type === 'registerCap' && typeof msg.capability === 'string') {
-        const capName = msg.capability;
+        const capName = msg.capability.trim();
+        if (!capName) return;
+        const currentOwner = capabilityOwners.get(capName);
+        if (currentOwner && currentOwner !== gene.manifest.id) {
+          console.warn(`[GeneHost] Capability "${capName}" is already owned by "${currentOwner}"`);
+          return;
+        }
+        capabilityOwners.set(capName, gene.manifest.id);
         ownedCapabilities.add(capName);
         capabilityInvokers.set(capName, (args: unknown) => {
           return new Promise((resolve, reject) => {
@@ -280,7 +359,14 @@ export const GeneHost: React.FC<{
       }
 
       if (msg.type === 'registerCmd' && typeof msg.id === 'string' && typeof msg.label === 'string') {
+        const requiredPrefix = `${gene.manifest.id}:`;
+        if (!msg.id.startsWith(requiredPrefix)) {
+          console.warn(`[GeneHost] Rejected command "${msg.id}" without required prefix "${requiredPrefix}"`);
+          return;
+        }
         const cmdId = msg.id;
+        const existingCmd = registeredCommands.get(cmdId);
+        if (existingCmd && existingCmd.geneId !== gene.manifest.id) return;
         ownedCommands.add(cmdId);
         registeredCommands.set(cmdId, {
           id: cmdId,
@@ -302,6 +388,10 @@ export const GeneHost: React.FC<{
       }
 
       if (msg.type === 'unregisterCmd' && typeof msg.id === 'string') {
+        const requiredPrefix = `${gene.manifest.id}:`;
+        if (!msg.id.startsWith(requiredPrefix)) return;
+        const existingCmd = registeredCommands.get(msg.id);
+        if (existingCmd && existingCmd.geneId !== gene.manifest.id) return;
         ownedCommands.delete(msg.id);
         registeredCommands.delete(msg.id);
         return;
@@ -429,6 +519,10 @@ export const GeneHost: React.FC<{
               ctxRef.current.openEvolution(String(args[0] || gene.manifest.id));
               result = true;
               break;
+            case 'ui.setRailWidth':
+              updateRailWidthForThisGene(normalizeRailWidth(args[0]));
+              result = true;
+              break;
             default:
               throw new Error(`알 수 없는 SDK 메서드: ${method}`);
           }
@@ -451,10 +545,26 @@ export const GeneHost: React.FC<{
     window.addEventListener('message', onMessage);
     return () => {
       readyRef.current = false;
+      if (railSlot) {
+        const slotMap = railWidthsBySlot.get(railSlot);
+        if (slotMap) {
+          slotMap.delete(gene.manifest.id);
+          ctxRef.current.onRailWidthChange?.(railSlot, computeEffectiveRailWidth(railSlot));
+        }
+      }
       window.removeEventListener('message', onMessage);
       globalBusSubscribers.delete(busForwarder);
-      ownedCapabilities.forEach((cap) => capabilityInvokers.delete(cap));
-      ownedCommands.forEach((cmd) => registeredCommands.delete(cmd));
+      ownedCapabilities.forEach((cap) => {
+        if (capabilityOwners.get(cap) === gene.manifest.id) {
+          capabilityInvokers.delete(cap);
+          capabilityOwners.delete(cap);
+        }
+      });
+      ownedCommands.forEach((cmd) => {
+        if (registeredCommands.get(cmd)?.geneId === gene.manifest.id) {
+          registeredCommands.delete(cmd);
+        }
+      });
       pendingCapCalls.forEach((p) => {
         window.clearTimeout(p.timer);
         p.reject(new Error('Gene unmounted'));
@@ -464,7 +574,7 @@ export const GeneHost: React.FC<{
         p.reject(new Error('Gene unmounted'));
       });
     };
-  }, [gene.manifest.id, gene.manifest.updatedAt, gene.bundle]);
+  }, [gene.manifest.id, gene.manifest.updatedAt, gene.bundle, isRail]);
 
   if (runtimeError) {
     return (
@@ -475,7 +585,7 @@ export const GeneHost: React.FC<{
           borderRadius: 12,
           background: 'rgba(225, 29, 72, 0.12)',
           border: '1px solid rgba(225, 29, 72, 0.38)',
-          color: '#9f1239',
+          color: 'var(--danger, #e11d48)',
           fontSize: 12,
         }}
       >
@@ -543,7 +653,7 @@ export const GeneHost: React.FC<{
   button, input, textarea, select { font-family: inherit; letter-spacing: inherit; }
   ::-webkit-scrollbar { width: 5px; height: 5px; }
   ::-webkit-scrollbar-track { background: transparent; }
-  ::-webkit-scrollbar-thumb { background: rgba(15, 23, 42, 0.12); border-radius: 999px; }
+  ::-webkit-scrollbar-thumb { background: rgba(128, 128, 128, 0.28); border-radius: 999px; }
 </style>
 </head>
 <body>
@@ -554,7 +664,7 @@ export const GeneHost: React.FC<{
 
   return (
     <iframe
-      key={`${gene.manifest.id}-${gene.manifest.updatedAt}`}
+      key={`${gene.manifest.id}-${gene.manifest.updatedAt}-${hashBundle(gene.bundle)}`}
       ref={iframeRef}
       title={`Sandboxed Gene: ${gene.manifest.name}`}
       sandbox="allow-scripts"

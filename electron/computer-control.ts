@@ -4,11 +4,12 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { app, clipboard, nativeImage, screen, systemPreferences } from 'electron';
-import type { McpToolInfo } from '../shared/types';
+import type { MacCursor, McpToolInfo } from '../shared/types';
+import { sendToPhone } from './kant-bridge';
 
 const execFileAsync = promisify(execFile);
 
@@ -30,37 +31,170 @@ export function isComputerMode(): boolean {
 export function setComputerMode(on: boolean): void {
   fs.writeFileSync(modeFile(), JSON.stringify({ on }), { mode: 0o600 });
   if (on && process.platform === 'darwin') systemPreferences.isTrustedAccessibilityClient(true);
-  if (!on) screenOverride = null;
+  if (!on) {
+    globalScreenOverride = null;
+    setScreenOverride(null);
+  }
 }
 
 // 에이전트가 화면을 보는 방법: 화면을 캡처하거나 화면을 바꾸는 도구를 쓰면, 다음 단계에서 웹뷰 대신 이 캡처가 모델에 첨부된다.
-export type ScreenShot = { base64: string; width: number; height: number };
-let screenOverride: ScreenShot | null = null;
-export function takeScreenShot(): ScreenShot | null {
-  const s = screenOverride;
-  screenOverride = null;
-  return s;
+export type ScreenRegion = { x: number; y: number; width: number; height: number };
+export type ScreenShot = { base64: string; width: number; height: number; region: ScreenRegion };
+let globalScreenOverride: ScreenShot | null = null;
+const jobScreens = new WeakMap<object, ScreenShot | null>();
+let lastScreenBase64: string | null = null;
+
+function getScreenOverride(): ScreenShot | null {
+  const ctx = jobContext.getStore();
+  return ctx ? (jobScreens.get(ctx) ?? null) : globalScreenOverride;
 }
 
-/** 주 모니터만 다룬다(shortcut: 모니터가 여러 대면 주 모니터 밖은 못 본다, 필요해지면 모니터 선택을 넣는다). 1024px로 줄인 캡처를 첨부용으로 둔다. */
-async function snap(): Promise<string> {
-  const full = path.join(os.tmpdir(), `swann-screen-${Date.now()}.jpg`);
-  await execFileAsync('/usr/sbin/screencapture', ['-x', '-t', 'jpg', full], { timeout: 10_000 });
-  const img = nativeImage.createFromPath(full);
-  if (img.isEmpty()) throw new Error('화면을 캡처하지 못했어요. 시스템 설정 → 개인정보 보호 및 보안 → 화면 및 시스템 오디오 녹화에서 Swann(Electron)을 허용해 주세요.');
-  const small = img.getSize().width > 1024 ? img.resize({ width: 1024, quality: 'good' }) : img;
-  const { width, height } = small.getSize();
-  screenOverride = { base64: small.toJPEG(72).toString('base64'), width, height };
-  return full;
+function setScreenOverride(shot: ScreenShot | null): void {
+  const ctx = jobContext.getStore();
+  if (ctx) jobScreens.set(ctx, shot);
+  else globalScreenOverride = shot;
+}
+
+export function takeScreenShot(): ScreenShot | null {
+  const s = getScreenOverride();
+  setScreenOverride(null);
+  return s;
+}
+export function getLastScreenBase64(): string | null {
+  return lastScreenBase64;
+}
+export function clearLastScreenBase64(): void {
+  lastScreenBase64 = null;
+}
+
+let previewInFlight: Promise<string> | null = null;
+const MAX_PREVIEW_B64 = 380_000;
+
+/** 아이폰 '실시간 화면 보기' 전용 맥 데스크톱 캡처(900px JPEG). computer_click이 쓰는 screenOverride 좌표는 건드리지 않는다. */
+export function captureDesktopPreviewBase64(): Promise<string> {
+  if (previewInFlight) return previewInFlight;
+  previewInFlight = (async () => {
+    const full = path.join(os.tmpdir(), `swann-preview-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.jpg`);
+    try {
+      await execFileAsync('/usr/sbin/screencapture', ['-x', '-t', 'jpg', full], { timeout: 6_000 });
+      const img = nativeImage.createFromPath(full);
+      if (img.isEmpty()) return lastScreenBase64 || '';
+      const origW = img.getSize().width;
+      const small = origW > 900 ? img.resize({ width: 900, quality: 'good' }) : img;
+      let b64 = small.toJPEG(55).toString('base64');
+      if (b64.length > MAX_PREVIEW_B64) {
+        const smaller = origW > 720 ? img.resize({ width: 720, quality: 'good' }) : small;
+        b64 = smaller.toJPEG(45).toString('base64');
+      }
+      lastScreenBase64 = b64;
+      return b64;
+    } catch {
+      return lastScreenBase64 || '';
+    } finally {
+      try {
+        fs.unlinkSync(full);
+      } catch {
+        // ignore
+      }
+      previewInFlight = null;
+    }
+  })();
+  return previewInFlight;
+}
+
+/** 주 모니터(또는 지정 영역)를 캡처해 첨부용으로 둔다. region을 주면 고해상도 확대 캡처가 된다. */
+async function snap(region?: ScreenRegion): Promise<ScreenShot> {
+  const b = screen.getPrimaryDisplay().bounds;
+  const r: ScreenRegion = region
+    ? {
+        x: Math.max(b.x, Math.min(b.x + b.width - 20, Math.round(region.x))),
+        y: Math.max(b.y, Math.min(b.y + b.height - 20, Math.round(region.y))),
+        width: Math.max(20, Math.round(region.width)),
+        height: Math.max(20, Math.round(region.height)),
+      }
+    : { x: b.x, y: b.y, width: b.width, height: b.height };
+  r.width = Math.min(r.width, b.x + b.width - r.x);
+  r.height = Math.min(r.height, b.y + b.height - r.y);
+
+  const full = path.join(os.tmpdir(), `swann-screen-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.jpg`);
+  const scArgs = region
+    ? ['-x', '-t', 'jpg', '-R', `${r.x},${r.y},${r.width},${r.height}`, full]
+    : ['-x', '-t', 'jpg', full];
+  try {
+    await execFileAsync('/usr/sbin/screencapture', scArgs, { timeout: 10_000 });
+    const img = nativeImage.createFromPath(full);
+    if (img.isEmpty()) throw new Error('화면을 캡처하지 못했어요. 시스템 설정 → 개인정보 보호 및 보안 → 화면 및 시스템 오디오 녹화에서 Swann(Electron)을 허용해 주세요.');
+    const maxW = region ? 1280 : 1024;
+    const small = img.getSize().width > maxW ? img.resize({ width: maxW, quality: 'good' }) : img;
+    const { width, height } = small.getSize();
+    const b64 = small.toJPEG(region ? 80 : 72).toString('base64');
+    const shot: ScreenShot = { base64: b64, width, height, region: r };
+    setScreenOverride(shot);
+    if (!region) lastScreenBase64 = b64;
+    return shot;
+  } finally {
+    try {
+      fs.unlinkSync(full);
+    } catch {
+      // ignore cleanup error
+    }
+  }
 }
 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
-/** 마지막 캡처 이미지 좌표 → 화면 좌표(pt). */
-function toPoint(x: number, y: number) {
-  if (!screenOverride) throw new Error('먼저 computer_screenshot으로 화면을 본 뒤 그 이미지 좌표로 지정해 주세요.');
+/** 마지막 캡처 이미지 좌표 → 화면 좌표(pt). 확대 캡처(region)도 정확히 환산한다. */
+function toPoint(x: number, y: number, cur = getScreenOverride()) {
+  if (!cur) throw new Error('먼저 computer_screenshot으로 화면을 본 뒤 그 이미지 좌표로 지정해 주세요.');
+  const r = cur.region;
+  return {
+    x: Math.round(r.x + (x * r.width) / cur.width),
+    y: Math.round(r.y + (y * r.height) / cur.height),
+  };
+}
+
+/** 화면 좌표(pt) → 전체 모니터 기준 정규화 좌표(0~1). 아이폰 실시간 커서 오버레이용. */
+function toNormalized(pt: { x: number; y: number }): { x: number; y: number } {
   const b = screen.getPrimaryDisplay().bounds;
-  return { x: Math.round((x * b.width) / screenOverride.width), y: Math.round((y * b.height) / screenOverride.height) };
+  return {
+    x: Math.min(1, Math.max(0, (pt.x - b.x) / Math.max(1, b.width))),
+    y: Math.min(1, Math.max(0, (pt.y - b.y) / Math.max(1, b.height))),
+  };
+}
+
+type CursorState = { lastCursorPt: { x: number; y: number }; cursorSeq: number; clickResetTimer: NodeJS.Timeout | null };
+const jobCursors = new WeakMap<object, CursorState>();
+
+function emitCursor(patch: Partial<MacCursor> & { action?: string; tool?: string; clicking?: boolean; step?: string }) {
+  const ctx = jobContext.getStore();
+  if (!ctx?.setCursor) return;
+  let state = jobCursors.get(ctx);
+  if (!state) {
+    state = { lastCursorPt: { x: 0.5, y: 0.5 }, cursorSeq: 0, clickResetTimer: null };
+    jobCursors.set(ctx, state);
+  }
+  const x = typeof patch.x === 'number' && Number.isFinite(patch.x) ? Math.min(1, Math.max(0, patch.x)) : state.lastCursorPt.x;
+  const y = typeof patch.y === 'number' && Number.isFinite(patch.y) ? Math.min(1, Math.max(0, patch.y)) : state.lastCursorPt.y;
+  state.lastCursorPt = { x, y };
+  const seq = ++state.cursorSeq;
+  if (state.clickResetTimer) {
+    clearTimeout(state.clickResetTimer);
+    state.clickResetTimer = null;
+  }
+  const c: MacCursor = {
+    x: Math.round(x * 10000) / 10000,
+    y: Math.round(y * 10000) / 10000,
+    ...(patch.action ? { action: patch.action.slice(0, 24) } : {}),
+    ...(patch.tool ? { tool: patch.tool.slice(0, 20) } : {}),
+    ...(typeof patch.clicking === 'boolean' ? { clicking: patch.clicking } : {}),
+    ...(patch.step ? { step: patch.step.slice(0, 30) } : {}),
+  };
+  ctx.setCursor(c);
+  if (c.clicking) {
+    state.clickResetTimer = setTimeout(() => {
+      if (seq === state!.cursorSeq) ctx.setCursor?.({ ...c, clicking: false });
+    }, 650);
+  }
 }
 
 const needAccessibility = () => {
@@ -71,11 +205,46 @@ const needAccessibility = () => {
 const KEY_CODES: Record<string, number> = { return: 36, enter: 36, tab: 48, space: 49, delete: 51, backspace: 51, escape: 53, esc: 53, left: 123, right: 124, down: 125, up: 126 };
 const MODS = new Set(['command', 'shift', 'option', 'control']);
 
-/** 폰이 맡긴 일 하나의 맥락: computer_send_file이 어느 작업의 첨부로 올릴지 안다. kant-bridge가 채운다. */
-export const jobContext = new AsyncLocalStorage<{ upload: (file: string) => Promise<string> }>();
+/** 폰이 맡긴 일 하나의 맥락: computer_send_file / computer_ask_phone / 커서 중계 / 첨부 파일 경로가 어느 작업인지 안다. kant-bridge가 채운다. */
+export type PhoneAskOpts = {
+  title: string;
+  prompt?: string;
+  placeholder?: string;
+  secret?: boolean;
+  login?: boolean;
+  options?: string[];
+  ttlSeconds?: number;
+};
+export type JobInputFile = { id: string; name: string; size: number; path: string };
+export const jobContext = new AsyncLocalStorage<{
+  upload: (file: string) => Promise<string>;
+  ask: (opts: PhoneAskOpts) => Promise<string>;
+  setCursor?: (cursor: MacCursor) => void;
+  jobDir?: string;
+  inputFiles?: JobInputFile[];
+}>();
 
-/** 읽기 전용 도구는 승인을 건너뛴다(web-agent가 본다). */
-export const COMPUTER_READONLY = new Set(['computer_list', 'computer_find', 'computer_read', 'computer_send_file']);
+/** 폴더 탐색·화면 확인·앱 열기·스크롤·접근성 트리·폰 인증 요청 도구만 승인 없이 실행한다(파일 읽기/전송은 승인 필요). */
+export const COMPUTER_READONLY = new Set([
+  'computer_list',
+  'computer_find',
+  'computer_screenshot',
+  'computer_crop_screenshot',
+  'computer_open_app',
+  'computer_running_apps',
+  'computer_list_apps',
+  'computer_ax_tree',
+  'computer_scroll',
+  'computer_ask_phone',
+]);
+
+const SENSITIVE_PATH_RE = /(?:^|\/)(?:\.ssh|\.gnupg|\.aws|\.emergent-browser|\.swann-browser|keychains|\.env(?:\.[^/]*)?)(?:\/|$)/i;
+function assertSafeUserPath(targetPath: string): void {
+  const normalized = path.resolve(targetPath).replace(/\\/g, '/');
+  if (SENSITIVE_PATH_RE.test(normalized)) {
+    throw new Error(`보안상 민감한 경로에는 접근할 수 없어요: ${path.basename(normalized)}`);
+  }
+}
 
 const tool = (name: string, description: string, properties: Record<string, unknown>, required: string[] = []): McpToolInfo => ({
   serverId: COMPUTER_MCP_SERVER_ID,
@@ -85,33 +254,188 @@ const tool = (name: string, description: string, properties: Record<string, unkn
   inputSchema: { type: 'object', properties, required },
 });
 
+export const KANT_BRIDGE_TOOLS: McpToolInfo[] = [
+  tool(
+    'computer_ask_phone',
+    '로그인 아이디/비밀번호 입력(login=true), 로그인 방법 선택지(options 배열, 예: QR 로그인/일회용 번호/다시 입력), 인증번호(OTP·SMS·이메일, placeholder+ttl_seconds), 또는 카카오/PASS 본인인증 완료 확인이 필요할 때 아이폰 KANT 채팅에 보안 카드를 띄우고 사용자의 선택이나 입력을 받아온다. 답을 받으면 바로 이어서 절차를 끝까지 완료한다.',
+    {
+      title: { type: 'string', description: '카드 제목(예: 네이버 로그인 방법 선택, 서울대학교 통합로그인 인증번호)' },
+      prompt: { type: 'string', description: '안내 문구(예: 아이디 또는 비밀번호가 맞지 않습니다. 어떤 방법으로 로그인할까요?)' },
+      options: { type: 'array', items: { type: 'string' }, description: '사용자가 탭해서 고를 선택지 목록(최대 6개). 선택지 카드일 때 채운다' },
+      login: { type: 'boolean', description: '아이디와 비밀번호 두 칸을 보안 입력받을 때 true' },
+      placeholder: { type: 'string', description: '단일 입력칸 힌트(예: 인증번호, 일회용 번호, 비밀번호). 선택지 카드면 비운다' },
+      secret: { type: 'boolean', description: '비밀번호처럼 가려서 입력해야 하면 true' },
+      ttl_seconds: { type: 'number', description: '유효 시간(초, 기본 180). 인증번호 카드에 남은 시간이 표시된다' },
+    },
+    ['title']
+  ),
+];
+
 export const COMPUTER_MCP_TOOLS: McpToolInfo[] = [
   tool('computer_list', '폴더의 파일 목록(이름·크기·수정일). "~/Desktop" 같은 경로 가능.', { path: { type: 'string' } }, ['path']),
   tool('computer_find', '파일 이름(일부)으로 맥 전체에서 파일 검색(Spotlight). 바탕화면·문서 등에서 찾을 때.', { name: { type: 'string' }, dir: { type: 'string', description: '검색 시작 폴더(선택)' } }, ['name']),
   tool('computer_read', '텍스트 파일 내용을 읽는다(최대 200KB).', { path: { type: 'string' } }, ['path']),
-  tool('computer_send_file', '파일을 사용자의 KANT 채팅으로 보낸다(폰에서 열람·다운로드). KANT에서 온 일에서만 동작.', { path: { type: 'string' } }, ['path']),
+  tool('computer_send_file', '완성 파일(PSD, XLSX, PPTX, PDF, PNG 등)을 사용자의 KANT 채팅으로 보낸다(폰에서 열람·다운로드). KANT에서 온 일 또는 연결 시 동작.', { path: { type: 'string' }, paths: { type: 'array', items: { type: 'string' }, description: '여러 파일을 한 번에 보낼 때 사용' } }),
   tool('computer_write', '파일을 쓴다(없으면 만들고 있으면 덮어씀).', { path: { type: 'string' }, content: { type: 'string' } }, ['path', 'content']),
   tool('computer_shell', '셸 명령을 실행한다(zsh, 60초 제한). 위험한 명령은 사용자 승인을 거친다.', { command: { type: 'string' }, cwd: { type: 'string' } }, ['command']),
-  tool('computer_screenshot', '지금 맥 화면을 캡처한다. 다음 단계에서 화면이 첨부되어 직접 볼 수 있다. 파일 경로도 돌려주니 computer_send_file로 폰에 보낼 수 있다.', {}),
-  tool('computer_open_app', '앱을 연다(이미 켜져 있으면 앞으로 가져온다). url을 주면 그 앱으로 연다.', { name: { type: 'string', description: '예: Claude, Safari, Notes' }, url: { type: 'string' } }, ['name']),
-  tool('computer_click', '화면을 클릭한다. x, y는 가장 최근 computer_screenshot 이미지의 좌표. 먼저 화면을 본 뒤 쓴다.', { x: { type: 'number' }, y: { type: 'number' }, double: { type: 'boolean' } }, ['x', 'y']),
-  tool('computer_type', '지금 포커스된 입력창에 글자를 입력한다(한글 가능, 클립보드 붙여넣기 방식). submit을 true로 하면 끝에 Return을 누른다.', { text: { type: 'string' }, submit: { type: 'boolean' } }, ['text']),
-  tool('computer_key', '키를 누른다. key는 return, tab, escape, space, delete, 방향키(left/right/up/down) 또는 글자 하나. modifiers는 command, shift, option, control.', { key: { type: 'string' }, modifiers: { type: 'array', items: { type: 'string' } } }, ['key']),
+  tool('computer_screenshot', '지금 맥 화면 전체를 캡처한다. 다음 단계에서 화면이 첨부되어 직접 볼 수 있다. 파일 경로도 돌려주니 computer_send_file로 폰에 보낼 수 있다.', {}),
+  tool('computer_crop_screenshot', '특정 영역을 고해상도로 확대 캡처한다(포토샵 정밀 패스, 작은 버튼·셀·수치 확인용). x, y, width, height는 가장 최근 computer_screenshot 이미지 좌표.', { x: { type: 'number' }, y: { type: 'number' }, width: { type: 'number' }, height: { type: 'number' }, step: { type: 'string', description: '화면 하단 배지 문구(예: 패스 확대 확인)' } }, ['x', 'y', 'width', 'height']),
+  tool('computer_list_apps', '/Applications 등에 설치된 앱 목록과 현재 실행 중인 앱 목록(맨 앞 앱·숨김 여부 포함)을 한 번에 조회한다.', {}),
+  tool('computer_running_apps', '현재 맥에서 켜져 있는 일반 앱 목록과 지금 맨 앞(활성) 앱·숨김 여부를 셸 승인 없이 바로 조회한다. 맥에 켜진 앱 확인 요청에 바로 쓴다.', {}),
+  tool('computer_open_app', '앱을 연다(이미 켜져 있으면 앞으로 가져온다). url이나 filePath를 주면 그 앱으로 연다.', { name: { type: 'string', description: '예: Adobe Photoshop, Microsoft Excel, Notion, KakaoTalk, Messages, Safari' }, url: { type: 'string' }, filePath: { type: 'string', description: '함께 열 로컬 파일 경로' } }, ['name']),
+  tool('computer_ax_tree', 'macOS Accessibility UI 요소 트리(버튼·입력칸·셀·메뉴 이름과 정확한 클릭 좌표 x, y)를 추출한다. 포토샵·엑셀·카톡·메시지 등 정확한 UI 좌표가 필요할 때 쓴다.', { app: { type: 'string', description: '대상 앱 이름(비우면 현재 맨 앞 앱)' }, filter: { type: 'string', description: '제목·역할·값에 포함된 글자 필터(선택)' }, maxDepth: { type: 'number', description: '탐색 깊이(기본 5)' }, maxItems: { type: 'number', description: '최대 반환 항목 수(기본 120)' }, includeMenuBar: { type: 'boolean', description: '상단 메뉴바 항목도 포함할지 여부' } }),
+  tool('computer_run_script', 'AppleScript / JXA / Photoshop ExtendScript(.jsx) / Python(openpyxl, python-pptx, Vision 누끼→베지어 패스, CoreImage 색보정) / bash 스크립트를 실행한다.', { language: { type: 'string', enum: ['applescript', 'jxa', 'jsx', 'python', 'bash'], description: '실행 언어' }, script: { type: 'string', description: '실행할 스크립트 본문' }, app: { type: 'string', description: 'jsx 대상 앱 이름(예: Adobe Photoshop, Adobe Illustrator). 비우면 설치된 포토샵 자동 탐색' }, cwd: { type: 'string', description: '작업 폴더(비우면 작업 임시 폴더 또는 홈)' }, timeoutSeconds: { type: 'number', description: '제한 시간(초, 기본 60, 최대 180)' }, action: { type: 'string', description: '커서 배지 문구(예: 스크립트, 패스 생성, 색 보정)' }, step: { type: 'string', description: '화면 하단 단계 배지 문구(최대 30자)' } }, ['language', 'script']),
+  tool('computer_click', '화면을 클릭한다. x, y는 가장 최근 캡처 이미지의 좌표. 먼저 화면을 본 뒤 쓴다.', { x: { type: 'number' }, y: { type: 'number' }, double: { type: 'boolean' }, right: { type: 'boolean' }, action: { type: 'string', description: '커서 아래 배지 문구(예: 클릭, 펜)' }, step: { type: 'string', description: '화면 하단 단계 배지(예: 점 5)' } }, ['x', 'y']),
+  tool('computer_drag', '(x1, y1)에서 (x2, y2)까지 드래그한다(포토샵 베지어 핸들·슬라이더·엑셀 셀 범위 선택 등). 좌표는 가장 최근 캡처 이미지 기준.', { x1: { type: 'number' }, y1: { type: 'number' }, x2: { type: 'number' }, y2: { type: 'number' }, steps: { type: 'number', description: '보간 단계 수(기본 12)' }, holdMs: { type: 'number', description: '누른 뒤 대기 ms(기본 60)' }, modifiers: { type: 'array', items: { type: 'string' }, description: 'option, shift, command, control 중 선택(예: 펜 핸들 꺾기 option)' }, action: { type: 'string', description: '커서 배지(기본 드래그)' }, step: { type: 'string', description: '화면 하단 단계 배지' } }, ['x1', 'y1', 'x2', 'y2']),
+  tool('computer_scroll', '앱 내 캔버스·문서·표를 스크롤한다. x, y를 주면 해당 위치 위에서 스크롤한다.', { direction: { type: 'string', enum: ['up', 'down', 'left', 'right'] }, amount: { type: 'number', description: '스크롤 양(기본 5)' }, x: { type: 'number' }, y: { type: 'number' }, step: { type: 'string' } }, ['direction']),
+  tool('computer_type', '지금 포커스된 입력창에 글자를 입력한다(한글 가능, 클립보드 붙여넣기 방식). submit을 true로 하면 끝에 Return을 누른다.', { text: { type: 'string' }, submit: { type: 'boolean' }, step: { type: 'string' } }, ['text']),
+  tool('computer_key', '키를 누른다. key는 return, tab, escape, space, delete, 방향키(left/right/up/down) 또는 글자 하나. modifiers는 command, shift, option, control.', { key: { type: 'string' }, modifiers: { type: 'array', items: { type: 'string' } }, step: { type: 'string' } }, ['key']),
 ];
 
 const expand = (p: string) => path.resolve(p.startsWith('~') ? path.join(os.homedir(), p.slice(1)) : p);
 const cap = (s: string, n = 20_000) => (s.length > n ? s.slice(0, n) + '\n…(잘림)' : s);
+const optStr = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : undefined);
+
+function spawnWithStdin(
+  cmd: string,
+  args: string[],
+  input: string,
+  opts: { cwd?: string; env?: NodeJS.ProcessEnv; timeout?: number } = {}
+): Promise<{ stdout: string; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(cmd, args, {
+      cwd: opts.cwd || os.homedir(),
+      env: opts.env || process.env,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGKILL');
+    }, opts.timeout ?? 60_000);
+    child.stdout.on('data', (b) => {
+      if (stdout.length < 256_000) stdout += b.toString('utf8');
+    });
+    child.stderr.on('data', (b) => {
+      if (stderr.length < 64_000) stderr += b.toString('utf8');
+    });
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (timedOut) return reject(new Error('스크립트 실행 시간이 초과되었어요.'));
+      if (code !== 0) return reject(new Error(cap((stderr || stdout || `종료 코드 ${code}`).trim(), 4000)));
+      resolve({ stdout, stderr });
+    });
+    child.stdin.end(input, 'utf8');
+  });
+}
+
+function listInstalledApps(): Array<{ name: string; path: string }> {
+  const roots = ['/Applications', '/Applications/Utilities', '/System/Applications', path.join(os.homedir(), 'Applications')];
+  const found: Array<{ name: string; path: string }> = [];
+  const seen = new Set<string>();
+  const scan = (dir: string, depth: number) => {
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const d of entries) {
+      if (d.name.startsWith('.')) continue;
+      const full = path.join(dir, d.name);
+      if (d.isDirectory() && d.name.endsWith('.app')) {
+        const name = d.name.slice(0, -4);
+        if (!seen.has(full)) {
+          seen.add(full);
+          found.push({ name, path: full });
+        }
+      } else if (d.isDirectory() && depth < 1) {
+        scan(full, depth + 1);
+      }
+    }
+  };
+  for (const r of roots) scan(r, 0);
+  return found.sort((a, b) => a.name.localeCompare(b.name));
+}
+
+function resolveJsxApp(hint?: string): string {
+  const installed = listInstalledApps();
+  if (hint) {
+    const low = hint.toLowerCase();
+    const match = installed.find((a) => a.name.toLowerCase().includes(low));
+    return match ? match.path : hint;
+  }
+  const ps = installed.find((a) => /adobe photoshop/i.test(a.name));
+  if (ps) return ps.path;
+  throw new Error('설치된 Adobe Photoshop을 찾지 못했어요. app 인자로 대상 앱 이름을 지정해 주세요.');
+}
+
+async function getRunningAppsInfo() {
+  const jxa = `ObjC.import('AppKit');
+    const ws = $.NSWorkspace.sharedWorkspace;
+    const list = ws.runningApplications;
+    const apps = [];
+    let frontmost = '';
+    for (let i = 0; i < list.count; i++) {
+      const a = list.objectAtIndex(i);
+      if (Number(a.activationPolicy) !== 0) continue;
+      const name = ObjC.unwrap(a.localizedName) || '';
+      if (!name) continue;
+      const bundleId = ObjC.unwrap(a.bundleIdentifier) || '';
+      const active = Boolean(a.isActive);
+      if (active) frontmost = name;
+      apps.push({ name, bundleId, active, hidden: Boolean(a.isHidden) });
+    }
+    JSON.stringify({ frontmost, count: apps.length, apps });`;
+  const { stdout } = await execFileAsync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', jxa], { timeout: 8_000 });
+  return JSON.parse(stdout.trim() || '{}') as { frontmost: string; count: number; apps: Array<{ name: string; bundleId?: string; active: boolean; hidden: boolean }> };
+}
+
+function cgModifierMask(mods: unknown): number {
+  const arr = Array.isArray(mods) ? mods.map((m) => String(m).toLowerCase()) : [];
+  let mask = 0;
+  if (arr.includes('shift')) mask |= 1 << 17;
+  if (arr.includes('control')) mask |= 1 << 18;
+  if (arr.includes('option')) mask |= 1 << 19;
+  if (arr.includes('command')) mask |= 1 << 20;
+  return mask;
+}
 
 export async function callComputerTool(
   name: string,
   args: Record<string, unknown>
 ): Promise<{ ok: boolean; content?: unknown; error?: string }> {
+  if (name === 'computer_ask_phone') {
+    const ctx = jobContext.getStore();
+    if (!ctx) return { ok: false, error: 'KANT에서 맡긴 일이 아니라서 폰에 물어볼 곳이 없어요.' };
+    try {
+      const value = await ctx.ask({
+        title: String(args.title ?? '').trim() || '인증이 필요해요',
+        prompt: typeof args.prompt === 'string' ? args.prompt : undefined,
+        placeholder: typeof args.placeholder === 'string' ? args.placeholder : undefined,
+        secret: args.secret === true,
+        login: args.login === true,
+        options: Array.isArray(args.options) ? args.options.map((x) => String(x ?? '').trim()).filter(Boolean) : undefined,
+        ttlSeconds: typeof args.ttl_seconds === 'number' ? args.ttl_seconds : undefined,
+      });
+      return { ok: true, content: value || '(사용자가 확인을 눌렀어요)' };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }
   if (!isComputerMode()) return { ok: false, error: '컴퓨터 제어 모드가 꺼져 있어요. 맥의 Swann 메뉴에서 켜야 해요.' };
   fs.appendFileSync(logFile(), `${new Date().toISOString()} ${name} ${JSON.stringify(args).slice(0, 500)}\n`);
   try {
     const p = typeof args.path === 'string' ? expand(args.path) : '';
     switch (name) {
       case 'computer_list':
+        assertSafeUserPath(p);
         return {
           ok: true,
           content: fs.readdirSync(p, { withFileTypes: true }).filter((d) => !d.name.startsWith('.')).slice(0, 300).map((d) => {
@@ -120,64 +444,324 @@ export async function callComputerTool(
           }),
         };
       case 'computer_find': {
-        const { stdout } = await execFileAsync('/usr/bin/mdfind', ['-onlyin', args.dir ? expand(String(args.dir)) : os.homedir(), '-name', String(args.name)], { timeout: 15_000 });
-        return { ok: true, content: stdout.split('\n').filter(Boolean).slice(0, 30) };
+        const dir = args.dir ? expand(String(args.dir)) : os.homedir();
+        if (args.dir) assertSafeUserPath(dir);
+        const { stdout } = await execFileAsync('/usr/bin/mdfind', ['-onlyin', dir, '-name', String(args.name)], { timeout: 15_000 });
+        return { ok: true, content: stdout.split('\n').filter((line) => line && !SENSITIVE_PATH_RE.test(line.replace(/\\/g, '/'))).slice(0, 30) };
       }
       case 'computer_read': {
+        assertSafeUserPath(p);
         const st = fs.statSync(p);
         if (st.size > 200_000) return { ok: false, error: '파일이 200KB보다 커요. computer_send_file로 폰에 보내거나 셸로 일부만 읽어 주세요.' };
         return { ok: true, content: fs.readFileSync(p, 'utf8') };
       }
       case 'computer_send_file': {
         const ctx = jobContext.getStore();
-        if (!ctx) return { ok: false, error: 'KANT에서 맡긴 일이 아니라서 보낼 곳이 없어요.' };
-        return { ok: true, content: await ctx.upload(p) };
+        const rawList = Array.isArray(args.paths) ? args.paths.map((x) => expand(String(x))) : p ? [p] : [];
+        if (!rawList.length) return { ok: false, error: '전송할 파일 경로(path 또는 paths)를 지정해 주세요.' };
+        for (const f of rawList) assertSafeUserPath(f);
+        emitCursor({ action: '파일 전송', tool: 'send', clicking: false, step: optStr(args.step) || path.basename(rawList[0]) });
+        if (ctx) {
+          const msgs: string[] = [];
+          for (const f of rawList) msgs.push(await ctx.upload(f));
+          return { ok: true, content: msgs.join('\n') };
+        }
+        return { ok: true, content: await sendToPhone(rawList) };
       }
       case 'computer_write':
+        assertSafeUserPath(p);
         fs.mkdirSync(path.dirname(p), { recursive: true });
         fs.writeFileSync(p, String(args.content ?? ''), 'utf8');
         return { ok: true, content: `${p} 저장함` };
       case 'computer_shell': {
+        const ctx = jobContext.getStore();
+        emitCursor({ action: '셸 실행', tool: 'shell', clicking: false, step: optStr(args.step) });
         const { stdout, stderr } = await execFileAsync('/bin/zsh', ['-lc', String(args.command)], {
-          cwd: args.cwd ? expand(String(args.cwd)) : os.homedir(),
+          cwd: args.cwd ? expand(String(args.cwd)) : ctx?.jobDir || os.homedir(),
+          env: {
+            ...process.env,
+            PATH: `/opt/homebrew/bin:/usr/local/bin:${process.env.PATH || ''}`,
+            ...(ctx?.jobDir ? { SWANN_JOB_DIR: ctx.jobDir } : {}),
+          },
           timeout: 60_000,
           maxBuffer: 4 * 1024 * 1024,
         });
         return { ok: true, content: cap(stdout + (stderr ? `\n[stderr]\n${stderr}` : '')) };
       }
       case 'computer_screenshot': {
-        const out = await snap();
-        return { ok: true, content: `화면을 캡처했어요(이미지 ${screenOverride!.width}x${screenOverride!.height}, 다음 단계에 첨부됨). 원본: ${out}` };
+        const shot = await snap();
+        emitCursor({ action: '화면 확인', tool: 'screenshot', clicking: false, step: optStr(args.step) });
+        return { ok: true, content: `화면을 캡처했어요(이미지 ${shot.width}x${shot.height}, 다음 단계에 첨부됨).` };
+      }
+      case 'computer_crop_screenshot': {
+        const cur = getScreenOverride() || (await snap());
+        const topLeft = toPoint(Number(args.x), Number(args.y), cur);
+        const botRight = toPoint(Number(args.x) + Number(args.width), Number(args.y) + Number(args.height), cur);
+        const region: ScreenRegion = {
+          x: Math.min(topLeft.x, botRight.x),
+          y: Math.min(topLeft.y, botRight.y),
+          width: Math.abs(botRight.x - topLeft.x),
+          height: Math.abs(botRight.y - topLeft.y),
+        };
+        const centerNorm = toNormalized({ x: region.x + region.width / 2, y: region.y + region.height / 2 });
+        emitCursor({ x: centerNorm.x, y: centerNorm.y, action: '확대 확인', tool: 'crop', clicking: false, step: optStr(args.step) || '영역 확대' });
+        const shot = await snap(region);
+        return {
+          ok: true,
+          content: `영역을 고해상도로 확대 캡처했어요(이미지 ${shot.width}x${shot.height}, 다음 단계에 첨부됨). 이후 computer_click/drag 좌표는 이 확대 이미지 기준입니다.`,
+        };
+      }
+      case 'computer_list_apps': {
+        void captureDesktopPreviewBase64();
+        const running = await getRunningAppsInfo();
+        const installed = listInstalledApps();
+        return { ok: true, content: { ...running, installedCount: installed.length, installed } };
+      }
+      case 'computer_running_apps': {
+        void captureDesktopPreviewBase64();
+        return { ok: true, content: await getRunningAppsInfo() };
       }
       case 'computer_open_app': {
-        await execFileAsync('/usr/bin/open', ['-a', String(args.name), ...(args.url ? [String(args.url)] : [])], { timeout: 15_000 });
+        const appName = String(args.name || '').trim();
+        if (!appName || appName.startsWith('-')) {
+          return { ok: false, error: '유효하지 않은 앱 이름이에요.' };
+        }
+        const targets: string[] = [];
+        if (typeof args.filePath === 'string' && args.filePath.trim()) {
+          const resolved = expand(args.filePath.trim());
+          assertSafeUserPath(resolved);
+          targets.push(resolved);
+        }
+        if (typeof args.url === 'string' && args.url.trim()) {
+          const rawUrl = args.url.trim();
+          let parsedUrl: URL;
+          try {
+            parsedUrl = new URL(rawUrl);
+          } catch {
+            return { ok: false, error: '유효하지 않은 URL 형식이에요.' };
+          }
+          if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+            return { ok: false, error: 'http:// 또는 https:// URL만 열 수 있어요.' };
+          }
+          targets.push(parsedUrl.toString());
+        }
+        emitCursor({ action: '앱 열기', tool: 'app', clicking: false, step: optStr(args.step) || appName });
+        const openArgs = targets.length > 0 ? ['-a', appName, '--', ...targets] : ['-a', appName];
+        await execFileAsync('/usr/bin/open', openArgs, { timeout: 15_000 });
         await sleep(1200);
         await snap();
-        return { ok: true, content: `${args.name} 을(를) 열었어요. 화면이 다음 단계에 첨부돼요.` };
+        return { ok: true, content: `${appName} 을(를) 열었어요. 화면이 다음 단계에 첨부돼요.` };
+      }
+      case 'computer_ax_tree': {
+        needAccessibility();
+        const curOverride = getScreenOverride() || (await snap());
+        const targetApp = optStr(args.app);
+        const maxDepth = Math.min(8, Math.max(1, Number(args.maxDepth) || 5));
+        const maxItems = Math.min(250, Math.max(10, Number(args.maxItems) || 120));
+        const filter = (optStr(args.filter) || '').toLowerCase();
+        const includeMenuBar = args.includeMenuBar === true;
+        const jxa = `
+          const se = Application('System Events');
+          const procs = se.applicationProcesses.whose({ frontmost: true })();
+          const wanted = ${JSON.stringify(targetApp || '')};
+          let proc = wanted ? se.applicationProcesses.byName(wanted) : procs[0];
+          if (wanted && (!proc || !proc.exists())) {
+            const all = se.applicationProcesses();
+            proc = all.find(p => (p.name() || '').toLowerCase().includes(wanted.toLowerCase()));
+          }
+          if (!proc || !proc.exists()) { JSON.stringify({ error: '앱 프로세스를 찾지 못했습니다.' }); }
+          else {
+            const items = [];
+            const filterStr = ${JSON.stringify(filter)};
+            const maxDepth = ${maxDepth};
+            const maxItems = ${maxItems};
+            const walk = (el, depth) => {
+              if (items.length >= maxItems || depth > maxDepth) return;
+              let role = '', title = '', name = '', desc = '', val = '', pos = null, sz = null;
+              try { role = String(el.role() || ''); } catch (e) {}
+              try { title = String(el.title() || ''); } catch (e) {}
+              try { name = String(el.name() || ''); } catch (e) {}
+              try { desc = String(el.description() || ''); } catch (e) {}
+              try { const v = el.value(); if (v !== null && v !== undefined && typeof v !== 'object') val = String(v).slice(0, 60); } catch (e) {}
+              try { pos = el.position(); sz = el.size(); } catch (e) {}
+              const label = title || name || desc || val;
+              const match = !filterStr || (role + ' ' + label + ' ' + val).toLowerCase().includes(filterStr);
+              if (match && pos && sz && sz[0] > 2 && sz[1] > 2 && (label || /Button|TextField|TextArea|CheckBox|RadioButton|PopUpButton|MenuItem|Cell|Row|Tab|Slider|Link/i.test(role))) {
+                items.push({ role, label: label.slice(0, 80), value: val || undefined, ptX: Math.round(pos[0] + sz[0] / 2), ptY: Math.round(pos[1] + sz[1] / 2), w: Math.round(sz[0]), h: Math.round(sz[1]) });
+              }
+              let children = [];
+              try { children = el.uiElements(); } catch (e) {}
+              for (let i = 0; i < children.length && items.length < maxItems; i++) walk(children[i], depth + 1);
+            };
+            const wins = proc.windows();
+            for (let i = 0; i < wins.length && items.length < maxItems; i++) walk(wins[i], 0);
+            if (${includeMenuBar}) {
+              try { const bars = proc.menuBars(); for (let i = 0; i < bars.length && items.length < maxItems; i++) walk(bars[i], 0); } catch (e) {}
+            }
+            JSON.stringify({ app: proc.name(), items });
+          }`;
+        const { stdout } = await execFileAsync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', jxa], { timeout: 15_000 });
+        const parsed = JSON.parse(stdout.trim() || '{}') as {
+          error?: string;
+          app?: string;
+          items?: Array<{ role: string; label: string; value?: string; ptX: number; ptY: number; w: number; h: number }>;
+        };
+        if (parsed.error) return { ok: false, error: parsed.error };
+        const r = curOverride.region;
+        const mapped = (parsed.items || []).map((it) => {
+          const imgX = Math.round(((it.ptX - r.x) * curOverride.width) / r.width);
+          const imgY = Math.round(((it.ptY - r.y) * curOverride.height) / r.height);
+          const norm = toNormalized({ x: it.ptX, y: it.ptY });
+          return { ...it, x: imgX, y: imgY, nx: Math.round(norm.x * 1000) / 1000, ny: Math.round(norm.y * 1000) / 1000 };
+        });
+        emitCursor({ action: 'UI 분석', tool: 'ax', clicking: false, step: optStr(args.step) || parsed.app });
+        return { ok: true, content: { app: parsed.app, count: mapped.length, items: mapped } };
+      }
+      case 'computer_run_script': {
+        const ctx = jobContext.getStore();
+        const lang = String(args.language || '').toLowerCase();
+        const script = String(args.script ?? '');
+        if (!script.trim()) return { ok: false, error: 'script 내용이 비어 있어요.' };
+        const timeoutMs = Math.min(180_000, Math.max(5_000, (Number(args.timeoutSeconds) || 60) * 1000));
+        const cwd = args.cwd ? expand(String(args.cwd)) : ctx?.jobDir || os.homedir();
+        const env: NodeJS.ProcessEnv = {
+          ...process.env,
+          PATH: `/opt/homebrew/bin:/usr/local/bin:${process.env.PATH || ''}`,
+          ...(ctx?.jobDir ? { SWANN_JOB_DIR: ctx.jobDir } : {}),
+        };
+        emitCursor({
+          action: optStr(args.action) || '스크립트',
+          tool: 'script',
+          clicking: false,
+          step: optStr(args.step) || lang,
+        });
+        let out = { stdout: '', stderr: '' };
+        if (lang === 'applescript') {
+          out = await spawnWithStdin('/usr/bin/osascript', ['-'], script, { cwd, env, timeout: timeoutMs });
+        } else if (lang === 'jxa') {
+          out = await spawnWithStdin('/usr/bin/osascript', ['-l', 'JavaScript', '-'], script, { cwd, env, timeout: timeoutMs });
+        } else if (lang === 'jsx' || lang === 'photoshop_jsx') {
+          const appTarget = resolveJsxApp(optStr(args.app));
+          const tmpJsx = path.join(os.tmpdir(), `swann-script-${Date.now()}-${Math.random().toString(36).slice(2, 6)}.jsx`);
+          fs.writeFileSync(tmpJsx, script, 'utf8');
+          try {
+            const asCode = `tell application ${JSON.stringify(appTarget)}\n  activate\n  do javascript file POSIX file ${JSON.stringify(tmpJsx)}\nend tell`;
+            out = await spawnWithStdin('/usr/bin/osascript', ['-'], asCode, { cwd, env, timeout: timeoutMs });
+          } finally {
+            try { fs.unlinkSync(tmpJsx); } catch { /* ignore */ }
+          }
+        } else if (lang === 'python') {
+          out = await spawnWithStdin('/usr/bin/python3', ['-'], script, { cwd, env, timeout: timeoutMs });
+        } else if (lang === 'bash' || lang === 'zsh') {
+          out = await spawnWithStdin('/bin/zsh', ['-lc', script], '', { cwd, env, timeout: timeoutMs });
+        } else {
+          return { ok: false, error: `지원하지 않는 언어예요: ${lang}` };
+        }
+        return { ok: true, content: cap((out.stdout + (out.stderr ? `\n[stderr]\n${out.stderr}` : '')).trim() || '(실행 완료)') };
       }
       case 'computer_click': {
         needAccessibility();
         const pt = toPoint(Number(args.x), Number(args.y));
+        const norm = toNormalized(pt);
+        const isRight = args.right === true;
+        const clickAction = optStr(args.action) || (isRight ? '우클릭' : args.double ? '더블클릭' : '클릭');
+        emitCursor({ x: norm.x, y: norm.y, action: clickAction, tool: isRight ? 'right_click' : 'click', clicking: true, step: optStr(args.step) });
+        const downT = isRight ? '$.kCGEventRightMouseDown' : '$.kCGEventLeftMouseDown';
+        const upT = isRight ? '$.kCGEventRightMouseUp' : '$.kCGEventLeftMouseUp';
+        const btn = isRight ? '1' : '0';
         const js = `ObjC.import('CoreGraphics');
           const p = { x: ${pt.x}, y: ${pt.y} };
-          const post = (t, n) => { const e = $.CGEventCreateMouseEvent(null, t, p, 0); $.CGEventSetIntegerValueField(e, $.kCGMouseEventClickState, n); $.CGEventPost($.kCGHIDEventTap, e); };
+          const post = (t, n) => { const e = $.CGEventCreateMouseEvent(null, t, p, ${btn}); $.CGEventSetIntegerValueField(e, $.kCGMouseEventClickState, n); $.CGEventPost($.kCGHIDEventTap, e); };
           post($.kCGEventMouseMoved, 0);
-          for (let n = 1; n <= ${args.double ? 2 : 1}; n++) { post($.kCGEventLeftMouseDown, n); post($.kCGEventLeftMouseUp, n); }`;
+          for (let n = 1; n <= ${args.double ? 2 : 1}; n++) { post(${downT}, n); post(${upT}, n); }`;
         await execFileAsync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', js], { timeout: 10_000 });
         await sleep(700);
         await snap();
         return { ok: true, content: `(${args.x}, ${args.y}) 을(를) 클릭했어요. 화면이 다음 단계에 첨부돼요.` };
       }
+      case 'computer_drag': {
+        needAccessibility();
+        const p1 = toPoint(Number(args.x1), Number(args.y1));
+        const p2 = toPoint(Number(args.x2), Number(args.y2));
+        const n1 = toNormalized(p1);
+        const n2 = toNormalized(p2);
+        const steps = Math.min(40, Math.max(2, Math.round(Number(args.steps) || 12)));
+        const holdMs = Math.min(1000, Math.max(0, Math.round(Number(args.holdMs) || 60)));
+        const flagMask = cgModifierMask(args.modifiers);
+        const dragAction = optStr(args.action) || '드래그';
+        const stepTag = optStr(args.step);
+        emitCursor({ x: n1.x, y: n1.y, action: dragAction, tool: 'drag', clicking: true, step: stepTag });
+        const js = `ObjC.import('CoreGraphics');
+          const p1 = { x: ${p1.x}, y: ${p1.y} }, p2 = { x: ${p2.x}, y: ${p2.y} };
+          const flags = ${flagMask};
+          const post = (t, p, s) => {
+            const e = $.CGEventCreateMouseEvent(null, t, p, 0);
+            $.CGEventSetIntegerValueField(e, $.kCGMouseEventClickState, s);
+            if (flags) $.CGEventSetFlags(e, flags);
+            $.CGEventPost($.kCGHIDEventTap, e);
+          };
+          post($.kCGEventMouseMoved, p1, 0);
+          delay(0.03);
+          post($.kCGEventLeftMouseDown, p1, 1);
+          delay(${holdMs / 1000});
+          for (let i = 1; i <= ${steps}; i++) {
+            post($.kCGEventLeftMouseDragged, { x: p1.x + (p2.x - p1.x) * i / ${steps}, y: p1.y + (p2.y - p1.y) * i / ${steps} }, 1);
+            delay(0.018);
+          }
+          post($.kCGEventLeftMouseUp, p2, 1);`;
+        await execFileAsync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', js], { timeout: 15_000 });
+        emitCursor({ x: n2.x, y: n2.y, action: dragAction, tool: 'drag', clicking: true, step: stepTag });
+        await sleep(600);
+        await snap();
+        return { ok: true, content: `(${args.x1}, ${args.y1}) → (${args.x2}, ${args.y2}) 드래그를 완료했어요. 화면이 다음 단계에 첨부돼요.` };
+      }
+      case 'computer_scroll': {
+        needAccessibility();
+        const dir = String(args.direction || 'down').toLowerCase();
+        const amount = Math.min(30, Math.max(1, Math.round(Number(args.amount) || 5)));
+        const dy = dir === 'up' ? amount : dir === 'down' ? -amount : 0;
+        const dx = dir === 'left' ? amount : dir === 'right' ? -amount : 0;
+        let pt: { x: number; y: number } | null = null;
+        const cur = getScreenOverride();
+        if (typeof args.x === 'number' && typeof args.y === 'number' && cur) {
+          pt = toPoint(args.x, args.y, cur);
+          const norm = toNormalized(pt);
+          emitCursor({ x: norm.x, y: norm.y, action: '스크롤', tool: 'scroll', clicking: false, step: optStr(args.step) });
+        } else {
+          emitCursor({ action: '스크롤', tool: 'scroll', clicking: false, step: optStr(args.step) });
+        }
+        const js = `ObjC.import('CoreGraphics');
+          ${pt ? `const m = $.CGEventCreateMouseEvent(null, $.kCGEventMouseMoved, { x: ${pt.x}, y: ${pt.y} }, 0); $.CGEventPost($.kCGHIDEventTap, m); delay(0.03);` : ''}
+          const s = $.CGEventCreateScrollWheelEvent(null, $.kCGScrollEventUnitLine, 2, ${dy}, ${dx});
+          $.CGEventPost($.kCGHIDEventTap, s);`;
+        await execFileAsync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', js], { timeout: 10_000 });
+        await sleep(450);
+        await snap();
+        return { ok: true, content: `${dir} 방향으로 스크롤했어요. 화면이 다음 단계에 첨부돼요.` };
+      }
       case 'computer_type': {
         needAccessibility();
-        const prev = await clipboard.readText();
-        clipboard.writeText(String(args.text ?? ''));
+        emitCursor({ action: '입력', tool: 'type', clicking: false, step: optStr(args.step) });
+        const prevItems = await clipboard.read().catch(() => []);
+        const prevText = await clipboard.readText().catch(() => '');
+        await clipboard.writeText(String(args.text ?? ''));
         try {
           await execFileAsync('/usr/bin/osascript', ['-e', 'tell application "System Events" to keystroke "v" using command down'], { timeout: 10_000 });
           await sleep(300);
           if (args.submit) await execFileAsync('/usr/bin/osascript', ['-e', 'tell application "System Events" to key code 36'], { timeout: 10_000 });
         } finally {
-          clipboard.writeText(prev);   // shortcut: 텍스트 클립보드만 되돌린다(이미지·파일 복사본은 잃는다)
+          if (prevItems.length > 0) {
+            try {
+              await clipboard.write(prevItems);
+            } catch {
+              if (prevText) await clipboard.writeText(prevText);
+              else clipboard.clear();
+            }
+          } else if (prevText) {
+            await clipboard.writeText(prevText);
+          } else {
+            clipboard.clear();
+          }
         }
         await sleep(500);
         await snap();
@@ -187,6 +771,7 @@ export async function callComputerTool(
         needAccessibility();
         const key = String(args.key || '').toLowerCase();
         const mods = (Array.isArray(args.modifiers) ? args.modifiers : []).map((m) => String(m).toLowerCase()).filter((m) => MODS.has(m));
+        emitCursor({ action: '단축키', tool: 'key', clicking: false, step: optStr(args.step) || [...mods, key].join('+') });
         const using = mods.length ? ` using {${mods.map((m) => `${m} down`).join(', ')}}` : '';
         const code = KEY_CODES[key];
         if (code === undefined && key.length !== 1) return { ok: false, error: `알 수 없는 키: ${key}` };

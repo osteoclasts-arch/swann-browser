@@ -9,8 +9,9 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import { app, type WebContents } from 'electron';
 import type { PermissionDecision, PermissionRequest, TabInfo } from '../shared/types';
-import { inspectWebContents, isSensitiveDomain, maskSensitiveText, markTarget, refScript, trustedClick, SENSITIVE_ACTION_RE } from './web-agent';
-import { getBlockedDomains } from './store';
+import { inspectWebContents, isSensitiveDomain, maskSensitiveText, markTarget, refScript, trustedClick, withAgentInput, SENSITIVE_ACTION_RE } from './web-agent';
+import { EMERGENT_HOME, getBlockedDomains, listMemory, searchMemory } from './store';
+import { isComputerMode } from './computer-control';
 import { sendToPhone } from './kant-bridge';
 
 export const AGENT_FILE = path.join(os.homedir(), '.swann-browser', 'agent.json');
@@ -34,12 +35,52 @@ export type AgentApiDeps = {
   requestPermission: (req: Omit<PermissionRequest, 'id'>) => Promise<PermissionDecision>;
   exec: (goal: string, startUrl?: string) => Promise<{ ok: boolean; result: string }>;
   research: (q: string) => Promise<{ ok: boolean; result: string }>;
+  searchHistory?: (query: string) => Array<{ url: string; title: string; visitedAt: number; visitCount: number }>;
 };
 
 type Args = Record<string, unknown> & { cmd?: string; tab?: string };
 const str = (v: unknown) => (typeof v === 'string' ? v : v == null ? '' : String(v));
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const SENSITIVE_MSG = '민감한 사이트(은행·결제·로그인)라 읽거나 조작하지 않아요. 이 단계는 사용자에게 Swann 창에서 직접 해 달라고 하세요.';
+
+function resolveSafeScreenshotPath(rawPath: string): string {
+  const trimmed = rawPath.trim();
+  if (!trimmed) return path.join(os.tmpdir(), `swann-${Date.now()}.png`);
+  const expanded = trimmed.startsWith('~')
+    ? path.join(os.homedir(), trimmed.slice(1))
+    : path.isAbsolute(trimmed)
+      ? trimmed
+      : path.join(os.tmpdir(), trimmed);
+  const resolved = path.resolve(expanded);
+  const allowedBases = [
+    os.tmpdir(),
+    '/tmp',
+    app.getPath('temp'),
+    app.getPath('downloads'),
+    app.getPath('desktop'),
+    app.getPath('pictures'),
+  ].map((dir) => {
+    try { return fs.realpathSync(dir); } catch { return path.resolve(dir); }
+  });
+  let realParent: string;
+  try {
+    realParent = fs.realpathSync(path.dirname(resolved));
+  } catch {
+    throw new Error('스크린샷을 저장할 폴더가 존재하지 않아요.');
+  }
+  const inAllowed = (dir: string) => allowedBases.some((base) => dir === base || dir.startsWith(base + path.sep));
+  if (!inAllowed(realParent)) {
+    throw new Error('스크린샷은 임시 폴더(/tmp), Downloads, Desktop, Pictures 안에만 저장할 수 있어요.');
+  }
+  const finalPath = path.join(realParent, path.basename(resolved));
+  if (fs.existsSync(finalPath) && fs.lstatSync(finalPath).isSymbolicLink()) {
+    const linkParent = path.dirname(fs.realpathSync(finalPath));
+    if (!inAllowed(linkParent)) {
+      throw new Error('허용된 폴더 바깥을 가리키는 심볼릭 링크에는 저장할 수 없어요.');
+    }
+  }
+  return finalPath;
+}
 
 // 메인 프레임의 문서 이동만 기다린다. iframe·광고·스트리밍 응답은 isLoading()을 오래 붙잡아 두지만
 // 에이전트에겐 상관없다. grace 안에 문서 이동이 시작되지 않으면(SPA 제출·클릭) 바로 돌아간다.
@@ -93,6 +134,7 @@ export function startAgentApi(d: AgentApiDeps): void {
       scopeKey: `cli:${host}:${action}`,
     });
     if (decision === 'deny') throw new Error('사용자가 Swann 권한 창에서 거부했어요. 이 단계는 하지 마세요.');
+    guard(wc);
   };
   const elInfo = (wc: WebContents, ref: string) =>
     wc.executeJavaScript(
@@ -110,11 +152,17 @@ export function startAgentApi(d: AgentApiDeps): void {
     async open(a) {
       const url = str(a.url);
       if (!url) throw new Error('url이 필요해요');
+      if (isSensitiveDomain(url, getBlockedDomains())) throw new Error(SENSITIVE_MSG);
       let id: string;
       if (a.here) { id = target(a).id; d.navigate(id, url); }
       else id = d.open(url).id;
-      const t = d.wc(id)!;
+      const t = d.wc(id);
+      if (!t) {
+        const tab = d.state().tabs.find((x) => x.id === id);
+        return { tab: id, url: tab?.url || url, title: tab?.title || '' };
+      }
       await waitLoad(t.wc);
+      guard(t.wc);
       return { tab: id, url: t.wc.getURL(), title: t.wc.getTitle() };
     },
     async use(a) {
@@ -176,22 +224,39 @@ export function startAgentApi(d: AgentApiDeps): void {
       if (/^cc-|card/.test(info.auto) || /\b(?:\d[ -]*?){13,19}\b/.test(text)) throw new Error('카드번호 같은 결제 정보는 입력하지 않아요. 사용자에게 맡기세요.');
       if (submit) await ask(wc, 'submit', `입력하고 제출(Enter)하려 해요: "${text.slice(0, 80)}"`, { ref, ...info, text });
       await mark(wc, ref, 'Swann 에이전트가 입력하는 곳');
-      const editable = (await wc.executeJavaScript(
+      const useInsertText = (await wc.executeJavaScript(
         refScript(ref, `el.scrollIntoView({ block: 'center' }); el.focus();
           if (el.isContentEditable) { el.ownerDocument.execCommand('selectAll'); return true; }
           const desc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value');
-          if (desc && desc.set) desc.set.call(el, ${JSON.stringify(text)}); else el.value = ${JSON.stringify(text)};
+          if (!desc || !desc.set) {
+            const sel = el.ownerDocument.defaultView && el.ownerDocument.defaultView.getSelection();
+            if (sel) {
+              const range = el.ownerDocument.createRange();
+              range.selectNodeContents(el);
+              sel.removeAllRanges();
+              sel.addRange(range);
+            }
+            return true;
+          }
+          desc.set.call(el, ${JSON.stringify(text)});
           el.dispatchEvent(new Event('input', { bubbles: true }));
           el.dispatchEvent(new Event('change', { bubbles: true }));
           return false;`),
         true
       )) as boolean;
-      if (editable && text) await wc.insertText(text);
-      if (submit) {
-        wc.sendInputEvent({ type: 'keyDown', keyCode: 'Return' });
-        wc.sendInputEvent({ type: 'char', keyCode: '\r' });
-        wc.sendInputEvent({ type: 'keyUp', keyCode: 'Return' });
-        await waitLoad(wc, 8000);
+      if (useInsertText || submit) {
+        await withAgentInput(wc, async () => {
+          if (useInsertText) {
+            if (text) await wc.insertText(text);
+            else wc.sendInputEvent({ type: 'keyDown', keyCode: 'Delete' });
+          }
+          if (submit) {
+            wc.sendInputEvent({ type: 'keyDown', keyCode: 'Return' });
+            wc.sendInputEvent({ type: 'char', keyCode: '\r' });
+            wc.sendInputEvent({ type: 'keyUp', keyCode: 'Return' });
+          }
+        });
+        if (submit) await waitLoad(wc, 8000);
       }
       return { typed: ref, submitted: submit, url: wc.getURL() };
     },
@@ -202,25 +267,28 @@ export function startAgentApi(d: AgentApiDeps): void {
       const k = key === 'Enter' ? 'Return' : key;
       if (k === 'Return' && (await wc.executeJavaScript(`!!(document.activeElement && (document.activeElement.form || document.activeElement.closest?.('form')))`, true)))
         await ask(wc, 'submit', '폼에서 Enter를 눌러 제출하려 해요.', { key });
-      wc.sendInputEvent({ type: 'keyDown', keyCode: k });
-      if (k === 'Return') wc.sendInputEvent({ type: 'char', keyCode: '\r' });
-      wc.sendInputEvent({ type: 'keyUp', keyCode: k });
+      await withAgentInput(wc, async () => {
+        wc.sendInputEvent({ type: 'keyDown', keyCode: k });
+        if (k === 'Return') wc.sendInputEvent({ type: 'char', keyCode: '\r' });
+        wc.sendInputEvent({ type: 'keyUp', keyCode: k });
+      });
       await waitLoad(wc, 8000);
       return { pressed: key, url: wc.getURL() };
     },
     async scroll(a) {
       const { wc } = target(a);
+      guard(wc);
       const dy = Number(a.dy) || 600;
       return wc.executeJavaScript(`(window.scrollBy(0, ${dy}), { scrollY: Math.round(scrollY), max: document.documentElement.scrollHeight - innerHeight })`, true);
     },
     async screenshot(a) {
       const { wc } = target(a);
       guard(wc);
+      const file = resolveSafeScreenshotPath(str(a.path));
       let img = await wc.capturePage(undefined, { stayHidden: true });
       // 창이 다른 Space에 있거나 가려져 있으면 첫 캡처가 비곤 한다: 한 번 그리게 한 뒤 다시
       for (let i = 0; img.isEmpty() && i < 3; i++) { wc.invalidate(); await sleep(400); img = await wc.capturePage(undefined, { stayHidden: true }); }
       if (img.isEmpty()) throw new Error('화면이 비어 있어요. Swann 창이 다른 데스크톱(Space)에 있거나 최소화돼 있으면 못 찍어요. `swann use <tab>`으로 탭을 앞으로 가져오고, 사용자에게 창을 보이게 해 달라고 하세요.');
-      const file = str(a.path) || path.join(os.tmpdir(), `swann-${Date.now()}.png`);
       fs.writeFileSync(file, img.toPNG());
       return { path: file, ...img.getSize() };
     },
@@ -234,9 +302,65 @@ export function startAgentApi(d: AgentApiDeps): void {
       if (!q) throw new Error('질문이 필요해요');
       return d.research(q);
     },
+    async memory(a) {
+      const q = str(a.q || a.query).trim();
+      const domain = str(a.domain).trim() || undefined;
+      const limit = Math.min(Math.max(Number(a.limit) || 10, 1), 30);
+      const blocked = getBlockedDomains();
+      const hits = q ? searchMemory(q, domain, limit) : listMemory().slice(0, limit);
+      return hits
+        .filter((m) => !m.domain || !isSensitiveDomain(`https://${m.domain}`, blocked))
+        .map((m) => ({ ...m, content: maskSensitiveText(m.content) }));
+    },
+    async memory_search(a) {
+      return commands.memory(a);
+    },
+    async history(a) {
+      const q = str(a.q || a.query).trim();
+      const limit = Math.min(Math.max(Number(a.limit) || 15, 1), 50);
+      const blocked = getBlockedDomains();
+      let list: Array<{ url: string; title: string; visitedAt: number; visitCount: number }>;
+      if (d.searchHistory) {
+        list = d.searchHistory(q);
+      } else {
+        try {
+          list = JSON.parse(fs.readFileSync(path.join(EMERGENT_HOME, 'history.json'), 'utf8'));
+        } catch {
+          list = [];
+        }
+        const lower = q.toLowerCase();
+        if (lower) {
+          list = list.filter((h) => (h.url || '').toLowerCase().includes(lower) || (h.title || '').toLowerCase().includes(lower));
+        }
+      }
+      return list
+        .filter((h) => h.url && !isSensitiveDomain(h.url, blocked))
+        .sort((a, b) => (b.visitedAt || 0) - (a.visitedAt || 0))
+        .slice(0, limit);
+    },
+    async history_search(a) {
+      return commands.history(a);
+    },
     async 'send-to-phone'(a) {
-      const files = Array.isArray(a.files) ? a.files.map(str) : [];
-      return sendToPhone(files, str(a.note));
+      const files = Array.isArray(a.files) ? a.files.map(str).filter(Boolean) : [];
+      const note = str(a.note);
+      if (files.length > 0) {
+        if (!isComputerMode()) {
+          throw new Error('로컬 파일을 폰으로 보내려면 Swann 메뉴에서 "컴퓨터 제어 모드"를 켜야 해요.');
+        }
+        if (cliLevel !== 'allow-all') {
+          const decision = await d.requestPermission({
+            riskLevel: 2,
+            category: 'mcp',
+            title: `터미널 에이전트가 로컬 파일을 폰(KANT)으로 보내려 해요 (${files.length}개)`,
+            description: files.map((f) => path.basename(f)).join(', '),
+            details: JSON.stringify({ files, note }, null, 2),
+            scopeKey: `cli:send-to-phone:${files.join(',')}`,
+          });
+          if (decision === 'deny') throw new Error('사용자가 Swann 권한 창에서 거부했어요.');
+        }
+      }
+      return sendToPhone(files, note);
     },
   };
 
@@ -247,10 +371,16 @@ export function startAgentApi(d: AgentApiDeps): void {
     const auth = Buffer.from(req.headers.authorization || '');
     const want = Buffer.from(`Bearer ${token}`);
     if (auth.length !== want.length || !crypto.timingSafeEqual(auth, want)) return send(401, { ok: false, error: 'bad token' });
-    let raw = '';
-    req.on('data', (b) => { raw += b; if (raw.length > 1_000_000) req.destroy(); });
+    const chunks: Buffer[] = [];
+    let totalBytes = 0;
+    req.on('data', (b: Buffer) => {
+      totalBytes += b.length;
+      if (totalBytes > 1_000_000) { req.destroy(); return; }
+      chunks.push(b);
+    });
     req.on('end', async () => {
       try {
+        const raw = Buffer.concat(chunks).toString('utf8');
         const a = JSON.parse(raw || '{}') as Args;
         const fn = commands[str(a.cmd)];
         if (!fn) return send(400, { ok: false, error: `모르는 명령: ${a.cmd}. 가능한 것: ${Object.keys(commands).join(', ')}` });

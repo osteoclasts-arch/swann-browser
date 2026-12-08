@@ -497,7 +497,7 @@ export default function VerticalProjectTabs({ sdk }: { sdk: any }) {
     })();
     const urlPattern = isYoutube ? '*://*.youtube.com/*' : activeHost;
     const css = isYoutube
-      ? `ytd-rich-section-renderer, ytd-reel-shelf-renderer, #related, #comments { display: none !important; }\nytd-watch-flexy #primary { max-width: 1120px !important; margin: 0 auto !important; }`
+      ? `ytd-rich-section-renderer, ytd-reel-shelf-renderer, ytd-rich-shelf-renderer[is-shorts], a[title="Shorts"], ytd-mini-guide-entry-renderer[aria-label="Shorts"], #related, #secondary, #secondary-inner, #comments, .ytp-ce-element, .ytp-endscreen-content { display: none !important; }\nytd-watch-flexy #columns { justify-content: center !important; }\nytd-watch-flexy #primary { max-width: 1280px !important; width: 100% !important; margin: 0 auto !important; padding-right: 0 !important; }`
       : `html { filter: invert(0.92) hue-rotate(180deg) !important; background: #111 !important; }\nimg, video, picture, iframe, svg { filter: invert(1) hue-rotate(180deg) !important; }`;
     return {
       id: isYoutube ? 'youtube-zen-web-gene' : 'site-dark-focus-web-gene',

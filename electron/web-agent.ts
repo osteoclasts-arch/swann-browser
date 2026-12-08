@@ -1,10 +1,14 @@
 import type { WebContents } from 'electron';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { callLLMVision } from './llm';
 import { getBlockedDomains, getLLMConfig, saveMemory, searchMemory } from './store';
 import { callMcpTool, listAllMcpTools } from './mcp-host';
-import { COMPUTER_MCP_SERVER_ID, COMPUTER_READONLY, takeScreenShot } from './computer-control';
+import { COMPUTER_MCP_SERVER_ID, jobContext, takeScreenShot } from './computer-control';
 import { SITE_TOOLS } from './site-tools';
 import type {
+  GoogleAuthNotice,
   PageSnapshot,
   PermissionDecision,
   PermissionRequest,
@@ -16,13 +20,15 @@ import type {
 
 // Default sensitive/auth/banking domain guard (PRD 8.3 privacy protection)
 const DEFAULT_SENSITIVE_DOMAIN_RE =
-  /(^|\.)(accounts\.google\.com|login\.microsoftonline\.com|appleid\.apple\.com|id\.apple\.com|auth0\.com|okta\.com|paypal\.com|stripe\.com|chase\.com|bankofamerica\.com|wellsfargo\.com|kbstar\.com|shinhan\.com|wooribank\.com|hanabank\.com|nhbank\.com|kakaobank\.com|tossbank\.com|ibk\.co\.kr|banking\.)/i;
+  /(^|\.)(accounts\.google\.com|mail\.google\.com|login\.microsoftonline\.com|appleid\.apple\.com|id\.apple\.com|kauth\.kakao\.com|nid\.naver\.com|auth0\.com|okta\.com|1password\.com|bitwarden\.com|lastpass\.com|dashlane\.com|console\.aws\.amazon\.com|dash\.cloudflare\.com|paypal\.com|stripe\.com|chase\.com|bankofamerica\.com|wellsfargo\.com|kbstar\.com|shinhan\.com|wooribank\.com|hanabank\.com|nhbank\.com|kakaobank\.com|tossbank\.com|ibk\.co\.kr|banking\.)/i;
 
 export function isSensitiveDomain(url: string, extraBlocked: string[] = []): boolean {
   if (!url || url.startsWith('emergent://')) return false;
   try {
-    const host = new URL(url).hostname.toLowerCase();
+    const u = new URL(url);
+    const host = u.hostname.toLowerCase();
     if (DEFAULT_SENSITIVE_DOMAIN_RE.test(host)) return true;
+    if ((host === 'github.com' || host.endsWith('.github.com')) && /^\/login(?:\/|$)/i.test(u.pathname)) return true;
     for (const pattern of extraBlocked) {
       const p = pattern.trim().toLowerCase();
       if (!p) continue;
@@ -31,6 +37,173 @@ export function isSensitiveDomain(url: string, extraBlocked: string[] = []): boo
     return false;
   } catch {
     return false;
+  }
+}
+
+const GOOGLE_OAUTH_COPY_PARAMS = [
+  'client_id',
+  'redirect_uri',
+  'response_type',
+  'scope',
+  'access_type',
+  'state',
+  'prompt',
+  'nonce',
+  'code_challenge',
+  'code_challenge_method',
+  'login_hint',
+  'hd',
+  'include_granted_scopes',
+];
+
+function isGoogleRejectedPath(pathname: string): boolean {
+  return /^\/(?:v\d+\/)?signin\/rejected\b/i.test(pathname);
+}
+
+function isStatelessGoogleEntry(u: URL): boolean {
+  if (u.searchParams.has('part') || u.searchParams.has('as') || u.searchParams.has('dsh')) return false;
+  return u.pathname === '/' || /^\/o\/oauth2(?:\/v2)?\/auth\b/i.test(u.pathname);
+}
+
+function getSafeNonAccountsUrl(raw?: string | null): string {
+  if (!raw) return '';
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'https:' && u.protocol !== 'http:') return '';
+    if (/^accounts\.google\.com$/i.test(u.hostname)) return '';
+    return u.toString();
+  } catch {
+    return '';
+  }
+}
+
+function hasLoopbackRedirectParam(u: URL): boolean {
+  const redir = u.searchParams.get('redirect_uri');
+  if (!redir) return false;
+  try {
+    const r = new URL(redir);
+    if (r.protocol !== 'http:' && r.protocol !== 'https:') return true;
+    return /^(localhost|127\.0\.0\.1|\[::1\]|::1)$/i.test(r.hostname);
+  } catch {
+    return false;
+  }
+}
+
+function rebuildCleanOAuthUrl(u: URL): string {
+  if (!u.searchParams.get('client_id') || !u.searchParams.get('redirect_uri')) return '';
+  const rebuilt = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+  for (const k of GOOGLE_OAUTH_COPY_PARAMS) {
+    const v = u.searchParams.get(k);
+    if (v !== null) rebuilt.searchParams.set(k, v);
+  }
+  return rebuilt.toString();
+}
+
+function resolveGoogleAuthRetryUrl(u: URL, lastSiteUrl: string): string {
+  return getSafeNonAccountsUrl(u.searchParams.get('app_domain')) || getSafeNonAccountsUrl(lastSiteUrl);
+}
+
+function resolveGoogleAuthOpenUrl(u: URL, lastEntryUrl: string, lastSiteUrl: string): string {
+  if (lastEntryUrl) {
+    try {
+      const prev = new URL(lastEntryUrl);
+      if (prev.protocol === 'https:' && (!/^accounts\.google\.com$/i.test(prev.hostname) || isStatelessGoogleEntry(prev))) {
+        return lastEntryUrl;
+      }
+    } catch {
+      // ignore invalid recorded entry URL
+    }
+  }
+  if (hasLoopbackRedirectParam(u)) {
+    const cleanOAuth = rebuildCleanOAuthUrl(u);
+    if (cleanOAuth) return cleanOAuth;
+  }
+  const siteUrl = resolveGoogleAuthRetryUrl(u, lastSiteUrl);
+  if (siteUrl) return siteUrl;
+  const cleanOAuth = rebuildCleanOAuthUrl(u);
+  if (cleanOAuth) return cleanOAuth;
+  const cont = u.searchParams.get('continue');
+  if (cont) {
+    try {
+      const cu = new URL(cont);
+      if (cu.protocol === 'https:' && (!/^accounts\.google\.com$/i.test(cu.hostname) || isStatelessGoogleEntry(cu))) {
+        return cont;
+      }
+    } catch {
+      // ignore invalid continue param
+    }
+  }
+  return 'https://accounts.google.com/';
+}
+
+export function trackGoogleSiteUrl(rawUrl: string, prevSiteUrl = ''): string {
+  const safe = getSafeNonAccountsUrl(rawUrl);
+  return safe || prevSiteUrl;
+}
+
+export function trackGoogleAuthEntry(rawUrl: string, prevEntryUrl = ''): string {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'https:' || !/^accounts\.google\.com$/i.test(u.hostname)) {
+      return /^https?:$/i.test(u.protocol) ? '' : prevEntryUrl;
+    }
+    if (isStatelessGoogleEntry(u)) return rawUrl;
+    return prevEntryUrl;
+  } catch {
+    return prevEntryUrl;
+  }
+}
+
+export function detectGoogleAuthNotice(
+  rawUrl: string,
+  lastEntryUrl = '',
+  isPopup = false,
+  isErrorPage = false,
+  lastSiteUrl = ''
+): GoogleAuthNotice | null {
+  try {
+    const u = new URL(rawUrl);
+    if (u.protocol !== 'https:' || !/^accounts\.google\.com$/i.test(u.hostname)) return null;
+    const retryUrl = resolveGoogleAuthRetryUrl(u, lastSiteUrl) || undefined;
+    if (isGoogleRejectedPath(u.pathname)) {
+      return {
+        reason: 'rejected',
+        openUrl: resolveGoogleAuthOpenUrl(u, lastEntryUrl, lastSiteUrl),
+        retryUrl,
+        isPopup,
+      };
+    }
+    let isLoopback = hasLoopbackRedirectParam(u);
+    if (!isLoopback) {
+      const cont = u.searchParams.get('continue');
+      if (cont) {
+        try {
+          const cu = new URL(cont);
+          isLoopback = /^accounts\.google\.com$/i.test(cu.hostname) && hasLoopbackRedirectParam(cu);
+        } catch {
+          // ignore
+        }
+      }
+    }
+    if (isLoopback) {
+      return {
+        reason: 'localhost-oauth',
+        openUrl: resolveGoogleAuthOpenUrl(u, lastEntryUrl || rawUrl, lastSiteUrl),
+        retryUrl,
+        isPopup,
+      };
+    }
+    if (isErrorPage) {
+      return {
+        reason: 'error-400',
+        openUrl: resolveGoogleAuthOpenUrl(u, lastEntryUrl, lastSiteUrl),
+        retryUrl,
+        isPopup,
+      };
+    }
+    return null;
+  } catch {
+    return null;
   }
 }
 
@@ -67,13 +240,21 @@ function __deep(root, sel) {
   return null;
 }
 function __find(ref) {
-  const m = /^f(\\d+)e/.exec(ref);
+  const m = /^(f\\d+(?:_\\d+)*)e/.exec(ref);
   const sel = '[data-emergent-ref="' + ref + '"]';
   if (!m) return __deep(document, sel);
-  const fr = __deep(document, '[data-emergent-frame="f' + m[1] + '"]');
-  let d = null;
-  try { d = fr && fr.contentDocument; } catch (e) {}
-  return d ? __deep(d, sel) : null;
+  const parts = m[1].slice(1).split('_');
+  let doc = document;
+  let prefix = 'f';
+  for (let i = 0; i < parts.length; i++) {
+    prefix += (i > 0 ? '_' : '') + parts[i];
+    const fr = __deep(doc, '[data-emergent-frame="' + prefix + '"]');
+    let d = null;
+    try { d = fr && fr.contentDocument; } catch (e) {}
+    if (!d) return null;
+    doc = d;
+  }
+  return __deep(doc, sel);
 }
 function __rect(el) {
   const r = el.getBoundingClientRect();
@@ -90,20 +271,25 @@ const PAGE_INSPECTOR_JS = `(() => {
   const SEL = 'a[href], button, input:not([type="password"]):not([type="hidden"]), textarea, select, summary, [role="button"], [role="link"], [role="textbox"], [role="tab"], [role="menuitem"], [role="option"], [role="checkbox"], [role="switch"], [aria-haspopup], [aria-expanded], [contenteditable=""], [contenteditable="true"]';
   ${AGENT_PAGE_HELPERS_JS}
   const cands = [];
-  let frameCount = 0;
-  function walk(root, frame) {
+  const frameCounters = {};
+  function walk(root, frame, depth) {
     root.querySelectorAll('[data-emergent-ref]').forEach((n) => n.removeAttribute('data-emergent-ref'));
     for (const el of root.querySelectorAll(SEL)) { if (cands.length < 1500) cands.push({ el, frame }); }
     for (const h of root.querySelectorAll('*')) {
-      if (h.shadowRoot) walk(h.shadowRoot, frame);
-      else if (!frame && h.tagName === 'IFRAME') {
+      if (h.shadowRoot) walk(h.shadowRoot, frame, depth);
+      else if (depth < 3 && h.tagName === 'IFRAME') {
         let d = null;
         try { d = h.contentDocument; } catch (e) {}
-        if (d && d.documentElement) { const fn = 'f' + (++frameCount); h.setAttribute('data-emergent-frame', fn); walk(d, fn); }
+        if (d && d.documentElement) {
+          const idx = (frameCounters[frame] = (frameCounters[frame] || 0) + 1);
+          const fn = frame ? frame + '_' + idx : 'f' + idx;
+          h.setAttribute('data-emergent-frame', fn);
+          walk(d, fn, depth + 1);
+        }
       }
     }
   }
-  walk(document, '');
+  walk(document, '', 0);
   const vis = [];
   for (const c of cands) {
     const r = __rect(c.el);
@@ -309,6 +495,12 @@ export async function inspectWebContents(
       tabId,
       ...raw,
       textExcerpt: maskSensitiveText(raw.textExcerpt),
+      elements: (raw.elements || []).map((el) => ({
+        ...el,
+        text: maskSensitiveText(el.text),
+        ...(el.href ? { href: maskSensitiveText(el.href) } : {}),
+        ...(el.placeholder ? { placeholder: maskSensitiveText(el.placeholder) } : {}),
+      })),
     };
   } catch {
     return null;
@@ -365,6 +557,7 @@ async function waitForHuman(wc: WebContents, isAborted: () => boolean, timeoutMs
 
 interface PlannedAgentAction {
   thought: string;
+  step?: string;
   risk?: 'high' | 'low';
   action:
     | 'click'
@@ -382,6 +575,7 @@ interface PlannedAgentAction {
     | 'switchTab'
     | 'mcpTool'
     | 'siteTool'
+    | 'ask'
     | 'done';
   ref?: string;
   toRef?: string;
@@ -397,19 +591,22 @@ interface PlannedAgentAction {
   serverId?: string;
   toolName?: string;
   args?: Record<string, unknown>;
+  question?: string;
   summary?: string;
   suggest?: unknown;
 }
 
-async function captureViewportJpeg(wc: WebContents): Promise<{ base64: string; width: number; height: number } | null> {
+async function captureViewportJpeg(wc: WebContents): Promise<{ base64: string; thumbDataUrl: string; width: number; height: number } | null> {
   try {
     const img = await wc.capturePage();
     if (img.isEmpty()) return null;
     const orig = img.getSize();
     const resized = orig.width > 1024 ? img.resize({ width: 1024, quality: 'good' }) : img;
+    const thumb = orig.width > 420 ? img.resize({ width: 420, quality: 'good' }) : img;
     const size = resized.getSize();
     return {
       base64: resized.toJPEG(72).toString('base64'),
+      thumbDataUrl: `data:image/jpeg;base64,${thumb.toJPEG(60).toString('base64')}`,
       width: size.width,
       height: size.height,
     };
@@ -428,7 +625,8 @@ Choose the single best NEXT action.
 Return ONLY valid JSON:
 {
   "thought": "짧은 한글 판단 이유",
-  "action": "click" | "clickPoint" | "type" | "pressKey" | "scroll" | "hover" | "select" | "drag" | "scrollTo" | "wait" | "navigate" | "newTab" | "switchTab" | "mcpTool" | "siteTool" | "done",
+  "step": "선택: 화면 하단 배지(최대 30자, 예: 패스 따기, 수량, 색 보정)",
+  "action": "click" | "clickPoint" | "type" | "pressKey" | "scroll" | "hover" | "select" | "drag" | "scrollTo" | "wait" | "navigate" | "newTab" | "switchTab" | "mcpTool" | "siteTool" | "ask" | "done",
   "ref": "e1",
   "toRef": "e2",
   "x": 320,
@@ -444,6 +642,7 @@ Return ONLY valid JSON:
   "serverId": "emergent-local",
   "toolName": "save_note",
   "args": {},
+  "question": "action이 ask일 때 사용자에게 물어볼 짧은 한글 질문(예: 로그인 후 알려주세요 / 어떤 항목을 선택할까요?)",
   "summary": "목표 완료 시 사용자에게 보여줄 최종 한글 요약",
   "suggest": ["done일 때만: 사용자가 이어서 누를 만한 다음 행동 최대 3개, 12자 안팎 명령형, 결과의 구체적 항목(번호·이름) 포함. 예: #234 머지하기"]
 }
@@ -453,20 +652,24 @@ Rules:
 - Extra actions: "hover" (ref; opens hover menus), "select" (ref of a <select>, text = option label or value), "drag" (ref = source, toRef = target), "scrollTo" (ref; bring an off-screen element into view). Elements flagged offscreen:true are outside the viewport; refs like "f1e3" live inside an iframe. Elements with expanded:"false" are collapsed menus: click them to open. Page text begins with a [scrollY ...] summary.
 - Use "pressKey" ("Escape" to close popups/modals, "Enter" to submit) or "wait" if a dynamic SPA page is still loading.
 - If the goal can already be answered from the screenshot or page text, return action="done" with a crisp Korean summary immediately.
+- summary 작성 규칙(가독성): "네, 확인할 수 있습니다", "다음과 같습니다" 같은 상투적 서두는 빼고, 자연스러운 해요체(~해요/~예요)로 첫 문장에 핵심 결론(개수·현재 상태 등 중요한 값은 **10개**, **Finder**처럼 짧게 강조)부터 바로 적는다. 항목이 2개 이상이면 줄바꿈 뒤 '- **이름** — 한 줄 상태' 또는 '- 이름' 불릿으로 한눈에 읽히게 정리한다.
+- Use "ask" with "question" (Korean) whenever you need the user to log in, pick between ambiguous options, or clarify/confirm before continuing — the session pauses cleanly and resumes as soon as the user replies!
 - Set "risk":"high" for anything irreversible (merge, delete, payment, send, publish, submit); otherwise "low".
 - 요청이 모호하거나 무엇을 하라는 건지 확신이 없으면 도구(MCP·siteTool)나 클릭으로 추측해 실행하지 말고, action="done"의 summary로 무엇을 뜻하는지 한국어로 되물어라. MCP 도구는 사용자가 말한 일에 직접 필요할 때만 쓴다(사용자가 언급하지 않은 기기·계정·서비스를 건드리지 마라).
-- 컴퓨터 제어 도구(serverId "emergent-computer", 이름이 computer_로 시작)가 MCP 도구 목록에 있으면 사용자가 제어 모드를 켠 것이다. 맥의 다른 앱·파일·바탕화면·화면 전체가 대상인 일(예: Claude 앱에 메시지 보내기, 바탕화면 파일 가져오기)은 브라우저 안에서 못 한다고 포기하지 말고 이 도구로 한다. 앱 조작 순서: computer_open_app → (맥 화면 전체 스크린샷이 다음 단계에 첨부됨) → computer_click(첨부 이미지 좌표) → computer_type → computer_key. 파일은 computer_find/computer_list로 찾아 computer_send_file로 사용자 폰(KANT)에 보낸다. 이 도구를 쓰는 동안 웹 click/clickPoint는 쓰지 않는다.
+- 사용자가 링크·URL·메모·현재 페이지·파일을 "내 폰으로 보내줘", "폰으로 보내줘", "KANT로 보내줘"라고 하면, 다른 메신저·AirDrop을 되묻지 말고 즉시 action="mcpTool", serverId="emergent-local", toolName="send_to_phone"(risk="low")으로 보내라. 아직 KANT와 연결되지 않았다는 오류가 나면 "KANT 연결해줘"를 입력하거나 메뉴 → KANT 연결을 안내하고 끝내라.
+- 컴퓨터 제어 도구(serverId "emergent-computer", 이름이 computer_로 시작)가 MCP 도구 목록에 있으면 사용자가 제어 모드를 켠 것이다. 맥의 다른 앱·파일·바탕화면·화면 전체가 대상인 일(예: Claude 앱에 메시지 보내기, 바탕화면 파일 가져오기, 포토샵·엑셀·파워포인트·노션 작업)은 브라우저 안에서 못 한다고 포기하지 말고 이 도구로 한다. 앱 조작은 computer_list_apps → computer_open_app → computer_ax_tree / computer_screenshot / computer_crop_screenshot → computer_run_script(AppleScript/JXA/Photoshop .jsx/Python) 또는 computer_click / computer_drag / computer_scroll / computer_type / computer_key 순서로 처리하고, 결과 파일은 computer_send_file로 사용자 폰(KANT)에 보낸다. 이 도구를 쓰는 동안 웹 click/clickPoint는 쓰지 않는다.
 - Never enter passwords or fake credentials.
 - Avoid repeating a failed action verbatim; try an alternative ref, scroll, or visual clickPoint.
-- Act like a careful human user: go straight to the site that has the answer (official site, Wikipedia, the service itself) instead of firing many search-engine queries in a row; one search query, then open results. Never try to solve or bypass CAPTCHAs or bot checks (the browser hands those to the user).
+- Act like a careful human user: go straight to the site that has the answer (official site, the service itself — e.g. Apple purchase history -> https://reportaproblem.apple.com) instead of staring at an unrelated current tab or giving up! If the current tab is unrelated to the user's request, immediately use "navigate" to go to the right site. Never try to solve or bypass CAPTCHAs or bot checks (the browser hands those to the user).
+- If the target site shows a login screen, use action="ask" with a helpful Korean question telling the user to log in (e.g., "로그인이 필요합니다. '페이지 ↗' 버튼으로 열어서 로그인한 뒤 '로그인했어'라고 답장해 주세요.") so they can sign in and you can continue.
 
 siteTool: GitHub 같은 사이트는 화면 클릭 전에 siteTool을 우선 쓰라. action="siteTool", toolName, args로 호출한다. 오류가 '화면 조작으로 대신하세요'면 화면 조작으로 폴백한다.
 사용 가능한 siteTool: ${JSON.stringify(SITE_TOOLS.map((t) => ({ name: t.name, description: t.description, args: t.args })))}`;
 
-let abortRequested = false;
+let abortGeneration = 0;
 
 export function stopWebAgent(): void {
-  abortRequested = true;
+  abortGeneration++;
 }
 
 // --- 현재 페이지 대행 모드: 사용자가 보는 탭을 직접 조작할 때 표시를 띄우고, 사용자가 직접 누르거나 타이핑하면 멈춘다 ---
@@ -501,7 +704,7 @@ async function userTookOver(wc: WebContents): Promise<boolean> {
   }
 }
 
-const REF_RE = /^(?:f\d+)?e\d+$/;
+const REF_RE = /^(?:f\d+(?:_\d+)*)?e\d+$/;
 
 export function refScript(ref: string, body: string): string {
   if (!REF_RE.test(ref)) throw new Error(`유효하지 않은 요소 참조: ${ref}`);
@@ -513,7 +716,7 @@ export function refScript(ref: string, body: string): string {
 }
 
 // 에이전트가 보내는 신뢰된(isTrusted) 입력은 사용자 개입 감지에서 제외한다(실행 중 busy 플래그).
-async function withAgentInput<T>(wc: WebContents, fn: () => Promise<T>): Promise<T> {
+export async function withAgentInput<T>(wc: WebContents, fn: () => Promise<T>): Promise<T> {
   await wc.executeJavaScript('window.__swannAgent && (window.__swannAgent.busy = true)', true).catch(() => {});
   try {
     return await fn();
@@ -524,29 +727,36 @@ async function withAgentInput<T>(wc: WebContents, fn: () => Promise<T>): Promise
 }
 
 // ref 요소를 화면 중앙으로 스크롤하고 최상위 뷰포트 좌표의 중심을 돌려준다. ok=false면 화면 밖이거나 다른 요소에 가려진 것.
-async function refCenter(wc: WebContents, ref: string): Promise<{ x: number; y: number; ok: boolean }> {
+async function refCenter(wc: WebContents, ref: string): Promise<{ x: number; y: number; ok: boolean; vw: number; vh: number }> {
   return (await wc.executeJavaScript(
     refScript(
       ref,
       `el.scrollIntoView({ block: 'center', inline: 'center' });
       const r = __rect(el);
       const x = Math.round(r.left + r.width / 2), y = Math.round(r.top + r.height / 2);
-      let ok = x >= 0 && y >= 0 && x < innerWidth && y < innerHeight;
+      const vw = Math.max(1, innerWidth), vh = Math.max(1, innerHeight);
+      let ok = x >= 0 && y >= 0 && x < vw && y < vh;
       if (ok) {
-        let hit = document.elementFromPoint(x, y);
-        for (let i = 0; hit && i < 4; i++) {
+        let px = x, py = y;
+        let hit = document.elementFromPoint(px, py);
+        for (let i = 0; hit && i < 6; i++) {
           let inner = null;
-          if (hit.shadowRoot) inner = hit.shadowRoot.elementFromPoint(x, y);
-          else if (hit.tagName === 'IFRAME' && hit.contentDocument) { const f = hit.getBoundingClientRect(); inner = hit.contentDocument.elementFromPoint(x - f.left, y - f.top); }
+          if (hit.shadowRoot) inner = hit.shadowRoot.elementFromPoint(px, py);
+          else if (hit.tagName === 'IFRAME' && hit.contentDocument) {
+            const f = hit.getBoundingClientRect();
+            px -= f.left;
+            py -= f.top;
+            inner = hit.contentDocument.elementFromPoint(px, py);
+          }
           if (!inner || inner === hit) break;
           hit = inner;
         }
         ok = !!hit && (el === hit || el.contains(hit) || hit.contains(el));
       }
-      return { x, y, ok };`
+      return { x, y, ok, vw, vh };`
     ),
     true
-  )) as { x: number; y: number; ok: boolean };
+  )) as { x: number; y: number; ok: boolean; vw: number; vh: number };
 }
 
 // 신뢰된 클릭(sendInputEvent). 가려졌거나 click 이벤트가 도착하지 않으면 false → 호출 쪽이 el.click()으로 폴백.
@@ -598,7 +808,7 @@ export async function runWebAgentLoop(
   maxSteps: number,
   controller: WebAgentController,
   onStep: (step: WebAgentStep) => void,
-  opts?: { shouldAbort?: () => boolean; visible?: boolean; history?: string; takeSteer?: () => string[] }
+  opts?: { shouldAbort?: () => boolean; visible?: boolean; history?: string; takeSteer?: () => string[]; askUser?: (question: string) => Promise<string> }
 ): Promise<WebAgentResult> {
   if (!opts?.visible) return runLoop(goal, maxSteps, controller, onStep, opts);
   try {
@@ -616,10 +826,10 @@ async function runLoop(
   maxSteps: number,
   controller: WebAgentController,
   onStep: (step: WebAgentStep) => void,
-  opts?: { shouldAbort?: () => boolean; visible?: boolean; history?: string; takeSteer?: () => string[] }
+  opts?: { shouldAbort?: () => boolean; visible?: boolean; history?: string; takeSteer?: () => string[]; askUser?: (question: string) => Promise<string> }
 ): Promise<WebAgentResult> {
-  if (!opts?.shouldAbort) abortRequested = false;
-  const isAborted = () => (opts?.shouldAbort ? opts.shouldAbort() : abortRequested);
+  const startGen = abortGeneration;
+  const isAborted = () => abortGeneration !== startGen || Boolean(opts?.shouldAbort?.());
   const cfg = getLLMConfig();
   const steps: WebAgentStep[] = [];
 
@@ -653,13 +863,14 @@ async function runLoop(
   let lastPromptUrl = '';
   const steerNotes: string[] = [];
   const limit = Math.min(Math.max(maxSteps || 25, 1), 40);
+  const isMacControlGoal = /^\[맥 (?:컨트롤|앱|파일)/.test(goal);
 
   for (let stepNum = 1; stepNum <= limit; stepNum++) {
     if (isAborted()) {
       return { ok: false, summary: '사용자가 에이전트 실행을 중지했습니다.', steps };
     }
 
-    const active = controller.getActiveTab();
+    const active = isMacControlGoal ? null : controller.getActiveTab();
     if (opts?.visible && active?.wc && (await userTookOver(active.wc))) {
       return { ok: false, summary: TAKEOVER_SUMMARY, steps };
     }
@@ -696,8 +907,21 @@ async function runLoop(
         status: 'awaiting-permission',
       };
       onStep(waitStep);
-      const solved = await waitForHuman(shown?.wc || active.wc, isAborted);
-      const resumeUrl = shown ? await shown.done() : '';
+      if (opts?.visible) {
+        await active.wc.executeJavaScript('window.__swannAgent && (window.__swannAgent.busy = true)', true).catch(() => {});
+      }
+      let solved = false;
+      let resumeUrl = '';
+      try {
+        solved = await waitForHuman(shown?.wc || active.wc, isAborted);
+        resumeUrl = shown ? await shown.done() : '';
+      } finally {
+        if (opts?.visible && !active.wc.isDestroyed()) {
+          await active.wc
+            .executeJavaScript('if (window.__swannAgent) { window.__swannAgent.took = false; window.__swannAgent.busy = false; }', true)
+            .catch(() => {});
+        }
+      }
       if (!solved) {
         const s: WebAgentStep = { ...waitStep, detail: '사람 확인이 완료되지 않아 작업을 멈췄습니다.', status: 'error' };
         steps.push(s);
@@ -713,7 +937,15 @@ async function runLoop(
     }
     const visionCapture = active?.wc && snapshot ? await captureViewportJpeg(active.wc) : null;
     const screenShot = takeScreenShot();   // 컴퓨터 제어 도구가 방금 화면을 봤다면 웹뷰 대신 이 화면 전체를 모델에 보여 준다
-    const allTabs = controller.listTabs();
+    onStep({
+      step: stepNum,
+      thought: stepNum === 1 ? (isMacControlGoal ? '맥 상태를 확인하고 방법을 생각하는 중...' : '현재 화면을 읽고 방법을 생각하는 중...') : '다음 행동을 생각하는 중...',
+      action: 'thinking',
+      detail: snapshot?.url || undefined,
+      screenshot: (screenShot ? undefined : visionCapture?.thumbDataUrl),
+      status: 'running',
+    });
+    const allTabs = isMacControlGoal ? [] : controller.listTabs();
     const mcpTools = listAllMcpTools();
     const activeDomain = (() => {
       try {
@@ -729,21 +961,26 @@ async function runLoop(
     const userPrompt = [
       opts?.history ? `이전 대화:\n${opts.history}` : '',
       `목표: ${goal}`,
+      isMacControlGoal
+        ? `[중요 — 맥 컨트롤 모드] 이 작업은 웹 브라우저(Google 등)에서 검색하거나 navigate/click/type하지 마세요. 반드시 action="mcpTool", serverId="emergent-computer"로 computer_list_apps(설치·실행 앱), computer_open_app, computer_ax_tree(정확한 UI 좌표), computer_screenshot / computer_crop_screenshot(고해상도 확대), computer_run_script(AppleScript/JXA/Photoshop .jsx/Python), computer_click, computer_drag, computer_scroll, computer_type, computer_key, computer_list, computer_find, computer_read, computer_send_file 도구를 호출해 맥북의 앱·화면·파일을 직접 다루세요.`
+        : '',
       steerNotes.length > 0 ? `사용자 추가 지시(실행 중 사용자가 덧붙임, 목표보다 우선):\n${steerNotes.map((t) => `- ${t}`).join('\n')}` : '',
       `현재 단계: ${stepNum}/${limit}`,
       memHits.length > 0
         ? `장기 메모리(사용자 선호·과거 리서치):\n${memHits.map((m) => `- [${m.kind}] ${m.title}: ${m.content.slice(0, 220)}`).join('\n')}`
         : '',
       screenShot ? `[맥 화면 전체 스크린샷 첨부됨: 이미지 ${screenShot.width}x${screenShot.height}. computer_click 좌표는 이 이미지 기준. 웹 페이지가 아니라 맥의 화면이다]` : '',
-      `열려 있는 탭 목록: ${JSON.stringify(allTabs.map((t) => ({ id: t.id, title: t.title, url: t.url })))}`,
-      snapshot
-        ? `현재 활성 페이지${visionCapture ? ` (첨부 스크린샷 해상도: ${visionCapture.width}x${visionCapture.height})` : ''}:\nURL: ${snapshot.url}\nTitle: ${snapshot.title}\n본문 발췌${snapshot.url === lastPromptUrl ? '(같은 페이지라 앞부분만)' : ''}:\n${snapshot.url === lastPromptUrl ? snapshot.textExcerpt.slice(0, 1500) : snapshot.textExcerpt}\n상호작용 요소(ref 역할 "글자" →링크):\n${compactElements(snapshot.elements)}`
-        : '현재 활성 페이지가 내부 페이지(emergent://)입니다. 필요시 navigate 또는 switchTab을 사용하세요.',
+      isMacControlGoal ? '' : `열려 있는 탭 목록: ${JSON.stringify(allTabs.map((t) => ({ id: t.id, title: t.title, url: t.url })))}`,
+      isMacControlGoal
+        ? ''
+        : snapshot
+          ? `현재 활성 페이지${visionCapture ? ` (첨부 스크린샷 해상도: ${visionCapture.width}x${visionCapture.height})` : ''}:\nURL: ${snapshot.url}\nTitle: ${snapshot.title}\n본문 발췌${snapshot.url === lastPromptUrl ? '(같은 페이지라 앞부분만)' : ''}:\n${snapshot.url === lastPromptUrl ? snapshot.textExcerpt.slice(0, 1500) : snapshot.textExcerpt}\n상호작용 요소(ref 역할 "글자" →링크):\n${compactElements(snapshot.elements)}`
+          : '현재 활성 페이지가 내부 페이지(emergent://)입니다. 필요시 navigate 또는 switchTab을 사용하세요.',
       mcpTools.length > 0
         ? `사용 가능한 MCP 도구: ${JSON.stringify(
             mcpTools.length > 25
               ? mcpTools.map((t) =>
-                  t.serverId === COMPUTER_MCP_SERVER_ID   // 컴퓨터 제어 도구는 인자 정보가 있어야 쓸 수 있다
+                  t.serverId === COMPUTER_MCP_SERVER_ID || t.serverId === 'emergent-local'
                     ? { serverId: t.serverId, name: t.name, description: t.description, inputSchema: t.inputSchema }
                     : { serverId: t.serverId, name: t.name, description: t.description?.slice(0, 120) }
                 )
@@ -770,7 +1007,7 @@ async function runLoop(
           attempt === 0
             ? userPrompt
             : `${userPrompt}\n\n이전 응답을 JSON으로 파싱하지 못했습니다(${parseErr}). 설명 없이 유효한 JSON 객체 하나만 다시 출력하세요.`,
-          (screenShot ?? visionCapture)?.base64,
+          (isMacControlGoal ? screenShot : (screenShot ?? visionCapture))?.base64,
           'image/jpeg',
           cfg.stepModel || cfg.roleModels?.agent
         );
@@ -790,11 +1027,57 @@ async function runLoop(
         thought: '행동 계획 파싱 실패',
         action: 'error',
         detail: msg,
+        screenshot: visionCapture?.thumbDataUrl,
         status: 'error',
       };
       steps.push(errStep);
       onStep(errStep);
       return { ok: false, summary: '', steps, error: msg };
+    }
+
+    onStep({
+      step: stepNum,
+      thought: plan.thought,
+      action: plan.action,
+      detail: '실행 중...',
+      screenshot: visionCapture?.thumbDataUrl,
+      status: 'running',
+    });
+
+    if (plan.action === 'ask') {
+      const q = (plan.question || plan.summary || plan.thought || '어떻게 진행할까요?').trim();
+      const askStep: WebAgentStep = {
+        step: stepNum,
+        thought: plan.thought,
+        action: 'ask',
+        detail: q,
+        question: q,
+        screenshot: visionCapture?.thumbDataUrl,
+        status: 'awaiting-input',
+      };
+      steps.push(askStep);
+      onStep(askStep);
+
+      if (opts?.askUser) {
+        try {
+          const answer = await opts.askUser(q);
+          if (isAborted()) {
+            return { ok: false, summary: '작업이 중단되었습니다.', steps };
+          }
+          askStep.answer = answer;
+          askStep.status = 'done';
+          onStep({ ...askStep });
+          historyLog.push(`Step ${stepNum}: asked user "${q}" -> user replied "${answer}"`);
+          continue;
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : '질문 대기 중 취소됨';
+          askStep.status = 'error';
+          askStep.detail = msg;
+          onStep({ ...askStep });
+          return { ok: false, summary: msg, steps, error: msg };
+        }
+      }
+      return { ok: true, summary: q, steps };
     }
 
     if (plan.action === 'done') {
@@ -813,6 +1096,7 @@ async function runLoop(
         thought: plan.thought,
         action: 'done',
         detail: plan.summary,
+        screenshot: visionCapture?.thumbDataUrl,
         status: 'done',
       };
       steps.push(doneStep);
@@ -822,49 +1106,120 @@ async function runLoop(
     }
 
     // Check if Level 2 permission approval is required
+    const phoneCtx = jobContext.getStore();
     const targetEl = snapshot?.elements.find((e) => e.ref === plan.ref);
-    const readOnlyComputer = plan.action === 'mcpTool' && plan.serverId === COMPUTER_MCP_SERVER_ID && COMPUTER_READONLY.has(plan.toolName || '');
-    const needsApproval =
-      (plan.action === 'mcpTool' && !readOnlyComputer) ||
-      plan.risk === 'high' ||
-      (plan.action === 'siteTool' && SITE_TOOLS.some((t) => t.name === plan.toolName && t.risk === 'high')) ||
-      (plan.action === 'type' && Boolean(plan.submit)) ||
-      (plan.action === 'click' && SENSITIVE_ACTION_RE.test(targetEl?.text || ''));
+    const computerTool = plan.action === 'mcpTool' && plan.serverId === COMPUTER_MCP_SERVER_ID ? (plan.toolName || '') : '';
+    const isSensitiveComputerPath = (rawPath: unknown): boolean => {
+      if (typeof rawPath !== 'string' || !rawPath.trim()) return true;
+      const trimmed = rawPath.trim();
+      const expanded = path.resolve(trimmed.startsWith('~') ? path.join(os.homedir(), trimmed.slice(1)) : trimmed);
+      let resolved = expanded;
+      try { resolved = fs.realpathSync(expanded); } catch { /* path may not exist yet */ }
+      const sensitiveRe = /(?:^|[\\/])(?:\.ssh|\.gnupg|\.aws|\.emergent-browser|\.swann-browser|keychains|\.env(?:\.[^\\/]*)?|\.vault-key)(?:$|[\\/])/i;
+      return sensitiveRe.test(expanded) || sensitiveRe.test(resolved);
+    };
+    const SAFE_COMPUTER_READONLY = new Set([
+      'computer_screenshot',
+      'computer_crop_screenshot',
+      'computer_ax_tree',
+      'computer_list',
+      'computer_find',
+      'computer_running_apps',
+      'computer_list_apps',
+      'computer_scroll',
+      'computer_ask_phone',
+    ]);
+    const readOnlyComputer =
+      Boolean(computerTool) &&
+      ((SAFE_COMPUTER_READONLY.has(computerTool) &&
+        !(computerTool === 'computer_list' && isSensitiveComputerPath(plan.args?.path)) &&
+        !(computerTool === 'computer_find' && plan.args?.dir && isSensitiveComputerPath(plan.args.dir))) ||
+        (computerTool === 'computer_read' && !isSensitiveComputerPath(plan.args?.path)));
+    const safeLocalBuiltin =
+      plan.action === 'mcpTool' &&
+      plan.serverId === 'emergent-local' &&
+      ['send_to_phone', 'list_notes', 'read_note'].includes(plan.toolName || '');
+    const isPaymentOrDestructive = plan.action === 'click' && SENSITIVE_ACTION_RE.test(targetEl?.text || '');
+    const isDestructiveComputerCmd = (toolName: string, args: Record<string, unknown> | undefined): boolean => {
+      if (toolName === 'computer_shell' || toolName === 'computer_run_script') return true;
+      if (toolName === 'computer_write') {
+        const target = typeof args?.path === 'string' ? path.resolve(args.path.startsWith('~') ? path.join(os.homedir(), args.path.slice(1)) : args.path) : '';
+        const inTmp = target.startsWith(os.tmpdir() + path.sep) || (phoneCtx?.jobDir ? target.startsWith(phoneCtx.jobDir + path.sep) : false);
+        return !inTmp || isSensitiveComputerPath(target);
+      }
+      return false;
+    };
+    const safePhoneInteractive =
+      Boolean(computerTool) &&
+      plan.risk !== 'high' &&
+      (['computer_click', 'computer_drag', 'computer_type', 'computer_key', 'computer_scroll'].includes(computerTool) ||
+        (computerTool === 'computer_write' && !isDestructiveComputerCmd(computerTool, plan.args)));
+    const needsApproval = phoneCtx
+      ? // KANT 폰 작업: 일반 클릭/드래그/입력이나 안전한 자동화 스크립트마다 멈추지 않고,
+        // 진짜 위험한 작업(risk=high, 결제·삭제·파괴적 셸/외부 덮어쓰기)만 폰으로 확인 카드를 보낸다.
+        (plan.action === 'mcpTool' && !readOnlyComputer && !safeLocalBuiltin && !safePhoneInteractive) ||
+        (plan.action === 'siteTool' && SITE_TOOLS.some((t) => t.name === plan.toolName && t.risk === 'high')) ||
+        plan.risk === 'high' ||
+        isPaymentOrDestructive
+      : (plan.action === 'mcpTool' && !readOnlyComputer && !safeLocalBuiltin) ||
+        (!safeLocalBuiltin && plan.risk === 'high') ||
+        (plan.action === 'siteTool' && SITE_TOOLS.some((t) => t.name === plan.toolName && t.risk === 'high')) ||
+        (plan.action === 'type' && Boolean(plan.submit)) ||
+        isPaymentOrDestructive;
 
     if (needsApproval) {
       const waitStep: WebAgentStep = {
         step: stepNum,
         thought: plan.thought,
         action: plan.action,
-        detail: `Level 2 권한 승인 대기 중...`,
+        detail: `확인 대기 중: ${plan.thought}`,
+        screenshot: visionCapture?.thumbDataUrl,
         status: 'awaiting-permission',
       };
       onStep(waitStep);
 
-      const decision = await controller.requestPermission({
-        riskLevel: 2,
-        category: plan.action === 'mcpTool' ? 'mcp' : 'web-action',
-        title:
-          plan.action === 'mcpTool'
-            ? `MCP 도구 실행 승인: ${plan.toolName}`
-            : plan.action === 'siteTool'
-              ? `사이트 도구 실행 승인: ${plan.toolName} ${JSON.stringify(plan.args || {})}`
-              : `웹 민감 액션 승인: ${plan.action}`,
-        description: plan.thought,
-        details: JSON.stringify(
-          plan.action === 'mcpTool' || plan.action === 'siteTool'
-            ? { serverId: plan.serverId, toolName: plan.toolName, args: plan.args }
-            : { action: plan.action, element: targetEl, text: plan.text, submit: plan.submit },
-          null,
-          2
-        ),
-        scopeKey:
-          plan.action === 'mcpTool'
-            ? `mcp:${plan.serverId}:${plan.toolName}${plan.serverId === COMPUTER_MCP_SERVER_ID ? ':' + JSON.stringify(plan.args || {}) : ''}` // 컴퓨터 제어는 '항상 허용'도 같은 명령에만 적용
-            : plan.action === 'siteTool'
-              ? `site:${plan.toolName}:${JSON.stringify(plan.args || {})}` // 머지는 PR마다 따로 승인
-              : `web:${snapshot?.url ? new URL(snapshot.url).hostname : 'any'}:${plan.action}`,
-      });
+      const approvalTitle =
+        plan.action === 'mcpTool'
+          ? `도구 실행 확인: ${plan.toolName}`
+          : plan.action === 'siteTool'
+            ? `작업 확인: ${plan.toolName}`
+            : `중요한 작업 확인: ${targetEl?.text?.slice(0, 40) || plan.action}`;
+
+      let decision: PermissionDecision;
+      if (phoneCtx) {
+        try {
+          const ans = await phoneCtx.ask({
+            title: approvalTitle,
+            prompt: `${plan.thought}\n계속 진행할까요?`,
+            options: ['허용', '거부'],
+            ttlSeconds: 180,
+          });
+          decision = ans.includes('허용') ? 'allow-once' : 'deny';
+        } catch {
+          decision = 'deny';
+        }
+      } else {
+        decision = await controller.requestPermission({
+          riskLevel: 2,
+          category: plan.action === 'mcpTool' ? 'mcp' : 'web-action',
+          title: approvalTitle,
+          description: plan.thought,
+          screenshot: visionCapture?.thumbDataUrl,
+          details: JSON.stringify(
+            plan.action === 'mcpTool' || plan.action === 'siteTool'
+              ? { serverId: plan.serverId, toolName: plan.toolName, args: plan.args }
+              : { action: plan.action, element: targetEl, text: plan.text, submit: plan.submit },
+            null,
+            2
+          ),
+          scopeKey:
+            plan.action === 'mcpTool'
+              ? `mcp:${plan.serverId}:${plan.toolName}${plan.serverId === COMPUTER_MCP_SERVER_ID ? ':' + JSON.stringify(plan.args || {}) : ''}` // 컴퓨터 제어는 '항상 허용'도 같은 명령에만 적용
+              : plan.action === 'siteTool'
+                ? `site:${plan.toolName}:${JSON.stringify(plan.args || {})}` // 머지는 PR마다 따로 승인
+                : `web:${snapshot?.url ? new URL(snapshot.url).hostname : 'any'}:${plan.action}`,
+        });
+      }
 
       if (decision === 'deny') {
         const deniedStep: WebAgentStep = {
@@ -887,6 +1242,17 @@ async function runLoop(
 
     // Execute the planned action
     let detail = '';
+    const stepBadge = (typeof plan.step === 'string' && plan.step.trim() ? plan.step.trim() : plan.thought || '').slice(0, 30);
+    const emitWebCursor = (x: number, y: number, actionLabel: string, tool: string, clicking = false) => {
+      phoneCtx?.setCursor?.({
+        x: Math.min(1, Math.max(0, Math.round(x * 10000) / 10000)),
+        y: Math.min(1, Math.max(0, Math.round(y * 10000) / 10000)),
+        action: actionLabel.slice(0, 24),
+        tool: tool.slice(0, 20),
+        clicking,
+        ...(stepBadge ? { step: stepBadge } : {}),
+      });
+    };
     try {
       if (opts?.visible && active?.wc) {
         if (['click', 'type', 'hover', 'select', 'drag', 'scrollTo'].includes(plan.action) && plan.ref && REF_RE.test(plan.ref)) {
@@ -898,9 +1264,11 @@ async function runLoop(
         }
       }
       if (plan.action === 'navigate' && plan.url) {
+        emitWebCursor(0.5, 0.12, '이동', 'navigate', false);
         await controller.navigateActive(plan.url);
         detail = `이동: ${plan.url}`;
       } else if (plan.action === 'newTab' && plan.url) {
+        emitWebCursor(0.5, 0.12, '새 탭', 'newTab', false);
         await controller.createTab(plan.url);
         detail = `새 탭 열기: ${plan.url}`;
       } else if (plan.action === 'switchTab' && plan.tabId) {
@@ -918,13 +1286,21 @@ async function runLoop(
           }
         }
       } else if (plan.action === 'mcpTool' && plan.serverId && plan.toolName) {
-        const res = await callMcpTool(plan.serverId, plan.toolName, plan.args || {});
+        const toolArgs =
+          plan.serverId === COMPUTER_MCP_SERVER_ID && stepBadge && !(plan.args && 'step' in plan.args)
+            ? { ...(plan.args || {}), step: stepBadge }
+            : plan.args || {};
+        const res = await callMcpTool(plan.serverId, plan.toolName, toolArgs);
         detail = res.ok
           ? `MCP ${plan.toolName} 성공: ${JSON.stringify(res.content).slice(0, 180)}`
           : `MCP 오류: ${res.error}`;
       } else if (active?.wc) {
         if (plan.action === 'click' && plan.ref) {
           const wc = active.wc;
+          if (phoneCtx?.setCursor) {
+            const c = await refCenter(wc, plan.ref).catch(() => null);
+            if (c) emitWebCursor(c.x / c.vw, c.y / c.vh, '클릭', 'click', true);
+          }
           // 신뢰된 클릭을 먼저 시도하고, 실패하면 합성 click()으로 폴백
           let trusted = false;
           try {
@@ -938,17 +1314,31 @@ async function runLoop(
           detail = `클릭${trusted ? '' : '(합성)'}: [${plan.ref}] ${targetEl?.text || ''}`;
         } else if (plan.action === 'type' && plan.ref) {
           const wc = active.wc;
+          if (phoneCtx?.setCursor) {
+            const c = await refCenter(wc, plan.ref).catch(() => null);
+            if (c) emitWebCursor(c.x / c.vw, c.y / c.vh, '입력', 'type', false);
+          }
           const text = plan.text || '';
           const shouldSubmit = Boolean(plan.submit);
-          // 네이티브 value setter(React 제어 입력 대응). contenteditable은 포커스+전체선택만 하고 insertText로 입력한다.
-          const editable = (await wc.executeJavaScript(
+          // 네이티브 value setter(React 제어 입력 대응). contenteditable 및 커스텀 [role="textbox"]는 포커스+선택만 하고 insertText로 입력한다.
+          const useInsertText = (await wc.executeJavaScript(
             refScript(
               plan.ref,
               `el.scrollIntoView({ block: 'center' });
               el.focus();
               if (el.isContentEditable) { el.ownerDocument.execCommand('selectAll'); return true; }
               const desc = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el), 'value');
-              if (desc && desc.set) desc.set.call(el, ${JSON.stringify(text)}); else el.value = ${JSON.stringify(text)};
+              if (!desc || !desc.set) {
+                const sel = el.ownerDocument.defaultView && el.ownerDocument.defaultView.getSelection();
+                if (sel) {
+                  const range = el.ownerDocument.createRange();
+                  range.selectNodeContents(el);
+                  sel.removeAllRanges();
+                  sel.addRange(range);
+                }
+                return true;
+              }
+              desc.set.call(el, ${JSON.stringify(text)});
               el.dispatchEvent(new Event('input', { bubbles: true }));
               el.dispatchEvent(new Event('change', { bubbles: true }));
               if (${shouldSubmit}) {
@@ -959,12 +1349,13 @@ async function runLoop(
             ),
             true
           )) as boolean;
-          if (editable) {
+          if (useInsertText) {
             await withAgentInput(wc, async () => {
               if (text) await wc.insertText(text);
               else wc.sendInputEvent({ type: 'keyDown', keyCode: 'Delete' });
               if (shouldSubmit) {
                 wc.sendInputEvent({ type: 'keyDown', keyCode: 'Return' });
+                wc.sendInputEvent({ type: 'char', keyCode: '\r' });
                 wc.sendInputEvent({ type: 'keyUp', keyCode: 'Return' });
               }
             });
@@ -973,6 +1364,7 @@ async function runLoop(
         } else if (plan.action === 'hover' && plan.ref) {
           const wc = active.wc;
           const c = await refCenter(wc, plan.ref);
+          if (phoneCtx?.setCursor) emitWebCursor(c.x / c.vw, c.y / c.vh, '호버', 'hover', false);
           if (c.ok) {
             await withAgentInput(wc, async () => {
               wc.sendInputEvent({ type: 'mouseMove', x: c.x - 1, y: c.y });
@@ -1008,6 +1400,7 @@ async function runLoop(
           const to = await refCenter(wc, plan.toRef);
           const from = await refCenter(wc, plan.ref);
           if (!from.ok || !to.ok) throw new Error('드래그할 요소가 화면에 보이지 않거나 가려져 있습니다. scrollTo로 두 요소를 함께 보이게 하세요.');
+          if (phoneCtx?.setCursor) emitWebCursor(from.x / from.vw, from.y / from.vh, '드래그', 'drag', true);
           await withAgentInput(wc, async () => {
             wc.sendInputEvent({ type: 'mouseMove', x: from.x, y: from.y });
             wc.sendInputEvent({ type: 'mouseDown', x: from.x, y: from.y, button: 'left', clickCount: 1 });
@@ -1022,6 +1415,7 @@ async function runLoop(
             }
             wc.sendInputEvent({ type: 'mouseUp', x: to.x, y: to.y, button: 'left', clickCount: 1 });
           });
+          if (phoneCtx?.setCursor) emitWebCursor(to.x / to.vw, to.y / to.vh, '드래그', 'drag', false);
           detail = `드래그: [${plan.ref}] → [${plan.toRef}]`;
         } else if (plan.action === 'scrollTo' && plan.ref) {
           await active.wc.executeJavaScript(refScript(plan.ref, `el.scrollIntoView({ block: 'center', inline: 'center' });`), true);
@@ -1029,33 +1423,94 @@ async function runLoop(
         } else if (plan.action === 'clickPoint' && typeof plan.x === 'number' && typeof plan.y === 'number') {
           const sx = visionCapture && visionCapture.width > 0 ? plan.x / visionCapture.width : 0.5;
           const sy = visionCapture && visionCapture.height > 0 ? plan.y / visionCapture.height : 0.5;
+          emitWebCursor(sx, sy, '클릭', 'click', true);
           await active.wc.executeJavaScript(
             `(() => {
-              const px = Math.round(window.innerWidth * ${Math.max(0, Math.min(1, sx))});
-              const py = Math.round(window.innerHeight * ${Math.max(0, Math.min(1, sy))});
-              const el = document.elementFromPoint(px, py);
-              if (!el) throw new Error('해당 좌표에서 요소를 찾지 못했습니다.');
-              el.click();
+              let px = Math.round(window.innerWidth * ${Math.max(0, Math.min(1, sx))});
+              let py = Math.round(window.innerHeight * ${Math.max(0, Math.min(1, sy))});
+              let hit = document.elementFromPoint(px, py);
+              for (let i = 0; hit && i < 6; i++) {
+                let inner = null;
+                if (hit.shadowRoot) {
+                  inner = hit.shadowRoot.elementFromPoint(px, py);
+                } else if (hit.tagName === 'IFRAME') {
+                  try {
+                    if (hit.contentDocument) {
+                      const f = hit.getBoundingClientRect();
+                      px -= f.left;
+                      py -= f.top;
+                      inner = hit.contentDocument.elementFromPoint(px, py);
+                    }
+                  } catch {}
+                }
+                if (!inner || inner === hit) break;
+                hit = inner;
+              }
+              if (!hit) throw new Error('해당 좌표에서 요소를 찾지 못했습니다.');
+              hit.click();
             })()`,
             true
           );
           detail = `비전 좌표 클릭: (${Math.round(plan.x)}, ${Math.round(plan.y)})`;
         } else if (plan.action === 'pressKey' && plan.key) {
-          const keyJson = JSON.stringify(plan.key);
-          await active.wc.executeJavaScript(
-            `(() => {
-              const target = document.activeElement || document.body;
-              target.dispatchEvent(new KeyboardEvent('keydown', { key: ${keyJson}, bubbles: true }));
-              target.dispatchEvent(new KeyboardEvent('keyup', { key: ${keyJson}, bubbles: true }));
-            })()`,
-            true
-          );
+          emitWebCursor(0.5, 0.5, '단축키', 'key', false);
+          const wc = active.wc;
+          const rawKey = plan.key;
+          const KEY_MAP: Record<string, { code: string; char?: string }> = {
+            enter: { code: 'Return', char: '\r' },
+            return: { code: 'Return', char: '\r' },
+            tab: { code: 'Tab' },
+            escape: { code: 'Escape' },
+            esc: { code: 'Escape' },
+            backspace: { code: 'Backspace' },
+            delete: { code: 'Delete' },
+            space: { code: 'Space', char: ' ' },
+            ' ': { code: 'Space', char: ' ' },
+            arrowup: { code: 'Up' },
+            up: { code: 'Up' },
+            arrowdown: { code: 'Down' },
+            down: { code: 'Down' },
+            arrowleft: { code: 'Left' },
+            left: { code: 'Left' },
+            arrowright: { code: 'Right' },
+            right: { code: 'Right' },
+            home: { code: 'Home' },
+            end: { code: 'End' },
+            pageup: { code: 'PageUp' },
+            pagedown: { code: 'PageDown' },
+          };
+          const mapped = KEY_MAP[rawKey.toLowerCase()] || (rawKey.length === 1 ? { code: rawKey, char: rawKey } : null);
+          let sent = false;
+          if (mapped) {
+            try {
+              await withAgentInput(wc, async () => {
+                wc.sendInputEvent({ type: 'keyDown', keyCode: mapped.code });
+                if (mapped.char) wc.sendInputEvent({ type: 'char', keyCode: mapped.char });
+                wc.sendInputEvent({ type: 'keyUp', keyCode: mapped.code });
+              });
+              sent = true;
+            } catch {
+              sent = false;
+            }
+          }
+          if (!sent) {
+            const keyJson = JSON.stringify(rawKey);
+            await wc.executeJavaScript(
+              `(() => {
+                const target = document.activeElement || document.body;
+                target.dispatchEvent(new KeyboardEvent('keydown', { key: ${keyJson}, bubbles: true }));
+                target.dispatchEvent(new KeyboardEvent('keyup', { key: ${keyJson}, bubbles: true }));
+              })()`,
+              true
+            );
+          }
           detail = `키 입력: ${plan.key}`;
         } else if (plan.action === 'wait') {
           const waitMs = Math.min(Math.max(plan.ms || 1200, 300), 4000);
           await new Promise((r) => setTimeout(r, waitMs));
           detail = `대기 ${waitMs}ms`;
         } else if (plan.action === 'scroll') {
+          emitWebCursor(0.5, 0.5, '스크롤', 'scroll', false);
           const delta = plan.direction === 'up' ? -600 : 600;
           await active.wc.executeJavaScript(`window.scrollBy({ top: ${delta}, behavior: 'smooth' })`, true);
           detail = `스크롤 ${plan.direction === 'up' ? '위로' : '아래로'}`;
@@ -1068,7 +1523,7 @@ async function runLoop(
 
       // Let page settle briefly & verify post-action URL/title change
       const prevUrl = active?.info.url || '';
-      await new Promise((r) => setTimeout(r, 900));
+      await new Promise((r) => setTimeout(r, 450));
       const afterActive = controller.getActiveTab();
       const urlDelta = afterActive && afterActive.info.url !== prevUrl ? ` → ${afterActive.info.url}` : '';
 
@@ -1077,6 +1532,7 @@ async function runLoop(
         thought: plan.thought,
         action: plan.action,
         detail: `${detail}${urlDelta}`,
+        screenshot: visionCapture?.thumbDataUrl,
         status: 'done',
       };
       steps.push(doneStep);

@@ -1,11 +1,11 @@
 {
   "name": "swann-browser",
   "productName": "Swann Browser",
-  "version": "0.4.0",
-  "author": "Swann Browser Contributors",
+  "version": "0.5.0",
+  "author": "SWANN",
   "license": "MIT",
   "private": true,
-  "description": "Swann Browser — Self-Evolving, Physically-Sandboxed Super-Agentic Liquid Glass Browser",
+  "description": "Swann Browser — Self-Evolving Agentic Browser powered by Swann Engine & connected with KANT",
   "main": "dist-electron/main.cjs",
   "scripts": {
     "build:electron": "esbuild electron/main.ts electron/preload.ts --bundle --platform=node --format=cjs --external:electron --external:esbuild --external:react --external:react-dom --outdir=dist-electron --out-extension:.js=.cjs",
@@ -36,13 +36,17 @@
       "genes-gallery/**/*",
       "package.json"
     ],
+    "asarUnpack": [
+      "node_modules/esbuild/**",
+      "node_modules/@esbuild/**"
+    ],
     "mac": {
       "category": "public.app-category.productivity",
       "icon": "build/icon.icns",
       "hardenedRuntime": false,
       "gatekeeperAssess": false,
       "entitlements": "build/entitlements.mac.plist",
-      "entitlementsInherit": "build/entitlements.mac.plist",
+      "entitlementsInherit": "build/entitlements.mac.inherit.plist",
       "extendInfo": {
         "NSBluetoothAlwaysUsageDescription": "Swann Browser controls paired headphones and Bluetooth audio devices on your Mac when you authorize it.",
         "NSAppleEventsUsageDescription": "Swann Browser controls macOS audio volume and Shortcuts when you authorize it."
@@ -99,7 +103,7 @@
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^4.3.4",
-    "electron": "^45.6.1",
+    "electron": "45.6.1",
     "typescript": "^5.7.3",
     "vite": "^6.1.0"
   }

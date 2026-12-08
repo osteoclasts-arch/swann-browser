@@ -2,7 +2,7 @@
 // 1) 서로 다른 관점의 뻔한 답 N개 → 임베딩 → 컨센서스 중심
 // 2) 중심에서 먼 쪽으로 전략 3개(원거리 유비·문제 재정의·역전)로 후보 생성
 // 3) 후보를 임베딩해 중심과의 거리로 새로움 N, LLM 심사로 품질 Q → S = Q^0.6 · N^0.4
-import { callLLM } from './llm';
+import { callLLM, extractJsonObject } from './llm';
 import { getLLMConfig, getResolvedApiKey } from './store';
 import type { AskCandidate, AskProgress, AskResult } from '../shared/types';
 
@@ -48,6 +48,8 @@ function localEmbed(text: string): number[] {
   return norm(v);
 }
 
+// Providers without a dedicated embedding API (e.g. anthropic, deepseek, antigravity) or failed API calls
+// fall back to localEmbed() and surface the active embedder string in AskResult.embedder.
 async function embedTexts(texts: string[]): Promise<{ vecs: number[][]; embedder: string }> {
   const cfg = getLLMConfig();
   const key = getResolvedApiKey();
@@ -58,6 +60,7 @@ async function embedTexts(texts: string[]): Promise<{ vecs: number[][]; embedder
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
         body: JSON.stringify({ model: 'text-embedding-3-small', input: clip }),
+        signal: AbortSignal.timeout(30_000),
       });
       if (!r.ok) throw new Error(`openai embeddings ${r.status}`);
       const j = (await r.json()) as { data: Array<{ embedding: number[] }> };
@@ -69,6 +72,7 @@ async function embedTexts(texts: string[]): Promise<{ vecs: number[][]; embedder
         method: 'POST',
         headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
         body: JSON.stringify({ requests: clip.map((t) => ({ model: `models/${model}`, content: { parts: [{ text: t }] } })) }),
+        signal: AbortSignal.timeout(30_000),
       });
       if (!r.ok) throw new Error(`gemini embeddings ${r.status}`);
       const j = (await r.json()) as { embeddings: Array<{ values: number[] }> };
@@ -80,6 +84,7 @@ async function embedTexts(texts: string[]): Promise<{ vecs: number[][]; embedder
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ model: 'nomic-embed-text', input: clip }),
+        signal: AbortSignal.timeout(30_000),
       });
       if (!r.ok) throw new Error(`ollama embed ${r.status}`);
       const j = (await r.json()) as { embeddings: number[][] };
@@ -93,9 +98,11 @@ async function embedTexts(texts: string[]): Promise<{ vecs: number[][]; embedder
 
 // ---- 유틸 ---------------------------------------------------------------
 function parseJson<T>(raw: string): T {
-  const m = raw.match(/\{[\s\S]*\}/);
-  if (!m) throw new Error('JSON 응답을 해석하지 못했습니다');
-  return JSON.parse(m[0]) as T;
+  try {
+    return extractJsonObject<T>(raw);
+  } catch {
+    throw new Error('JSON 응답을 해석하지 못했습니다');
+  }
 }
 
 const clamp01 = (x: number) => Math.min(1, Math.max(0, x));
@@ -110,7 +117,7 @@ export async function askResearch(question: string, send: Send, context = ''): P
   if (cfg.provider === 'demo' || !cfg.hasApiKey) throw new Error('ask 모드는 AI 연결이 필요합니다. 아래 버튼으로 API 키를 연결해 주세요.');
   const t0 = Date.now();
 
-  send({ stage: 'probe', message: '여러 관점의 뻔한 답을 모으는 중' });
+  send({ stage: 'probe', message: '요청 맥락과 후보 경로를 분석하는 중' });
   const probeRes = await Promise.allSettled(
     PERSONAS.map((sys) =>
       callLLM(
@@ -123,10 +130,10 @@ export async function askResearch(question: string, send: Send, context = ''): P
   const probes = probeRes.filter((r): r is PromiseFulfilledResult<string> => r.status === 'fulfilled').map((r) => r.value.trim());
   if (probes.length < 2) {
     const why = probeRes.find((r) => r.status === 'rejected') as PromiseRejectedResult | undefined;
-    throw new Error(`뻔한 답을 충분히 모으지 못했습니다${why ? `: ${String(why.reason?.message ?? why.reason)}` : ''}`);
+    throw new Error(`Swann Engine 초기 분석에 실패했습니다${why ? `: ${String(why.reason?.message ?? why.reason)}` : ''}`);
   }
 
-  send({ stage: 'embed', message: '컨센서스 중심을 임베딩 공간에서 계산하는 중' });
+  send({ stage: 'embed', message: 'Swann Engine이 최적의 워크플로우를 탐색하는 중' });
   const [{ vecs: pv, embedder }, premiseOut] = await Promise.all([
     embedTexts(probes),
     callLLM(
@@ -144,7 +151,7 @@ export async function askResearch(question: string, send: Send, context = ''): P
   } catch { /* 전제 없이 진행 */ }
   const consensus = probes.map((t, i) => ({ text: t.split('\n')[0].slice(0, 160), distance: probeDist[i] }));
 
-  send({ stage: 'generate', message: '컨센서스 바깥에서 전략 3개로 발전시키는 중', consensus, premises });
+  send({ stage: 'generate', message: '실행 가능한 최적 해법을 구체화하는 중', consensus, premises });
   const consText = consensus.map((c) => `- ${c.text}`).join('\n');
   const premText = premises.map((p) => `- ${p}`).join('\n') || '- (없음)';
   const genRes = await Promise.allSettled(

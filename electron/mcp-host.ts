@@ -1,14 +1,16 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { EMERGENT_HOME, ensureStorageInitialized } from './store';
+import { EMERGENT_HOME, ensureStorageInitialized, writeFileAtomic } from './store';
+import { sendToPhone } from './kant-bridge';
 import {
   callMacosTool,
   MACOS_MCP_SERVER_ID,
   MACOS_MCP_SERVER_NAME,
   MACOS_MCP_TOOLS,
 } from './macos-control';
-import { callComputerTool, COMPUTER_MCP_SERVER_ID, COMPUTER_MCP_TOOLS, isComputerMode } from './computer-control';
+import { callComputerTool, COMPUTER_MCP_SERVER_ID, COMPUTER_MCP_TOOLS, isComputerMode, jobContext, KANT_BRIDGE_TOOLS } from './computer-control';
 import type {
   GeneExportBundle,
   GeneSecurityAudit,
@@ -226,6 +228,21 @@ const BUILTIN_TOOLS: McpToolInfo[] = [
       required: ['filename'],
     },
   },
+  {
+    serverId: 'emergent-local',
+    serverName: BUILTIN_SERVER_CONFIG.name,
+    name: 'send_to_phone',
+    description:
+      '연결된 사용자의 아이폰 KANT 앱으로 링크(URL)·메시지·메모(또는 컴퓨터 제어 모드가 켜진 경우 로컬 파일)를 바로 보냅니다. 사용자가 "내 폰으로 보내줘", "폰으로 링크 보내줘", "KANT로 보내줘"라고 하면 다른 앱을 되묻지 말고 바로 이 도구를 호출하세요.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        text: { type: 'string', description: '아이폰 KANT로 보낼 메시지·메모 또는 링크' },
+        url: { type: 'string', description: '보낼 웹페이지 URL (선택)' },
+        filePath: { type: 'string', description: '함께 보낼 로컬 파일 경로 (선택, 제어 모드 켜짐 필요)' },
+      },
+    },
+  },
 ];
 
 const clients = new Map<string, StdioMcpClient>();
@@ -242,7 +259,7 @@ function readExternalServerConfigs(): McpServerConfig[] {
 
 function writeExternalServerConfigs(configs: McpServerConfig[]) {
   ensureStorageInitialized();
-  fs.writeFileSync(MCP_CONFIG_PATH, JSON.stringify(configs, null, 2), 'utf8');
+  writeFileAtomic(MCP_CONFIG_PATH, JSON.stringify(configs, null, 2), 0o600);
 }
 
 const MACOS_SERVER_CONFIG: McpServerConfig = {
@@ -359,6 +376,7 @@ export function listAllMcpTools(): McpToolInfo[] {
     ...BUILTIN_TOOLS,
     ...(process.platform === 'darwin' ? MACOS_MCP_TOOLS : []),
     ...(isComputerMode() ? COMPUTER_MCP_TOOLS : []),
+    ...(jobContext.getStore() ? KANT_BRIDGE_TOOLS : []),
   ];
   for (const client of clients.values()) {
     if (client.connected) tools.push(...client.tools);
@@ -394,6 +412,24 @@ export async function callMcpTool(
       if (!fs.existsSync(target)) return { ok: false, error: '파일을 찾을 수 없습니다.' };
       return { ok: true, content: fs.readFileSync(target, 'utf8') };
     }
+    if (toolName === 'send_to_phone') {
+      const text = typeof args.text === 'string' ? args.text.trim() : '';
+      const url = typeof args.url === 'string' ? args.url.trim() : '';
+      const note = [text, url && !text.includes(url) ? url : ''].filter(Boolean).join('\n');
+      const rawFile = typeof args.filePath === 'string' ? args.filePath.trim() : '';
+      if (rawFile && !isComputerMode()) {
+        return { ok: false, error: '로컬 파일을 폰으로 보내려면 상단의 "제어 모드"를 켜 주세요.' };
+      }
+      const files = rawFile
+        ? [path.resolve(rawFile.startsWith('~') ? path.join(os.homedir(), rawFile.slice(1)) : rawFile)]
+        : [];
+      try {
+        const message = await sendToPhone(files, note);
+        return { ok: true, content: { sent: true, message, note } };
+      } catch (err) {
+        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+      }
+    }
     return { ok: false, error: `알 수 없는 내장 도구: ${toolName}` };
   }
 
@@ -421,6 +457,7 @@ export function shutdownMcpHost(): void {
 export function auditGeneBundle(bundle: GeneExportBundle): GeneSecurityAudit {
   const findings: GeneSecurityAudit['findings'] = [];
   const source = `${bundle.code || ''}\n${bundle.manifest?.web?.js || ''}`;
+  const webCss = (bundle.manifest?.web?.css || '').replace(/\/\*[\s\S]*?(?:\*\/|$)/g, '');
   const perms = bundle.manifest?.permissions || [];
 
   if (/document\.cookie|localStorage|sessionStorage/i.test(source)) {
@@ -435,10 +472,22 @@ export function auditGeneBundle(bundle: GeneExportBundle): GeneSecurityAudit {
       message: '외부 네트워크 요청(fetch/XHR/WebSocket) 코드가 포함되어 있습니다.',
     });
   }
-  if (/\beval\s*\(|new\s+Function\s*\(/i.test(source)) {
+  if (/\beval\s*\(/i.test(source) || /(?:\bnew\s+)?\bFunction\s*\(/.test(source)) {
     findings.push({
       severity: 'high',
       message: '동적 코드 실행(eval/Function)이 포함되어 있습니다.',
+    });
+  }
+  if (/\bglobalThis\b|\b(?:window|self|top|parent|document|navigator)\s*\[/i.test(source)) {
+    findings.push({
+      severity: 'high',
+      message: '전역/브라우저 객체 동적 접근(globalThis 또는 bracket lookup)이 감지되었습니다.',
+    });
+  }
+  if (/@import\b|url\s*\(/i.test(webCss)) {
+    findings.push({
+      severity: 'high',
+      message: 'web.css에 외부 리소스(url/@import) 요청이 포함되어 있습니다.',
     });
   }
   if (perms.some((p) => p.startsWith('mcp:') || p.startsWith('agent:') || p.startsWith('system:write'))) {

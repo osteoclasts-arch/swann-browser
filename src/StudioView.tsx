@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { getRecentEmergentEvents, listLiveCapabilities } from './GeneHost';
+import { t, type Locale } from './i18n';
 import type {
   ApiUsageSummary,
   BackgroundAgentJob,
@@ -12,16 +13,21 @@ import type {
   MemoryItem,
   MemoryKind,
   ShellOverrideConfig,
+  TabBarMode,
   TimeMachineEntry,
 } from '../shared/types';
 
 interface StudioViewProps {
+  locale?: Locale;
   genes: CompiledGene[];
   shellOverride: ShellOverrideConfig | null;
+  tabBarMode: TabBarMode;
+  onChangeTabBarMode: (mode: TabBarMode) => Promise<void> | void;
   llmConfig: LLMConfig;
   onRefreshConfig: () => Promise<void>;
   onOpenEvolution: (existingGeneId?: string, prefillPrompt?: string) => void;
   onRollback: (hash?: string) => Promise<void>;
+  onBookmarksImported?: () => void;
   showToast: (msg: string) => void;
 }
 
@@ -36,12 +42,16 @@ const PROVIDER_DEFAULTS: Record<LLMProvider, { label: string; defaultModel: stri
 };
 
 export const StudioView: React.FC<StudioViewProps> = ({
+  locale = 'ko',
   genes,
   shellOverride,
+  tabBarMode,
+  onChangeTabBarMode,
   llmConfig,
   onRefreshConfig,
   onOpenEvolution,
   onRollback,
+  onBookmarksImported,
   showToast,
 }) => {
   const [section, setSection] = useState<'genes' | 'emergence' | 'mcp' | 'timemachine' | 'settings'>('genes');
@@ -68,6 +78,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
   // Settings form state + Live Model Discovery
   const [provider, setProvider] = useState<LLMProvider>(llmConfig.provider);
   const [model, setModel] = useState(llmConfig.model);
+  const [stepModel, setStepModel] = useState(llmConfig.stepModel || '');
   const [roleModels, setRoleModels] = useState<Record<string, string>>(llmConfig.roleModels || {});
   const [availableModels, setAvailableModels] = useState<string[]>([]);
   const [recommendedModel, setRecommendedModel] = useState('');
@@ -78,6 +89,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
   useEffect(() => {
     setProvider(llmConfig.provider);
     setModel(llmConfig.model);
+    setStepModel(llmConfig.stepModel || '');
     setRoleModels(llmConfig.roleModels || {});
     setOllamaUrl(llmConfig.ollamaUrl || 'http://localhost:11434');
   }, [llmConfig]);
@@ -116,12 +128,17 @@ export const StudioView: React.FC<StudioViewProps> = ({
 
   useEffect(() => {
     if (section === 'timemachine') loadHistory();
-    if (section === 'mcp') loadMcp();
-    if (section === 'settings') loadModels();
+    if (section === 'mcp' || section === 'emergence') loadMcp();
+    if (section === 'settings') {
+      loadModels();
+      loadUsage();
+    }
+  }, [section]);
+
+  useEffect(() => {
     if (section === 'emergence') {
       setBusEvents(getRecentEmergentEvents());
       setLiveCaps(listLiveCapabilities());
-      loadMcp();
     }
   }, [section, genes]);
 
@@ -249,7 +266,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
     loadEmergentState();
     const offBg = window.emergent.web.onBackgroundJobsUpdate(setBgJobs);
     return () => offBg();
-  }, [genes.length]);
+  }, []);
 
   const handleInstallGallery = async (bundle: GeneExportBundle) => {
     setInstallingGalleryId(bundle.manifest.id);
@@ -313,11 +330,22 @@ export const StudioView: React.FC<StudioViewProps> = ({
       model,
       apiKey: apiKey || undefined,
       ollamaUrl,
+      stepModel,
       roleModels: Object.fromEntries(Object.entries(roleModels).filter(([, v]) => v)),
     });
     setApiKey('');
     await onRefreshConfig();
     showToast('AI 모델 설정이 안전하게 저장되었습니다 (OS 키체인 암호화).');
+  };
+
+  const handleImportBookmarks = async () => {
+    const res = await window.emergent.bookmarks.importFromBrowser();
+    if (res.error) {
+      showToast(res.error);
+    } else {
+      onBookmarksImported?.();
+      showToast(`${res.source || '브라우저'}에서 북마크 ${res.imported}개를 가져왔습니다.`);
+    }
   };
 
   return (
@@ -349,15 +377,15 @@ export const StudioView: React.FC<StudioViewProps> = ({
                   fill="url(#studio-sparkle)"
                 />
               </svg>
-              <span>진화 스튜디오</span>
+              <span>{t(locale, 'studioTitle')}</span>
               <span style={{ fontSize: 16, fontWeight: 500, color: 'var(--muted)' }}>Evolution Studio</span>
             </h1>
             <p style={{ margin: '5px 0 0', color: 'var(--muted)', fontSize: 13 }}>
-              UI·웹 개조 Gene, MCP 외부 도구, Git 타임머신, BYOK AI 모델을 한곳에서 관리합니다.
+              {t(locale, 'studioSubtitle')}
             </p>
           </div>
           <button className="pill-btn primary" onClick={() => onOpenEvolution()}>
-            + Ask agents로 기능 추가
+            {t(locale, 'studioAddFeature')}
           </button>
         </div>
 
@@ -368,13 +396,13 @@ export const StudioView: React.FC<StudioViewProps> = ({
               className={`seg-btn ${section === 'genes' ? 'active' : ''}`}
               onClick={() => setSection('genes')}
             >
-              <span>Gene 라이브러리</span>
+              <span>{t(locale, 'studioTabGenes')}</span>
               <span
                 style={{
                   fontSize: 11,
                   padding: '0 6px',
                   borderRadius: 999,
-                  background: section === 'genes' ? 'var(--accent-soft)' : 'rgba(15,23,42,0.06)',
+                  background: section === 'genes' ? 'var(--accent-soft)' : 'var(--well-bg)',
                   color: section === 'genes' ? 'var(--accent)' : 'var(--muted)',
                   fontVariantNumeric: 'tabular-nums',
                 }}
@@ -386,25 +414,25 @@ export const StudioView: React.FC<StudioViewProps> = ({
               className={`seg-btn ${section === 'emergence' ? 'active' : ''}`}
               onClick={() => setSection('emergence')}
             >
-              <span>창발 맵 · Tier 2</span>
+              <span>{t(locale, 'studioTabEmergence')}</span>
             </button>
             <button
               className={`seg-btn ${section === 'mcp' ? 'active' : ''}`}
               onClick={() => setSection('mcp')}
             >
-              <span>MCP · 권한</span>
+              <span>{t(locale, 'studioTabMcp')}</span>
             </button>
             <button
               className={`seg-btn ${section === 'timemachine' ? 'active' : ''}`}
               onClick={() => setSection('timemachine')}
             >
-              <span>Git 타임머신</span>
+              <span>{t(locale, 'studioTabTimeMachine')}</span>
             </button>
             <button
               className={`seg-btn ${section === 'settings' ? 'active' : ''}`}
               onClick={() => setSection('settings')}
             >
-              <span>AI 모델 ({llmConfig.provider})</span>
+              <span>{t(locale, 'studioTabSettings')} ({llmConfig.provider})</span>
             </button>
           </div>
 
@@ -417,14 +445,14 @@ export const StudioView: React.FC<StudioViewProps> = ({
                 onClick={handleCheckCompatibility}
                 title="오픈소스 업데이트 후 사용자 Gene 호환성 및 충돌 여부를 점검합니다"
               >
-                {checkingCompat ? '점검 중...' : '업데이트 호환성 점검'}
+                {checkingCompat ? t(locale, 'studioChecking') : t(locale, 'studioCompatCheck')}
               </button>
               <label className="pill-btn" style={{ height: 30, fontSize: 12, cursor: 'pointer' }}>
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
                   <path d="M12 3v12M7 10l5 5 5-5" />
                   <path d="M5 21h14" />
                 </svg>
-                <span>.gene.json 가져오기</span>
+                <span>{t(locale, 'studioImportGene')}</span>
                 <input
                   type="file"
                   accept=".json"
@@ -446,7 +474,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
             {galleryGenes.length > 0 && (
               <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                  <strong style={{ fontSize: 13.5 }}>검증된 스타터 Gene 갤러리 ({galleryGenes.length})</strong>
+                  <strong style={{ fontSize: 13.5 }}>{t(locale, 'studioStarterGallery')} ({galleryGenes.length})</strong>
                   <span style={{ fontSize: 11.5, color: 'var(--muted)' }}>원클릭 설치 · 기존 사용자 코드 덮어쓰기 방지</span>
                 </div>
                 <div
@@ -505,13 +533,13 @@ export const StudioView: React.FC<StudioViewProps> = ({
             {genes.length === 0 ? (
               <div className="card" style={{ textAlign: 'center', padding: 42 }}>
                 <div style={{ fontSize: 16, fontWeight: 650, marginBottom: 8 }}>
-                  아직 생성된 Gene이 없습니다
+                  {t(locale, 'studioNoGenes')}
                 </div>
                 <p style={{ color: 'var(--muted)', fontSize: 13, marginBottom: 16 }}>
                   상단 <strong>Ask agents</strong> 버튼을 눌러 UI 기능이나 웹페이지 개조 Gene을 만들어 보세요.
                 </p>
                 <button className="pill-btn primary" onClick={() => onOpenEvolution()}>
-                  첫 번째 기능 만들기
+                  {t(locale, 'studioCreateFirst')}
                 </button>
               </div>
             ) : (
@@ -559,7 +587,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
                             background: 'rgba(225, 29, 72, 0.08)',
                             border: '1px solid rgba(225, 29, 72, 0.25)',
                             fontSize: 12,
-                            color: '#be123c',
+                            color: 'var(--danger)',
                             display: 'flex',
                             justifyContent: 'space-between',
                             alignItems: 'center',
@@ -602,7 +630,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
                         className="pill-btn quiet"
                         onClick={() => onOpenEvolution(gene.manifest.id)}
                       >
-                        말로 개선
+                        {t(locale, 'studioImprove')}
                       </button>
                       <button
                         className="pill-btn quiet"
@@ -610,13 +638,13 @@ export const StudioView: React.FC<StudioViewProps> = ({
                           editingId === gene.manifest.id ? setEditingId(null) : startEditing(gene)
                         }
                       >
-                        {editingId === gene.manifest.id ? '에디터 닫기' : '</> 코드 편집'}
+                        {editingId === gene.manifest.id ? t(locale, 'studioCloseEditor') : t(locale, 'studioEditCode')}
                       </button>
                       <button
                         className="pill-btn quiet"
                         onClick={() => handleExport(gene.manifest.id)}
                       >
-                        내보내기 (.gene.json)
+                        {t(locale, 'studioExport')}
                       </button>
                     </div>
                     <button
@@ -624,7 +652,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
                       style={{ height: 28, padding: '0 11px', fontSize: 12 }}
                       onClick={() => window.emergent.genes.remove(gene.manifest.id)}
                     >
-                      삭제
+                      {t(locale, 'studioDelete')}
                     </button>
                   </div>
 
@@ -656,19 +684,19 @@ export const StudioView: React.FC<StudioViewProps> = ({
                         />
                       </div>
                       {saveError && (
-                        <div style={{ color: '#be123c', fontSize: 12, whiteSpace: 'pre-wrap' }}>
+                        <div style={{ color: 'var(--danger)', fontSize: 12, whiteSpace: 'pre-wrap' }}>
                           컴파일 오류: {saveError}
                         </div>
                       )}
                       <div style={{ display: 'flex', gap: 8, justifyContent: 'flex-end' }}>
                         <button className="pill-btn" onClick={() => setEditingId(null)}>
-                          취소
+                          {t(locale, 'studioCancel')}
                         </button>
                         <button
                           className="pill-btn primary"
                           onClick={() => handleSaveCode(gene)}
                         >
-                          저장 & 실시간 핫스왑
+                          {t(locale, 'studioSaveHotswap')}
                         </button>
                       </div>
                     </div>
@@ -701,6 +729,12 @@ export const StudioView: React.FC<StudioViewProps> = ({
                 </button>
                 <button
                   className="pill-btn quiet"
+                  onClick={() => onChangeTabBarMode(tabBarMode === 'vertical' ? 'top' : 'vertical')}
+                >
+                  {tabBarMode === 'vertical' ? '상단 탭바로 전환' : '수직 탭바로 전환'}
+                </button>
+                <button
+                  className="pill-btn quiet"
                   onClick={() => onOpenEvolution(undefined, '주소창을 화면 하단으로 내려줘')}
                 >
                   하단 주소창 전환
@@ -723,9 +757,9 @@ export const StudioView: React.FC<StudioViewProps> = ({
             <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
                 <div>
-                  <strong style={{ fontSize: 15 }}>실시간 창발 맵 (Emergence Capability Graph)</strong>
+                  <strong style={{ fontSize: 15 }}>실시간 워크플로우 맵 (Swann Engine Graph)</strong>
                   <p style={{ margin: '4px 0 0', fontSize: 12.5, color: 'var(--muted)' }}>
-                    물리 샌드박스(iframe)로 격리된 Gene들이 EmergentBus 이벤트와 MCP 하드웨어 도구를 통해 서로 결합되는 구조입니다.
+                    물리 샌드박스(iframe)로 격리된 Gene과 MCP 하드웨어 도구가 Swann Engine 위에서 서로 연결되는 구조입니다.
                   </p>
                 </div>
                 <button
@@ -733,11 +767,11 @@ export const StudioView: React.FC<StudioViewProps> = ({
                   onClick={() =>
                     onOpenEvolution(
                       undefined,
-                      '유튜브 탭 닫으면 자동으로 맥북 헤드폰 연결 끊어주는 창발 자동화 합성해줘'
+                      '유튜브 탭 닫으면 자동으로 맥북 헤드폰 연결 끊어주는 워크플로우 만들어줘'
                     )
                   }
                 >
-                  + 새 창발 자동화 합성
+                  + 새 워크플로우 자동화 만들기
                 </button>
               </div>
 
@@ -776,12 +810,12 @@ export const StudioView: React.FC<StudioViewProps> = ({
 
                     {/* Left Column: Browser Core Lifecycle Events */}
                     <g transform="translate(24, 30)">
-                      <rect width="180" height="200" rx="14" fill="rgba(255,255,255,0.74)" stroke="rgba(15,23,42,0.07)" />
-                      <text x="16" y="28" fontSize="12" fontWeight="650" fill="#1d1d1f">Browser Core Bus</text>
+                      <rect width="180" height="200" rx="14" fill="var(--surface)" stroke="var(--border)" />
+                      <text x="16" y="28" fontSize="12" fontWeight="650" fill="var(--text)">Browser Core Bus</text>
                       {busEventsList.map((ev, i) => (
                         <g key={ev} transform={`translate(14, ${48 + i * 34})`}>
-                          <rect width="152" height="26" rx="8" fill="rgba(0,122,255,0.08)" />
-                          <text x="10" y="17" fontSize="11" fill="#0066d6">{ev}</text>
+                          <rect width="152" height="26" rx="8" fill="var(--accent-soft)" />
+                          <text x="10" y="17" fontSize="11" fill="var(--accent)">{ev}</text>
                         </g>
                       ))}
                     </g>
@@ -836,14 +870,15 @@ export const StudioView: React.FC<StudioViewProps> = ({
                               width="230"
                               height="44"
                               rx="12"
-                              fill={g.manifest.enabled ? 'rgba(255,255,255,0.90)' : 'rgba(255,255,255,0.45)'}
-                              stroke={usesBus ? 'rgba(0,122,255,0.55)' : 'rgba(15,23,42,0.08)'}
+                              fill="var(--surface)"
+                              fillOpacity={g.manifest.enabled ? 1 : 0.5}
+                              stroke={usesBus ? 'var(--accent)' : 'var(--border)'}
                               strokeWidth={usesBus ? 1.4 : 1}
                             />
-                            <text x="14" y="19" fontSize="12" fontWeight="600" fill="#1d1d1f">
+                            <text x="14" y="19" fontSize="12" fontWeight="600" fill="var(--text)">
                               {g.manifest.name.slice(0, 22)}
                             </text>
-                            <text x="14" y="34" fontSize="10.5" fill="#6e6e73">
+                            <text x="14" y="34" fontSize="10.5" fill="var(--muted)">
                               {g.manifest.web ? 'Web Gene' : g.manifest.slots.mount}
                               {g.manifest.provides?.length ? ` · +${g.manifest.provides.length} cap` : ''}
                             </text>
@@ -852,7 +887,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
                       );
                     })}
                     {genes.length === 0 && (
-                      <text x="360" y="140" fontSize="13" fill="#6e6e73">
+                      <text x="360" y="140" fontSize="13" fill="var(--muted)">
                         설치된 Gene이 여기에 표시됩니다
                       </text>
                     )}
@@ -863,19 +898,19 @@ export const StudioView: React.FC<StudioViewProps> = ({
                         width="182"
                         height={Math.max(200, 56 + mcpServers.length * 36)}
                         rx="14"
-                        fill="rgba(255,255,255,0.74)"
-                        stroke="rgba(15,23,42,0.07)"
+                        fill="var(--surface)"
+                        stroke="var(--border)"
                       />
-                      <text x="16" y="28" fontSize="12" fontWeight="650" fill="#1d1d1f">MCP · macOS OS</text>
+                      <text x="16" y="28" fontSize="12" fontWeight="650" fill="var(--text)">MCP · macOS OS</text>
                       {mcpServers.map((s, i) => (
                         <g key={s.config.id} transform={`translate(12, ${48 + i * 36})`}>
                           <rect
                             width="158"
                             height="28"
                             rx="8"
-                            fill={s.connected ? 'rgba(52,199,89,0.12)' : 'rgba(15,23,42,0.05)'}
+                            fill={s.connected ? 'var(--accent-soft)' : 'var(--well-bg)'}
                           />
-                          <text x="10" y="18" fontSize="10.5" fill={s.connected ? '#1d8338' : '#6e6e73'}>
+                          <text x="10" y="18" fontSize="10.5" fill={s.connected ? 'var(--accent)' : 'var(--muted)'}>
                             {s.config.name.slice(0, 18)} ({s.tools.length})
                           </text>
                         </g>
@@ -914,7 +949,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
                 <div className="chip-row">
                   {busEvents.length === 0 ? (
                     <span style={{ fontSize: 12, color: 'var(--muted)' }}>
-                      탭을 열거나 닫으면 실시간 창발 이벤트가 여기에 흐릅니다.
+                      탭을 열거나 닫으면 실시간 워크플로우 이벤트가 여기에 흐릅니다.
                     </span>
                   ) : (
                     busEvents.slice(0, 8).map((ev) => (
@@ -971,13 +1006,21 @@ export const StudioView: React.FC<StudioViewProps> = ({
                           </div>
                         )}
                       </div>
-                      {job.status === 'running' && (
+                      {job.status === 'running' ? (
                         <button
                           className="pill-btn danger"
                           style={{ height: 24, fontSize: 11 }}
                           onClick={() => window.emergent.web.cancelBackgroundAgent(job.id)}
                         >
                           중지
+                        </button>
+                      ) : (
+                        <button
+                          className="pill-btn"
+                          style={{ height: 24, fontSize: 11 }}
+                          onClick={() => void window.emergent.web.deleteBackgroundAgent(job.id)}
+                        >
+                          삭제
                         </button>
                       )}
                     </div>
@@ -1063,6 +1106,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
                       </div>
                       <button
                         className="gene-mini-btn del"
+                        aria-label={t(locale, 'studioDelete')}
                         onClick={async () => {
                           const next = await window.emergent.memory.remove(m.id);
                           setMemories(next);
@@ -1142,8 +1186,8 @@ export const StudioView: React.FC<StudioViewProps> = ({
                     style={{
                       padding: 14,
                       borderRadius: 14,
-                      background: 'rgba(255, 255, 255, 0.55)',
-                      border: '1px solid rgba(255, 255, 255, 0.9)',
+                      background: 'var(--well-bg)',
+                      border: '1px solid var(--border)',
                       display: 'flex',
                       flexDirection: 'column',
                       gap: 8,
@@ -1184,7 +1228,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
                         </div>
                       )}
                     </div>
-                    {s.error && <div style={{ color: '#be123c', fontSize: 12 }}>{s.error}</div>}
+                    {s.error && <div style={{ color: 'var(--danger)', fontSize: 12 }}>{s.error}</div>}
                     {s.tools.length > 0 && (
                       <div className="chip-row">
                         {visibleTools.map((t) => (
@@ -1282,8 +1326,8 @@ export const StudioView: React.FC<StudioViewProps> = ({
                       alignItems: 'center',
                       padding: '8px 12px',
                       borderRadius: 12,
-                      background: 'rgba(255, 255, 255, 0.52)',
-                      border: '1px solid rgba(255, 255, 255, 0.88)',
+                      background: 'var(--well-bg)',
+                      border: '1px solid var(--border)',
                     }}
                   >
                     <code style={{ fontSize: 12.5 }}>{scope}</code>
@@ -1391,8 +1435,8 @@ export const StudioView: React.FC<StudioViewProps> = ({
                     alignItems: 'center',
                     padding: '10px 14px',
                     borderRadius: 12,
-                    background: idx === 0 ? 'rgba(255, 255, 255, 0.72)' : 'rgba(255, 255, 255, 0.40)',
-                    border: '1px solid rgba(255, 255, 255, 0.88)',
+                    background: idx === 0 ? 'var(--surface)' : 'var(--well-bg)',
+                    border: '1px solid var(--border)',
                   }}
                 >
                   <div>
@@ -1429,14 +1473,49 @@ export const StudioView: React.FC<StudioViewProps> = ({
         {/* 4. BYOK AI Settings */}
         {section === 'settings' && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+          <div className="card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+            <div>
+              <div style={{ fontWeight: 650, fontSize: 15 }}>{t(locale, 'studioSettingsTabBar')}</div>
+              <div style={{ fontSize: 12.5, color: 'var(--muted)', marginTop: 3 }}>
+                상단 가로 탭바 또는 좌측 수직 탭바(사이드탭 접기 지원)를 선택하거나 코딩 요청으로 바로 전환할 수 있습니다.
+              </div>
+            </div>
+            <div className="segmented-bar">
+              <button
+                type="button"
+                className={`seg-btn ${tabBarMode === 'top' ? 'active' : ''}`}
+                onClick={() => onChangeTabBarMode('top')}
+              >
+                {t(locale, 'studioSettingsTopBar')}
+              </button>
+              <button
+                type="button"
+                className={`seg-btn ${tabBarMode === 'vertical' ? 'active' : ''}`}
+                onClick={() => onChangeTabBarMode('vertical')}
+              >
+                {t(locale, 'studioSettingsVerticalBar')}
+              </button>
+            </div>
+          </div>
+          <div className="card" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+            <div>
+              <div style={{ fontWeight: 650, fontSize: 15 }}>{t(locale, 'importBookmarks')}</div>
+              <div style={{ fontSize: 12.5, color: 'var(--muted)', marginTop: 3 }}>
+                Chrome, Safari 등 기존 브라우저에 저장된 북마크를 가져옵니다.
+              </div>
+            </div>
+            <button type="button" className="pill-btn" onClick={() => void handleImportBookmarks()}>
+              {t(locale, 'importBookmarks')}
+            </button>
+          </div>
           <form className="card" onSubmit={handleSaveSettings} style={{ display: 'flex', flexDirection: 'column', gap: 14 }}>
-            <div style={{ fontWeight: 650, fontSize: 15 }}>BYOK 멀티모델 설정 (100% 로컬 저장)</div>
+            <div style={{ fontWeight: 650, fontSize: 15 }}>{t(locale, 'studioSettingsByok')}</div>
             <p style={{ margin: 0, fontSize: 12.5, color: 'var(--muted)' }}>
               API 키는 외부 서버로 전송되지 않으며 OS 보안 키체인(Electron safeStorage)에 암호화 저장됩니다.
             </p>
 
             <label style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13 }}>
-              프로바이더
+              {t(locale, 'studioSettingsProvider')}
               <select
                 className="glass-select"
                 value={provider}
@@ -1444,7 +1523,8 @@ export const StudioView: React.FC<StudioViewProps> = ({
                   const p = e.target.value as LLMProvider;
                   setProvider(p);
                   setModel(PROVIDER_DEFAULTS[p].defaultModel);
-                  loadModels(p, apiKey, ollamaUrl);
+                  setApiKey('');
+                  loadModels(p, '', ollamaUrl);
                 }}
               >
                 {(Object.keys(PROVIDER_DEFAULTS) as LLMProvider[]).map((p) => (
@@ -1457,14 +1537,14 @@ export const StudioView: React.FC<StudioViewProps> = ({
 
             <label style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13 }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
-                <span>모델 선택 (기본: 최신 모델 자동 탐색)</span>
+                <span>{t(locale, 'studioSettingsModel')}</span>
                 {provider !== 'demo' && (
                   <button
                     type="button"
                     className="pill-btn quiet"
                     onClick={() => loadModels(provider, apiKey, ollamaUrl)}
                   >
-                    {fetchingModels ? '조회 중...' : '↻ 최신 모델 목록 새로고침'}
+                    {fetchingModels ? '조회 중...' : t(locale, 'studioSettingsRefreshModels')}
                   </button>
                 )}
               </div>
@@ -1490,6 +1570,25 @@ export const StudioView: React.FC<StudioViewProps> = ({
                 </select>
               )}
             </label>
+
+            {provider !== 'demo' && (
+              <label style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13 }}>
+                <span>웹 에이전트 단계 판단 모델 (가벼운 모델 지정 시 비용 절감)</span>
+                <select
+                  className="glass-select"
+                  value={stepModel}
+                  onChange={(e) => setStepModel(e.target.value)}
+                >
+                  <option value="">기본 모델과 같음</option>
+                  {availableModels.map((m) => (
+                    <option key={m} value={m}>{m}</option>
+                  ))}
+                  {stepModel && !availableModels.includes(stepModel) && (
+                    <option value={stepModel}>{stepModel}</option>
+                  )}
+                </select>
+              </label>
+            )}
 
             {provider !== 'demo' && (
               <div style={{ display: 'flex', flexDirection: 'column', gap: 8, fontSize: 13 }}>
@@ -1543,7 +1642,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
 
             <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
               <button type="submit" className="pill-btn primary">
-                설정 저장
+                {t(locale, 'studioSettingsSave')}
               </button>
             </div>
           </form>

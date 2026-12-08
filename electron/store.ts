@@ -24,6 +24,7 @@ import type {
   SaveLLMConfigInput,
   ShellOverrideConfig,
   SlotName,
+  TabBarMode,
   TimeMachineEntry,
   UpdateInfo,
   UpgradeReport,
@@ -55,6 +56,47 @@ interface PersistedConfig {
   ollamaUrl?: string;
   updateRepo?: string;
   blockedDomains?: string[];
+  tabBarMode?: TabBarMode;
+}
+
+export function writeFileAtomic(filePath: string, data: string | Buffer, mode?: number): void {
+  fs.mkdirSync(path.dirname(filePath), { recursive: true });
+  const tmpPath = `${filePath}.tmp-${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  try {
+    if (typeof data === 'string') {
+      fs.writeFileSync(tmpPath, data, mode !== undefined ? { encoding: 'utf8', mode } : { encoding: 'utf8' });
+    } else {
+      fs.writeFileSync(tmpPath, data, mode !== undefined ? { mode } : undefined);
+    }
+    if (mode !== undefined) {
+      fs.chmodSync(tmpPath, mode);
+    }
+    fs.renameSync(tmpPath, filePath);
+  } catch (err) {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore cleanup error
+    }
+    throw err;
+  }
+}
+
+const FORBIDDEN_IDENTIFIERS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function isSafeIdentifier(val: string): boolean {
+  if (typeof val !== 'string' || !val || val === '.' || val === '..') return false;
+  if (FORBIDDEN_IDENTIFIERS.has(val)) return false;
+  if (/[\\/\0]/.test(val)) return false;
+  return true;
+}
+
+function resolveSafeGeneDir(id: string): string | null {
+  if (!isSafeIdentifier(id)) return null;
+  const base = path.resolve(GENES_DIR);
+  const resolved = path.resolve(base, id);
+  if (!resolved.startsWith(base + path.sep)) return null;
+  return resolved;
 }
 
 const DEFAULT_MODELS: Record<LLMProvider, string> = {
@@ -192,7 +234,7 @@ const VALID_SDK_MEMBERS: Record<string, Set<string>> = {
   ai: new Set(['classify', 'complete']),
   storage: new Set(['get', 'set']),
   bus: new Set(['emit', 'on', 'registerCapability', 'invoke']),
-  ui: new Set(['showToast', 'openEvolution', 'registerCommand']),
+  ui: new Set(['showToast', 'openEvolution', 'setRailWidth', 'setRailCollapsed', 'registerCommand']),
 };
 
 export function validateGeneSdkContract(code: string): string | null {
@@ -293,6 +335,8 @@ function buildSmokeMockSdk(populated: boolean) {
     ui: {
       showToast: () => {},
       openEvolution: () => {},
+      setRailWidth: async () => {},
+      setRailCollapsed: async () => {},
       registerCommand: () => () => {},
     },
   };
@@ -308,10 +352,18 @@ export function smokeVerifyGeneBundle(bundle: string): string | null {
       if (id === 'react') return React;
       throw new Error(`Disallowed import "${id}" — Tier 1 Genes may only import from "react".`);
     };
+    const noopTimer = () => 1;
+    const noopClear = () => {};
     const wrapped = `(function(require, module, exports, React) {\n${bundle}\n})`;
     const fn = vm.runInNewContext(
       wrapped,
-      { console: { log() {}, warn() {}, error() {} }, setTimeout, clearTimeout, setInterval, clearInterval },
+      {
+        console: { log() {}, warn() {}, error() {} },
+        setTimeout: noopTimer,
+        clearTimeout: noopClear,
+        setInterval: noopTimer,
+        clearInterval: noopClear,
+      },
       { timeout: 250 }
     );
     fn(customRequire, mod, mod.exports, React);
@@ -433,6 +485,9 @@ export async function saveGene(
   }
 
   const safeId = manifest.id.replace(/[^a-z0-9-_]/gi, '-').toLowerCase();
+  if (!isSafeIdentifier(safeId)) {
+    return { ok: false, error: 'Invalid gene ID' };
+  }
   const normalizedManifest: GeneManifest = {
     ...manifest,
     id: safeId,
@@ -442,14 +497,13 @@ export async function saveGene(
     updatedAt: new Date().toISOString(),
   };
 
-  const dir = path.join(GENES_DIR, safeId);
+  const dir = resolveSafeGeneDir(safeId);
+  if (!dir) {
+    return { ok: false, error: 'Invalid gene ID' };
+  }
   fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(
-    path.join(dir, 'gene.json'),
-    JSON.stringify(normalizedManifest, null, 2),
-    'utf8'
-  );
-  fs.writeFileSync(path.join(dir, 'index.tsx'), code, 'utf8');
+  writeFileAtomic(path.join(dir, 'gene.json'), JSON.stringify(normalizedManifest, null, 2));
+  writeFileAtomic(path.join(dir, 'index.tsx'), code);
   commitSnapshot(commitMsg || `feat(gene): ${normalizedManifest.name}`);
 
   return {
@@ -463,20 +517,22 @@ export async function saveGene(
 }
 
 export async function toggleGene(id: string, enabled: boolean): Promise<CompiledGene[]> {
-  const dir = path.join(GENES_DIR, id);
+  const dir = resolveSafeGeneDir(id);
+  if (!dir) throw new Error('Invalid gene ID');
   const manifestPath = path.join(dir, 'gene.json');
   if (fs.existsSync(manifestPath)) {
     const manifest = JSON.parse(fs.readFileSync(manifestPath, 'utf8')) as GeneManifest;
     manifest.enabled = enabled;
     manifest.updatedAt = new Date().toISOString();
-    fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
+    writeFileAtomic(manifestPath, JSON.stringify(manifest, null, 2));
     commitSnapshot(`${enabled ? 'enable' : 'disable'}(gene): ${manifest.name}`);
   }
   return loadAllGenes();
 }
 
 export async function removeGene(id: string): Promise<CompiledGene[]> {
-  const dir = path.join(GENES_DIR, id);
+  const dir = resolveSafeGeneDir(id);
+  if (!dir) throw new Error('Invalid gene ID');
   if (fs.existsSync(dir)) {
     fs.rmSync(dir, { recursive: true, force: true });
     commitSnapshot(`remove(gene): ${id}`);
@@ -485,7 +541,8 @@ export async function removeGene(id: string): Promise<CompiledGene[]> {
 }
 
 export function exportGeneBundle(id: string): GeneExportBundle | null {
-  const dir = path.join(GENES_DIR, id);
+  const dir = resolveSafeGeneDir(id);
+  if (!dir) return null;
   const manifestPath = path.join(dir, 'gene.json');
   const codePath = path.join(dir, 'index.tsx');
   if (!fs.existsSync(manifestPath) || !fs.existsSync(codePath)) return null;
@@ -496,20 +553,26 @@ export function exportGeneBundle(id: string): GeneExportBundle | null {
   };
 }
 
-// --- Config & API Key (Local 0600 AES-256-GCM Vault — survives unsigned macOS rebuilds & updates) ---
+// --- Config & API Key (OS Keychain via safeStorage when available, 0600 AES-256-GCM fallback) ---
 
 function getOrCreateVaultKey(): Buffer {
   fs.mkdirSync(EMERGENT_HOME, { recursive: true });
   if (fs.existsSync(VAULT_KEY_PATH)) {
     const raw = fs.readFileSync(VAULT_KEY_PATH);
     if (raw.length === 32) return raw;
+    const msg = `Corrupt vault key file at ${VAULT_KEY_PATH} (expected 32 bytes, got ${raw.length})`;
+    console.error(`[Vault] ${msg}`);
+    throw new Error(msg);
   }
   const key = crypto.randomBytes(32);
-  fs.writeFileSync(VAULT_KEY_PATH, key, { mode: 0o600 });
+  writeFileAtomic(VAULT_KEY_PATH, key, 0o600);
   return key;
 }
 
 function encryptVaultSecret(plain: string): string {
+  if (safeStorage.isEncryptionAvailable()) {
+    return `safe:${safeStorage.encryptString(plain).toString('base64')}`;
+  }
   const key = getOrCreateVaultKey();
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
@@ -520,7 +583,12 @@ function encryptVaultSecret(plain: string): string {
 
 function decryptVaultSecret(encoded: string): string {
   try {
-    const buf = Buffer.from(encoded, 'base64');
+    if (encoded.startsWith('safe:')) {
+      if (!safeStorage.isEncryptionAvailable()) return '';
+      return safeStorage.decryptString(Buffer.from(encoded.slice(5), 'base64'));
+    }
+    const raw = encoded.startsWith('vault:') ? encoded.slice(6) : encoded;
+    const buf = Buffer.from(raw, 'base64');
     if (buf.length < 29) return '';
     const key = getOrCreateVaultKey();
     const iv = buf.subarray(0, 12);
@@ -529,7 +597,8 @@ function decryptVaultSecret(encoded: string): string {
     const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
     decipher.setAuthTag(tag);
     return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
-  } catch {
+  } catch (err) {
+    console.error('[Vault] failed to decrypt secret:', err);
     return '';
   }
 }
@@ -551,44 +620,42 @@ function readPersistedConfig(): PersistedConfig {
   if (process.env.OPENAI_API_KEY) {
     return { provider: 'openai', model: DEFAULT_MODELS.openai };
   }
+  if (process.env.DEEPSEEK_API_KEY) {
+    return { provider: 'deepseek', model: DEFAULT_MODELS.deepseek };
+  }
   return { provider: 'demo', model: DEFAULT_MODELS.demo };
 }
 
-export function getResolvedApiKey(cfg?: PersistedConfig): string {
+export function getResolvedApiKey(cfg?: PersistedConfig, providerOverride?: LLMProvider): string {
   const conf = cfg || readPersistedConfig();
-  const vaultEntry = conf.vaultApiKeys?.[conf.provider];
+  const targetProvider = providerOverride || conf.provider;
+  const vaultEntry = conf.vaultApiKeys?.[targetProvider];
   if (vaultEntry) {
     const decrypted = decryptVaultSecret(vaultEntry);
     if (decrypted) return decrypted;
   }
-  if (conf.encryptedApiKey && safeStorage.isEncryptionAvailable()) {
-    try {
-      const legacy = safeStorage.decryptString(Buffer.from(conf.encryptedApiKey, 'base64'));
-      // Move the legacy keychain-only key into the vault so unsigned rebuilds keep working.
+  if (targetProvider === conf.provider) {
+    if (conf.encryptedApiKey && safeStorage.isEncryptionAvailable()) {
       try {
-        const next: PersistedConfig = { ...conf, vaultApiKeys: { ...(conf.vaultApiKeys || {}), [conf.provider]: encryptVaultSecret(legacy) } };
-        delete next.encryptedApiKey;
-        fs.writeFileSync(CONFIG_PATH, JSON.stringify(next, null, 2), { encoding: 'utf8', mode: 0o600 });
+        return safeStorage.decryptString(Buffer.from(conf.encryptedApiKey, 'base64'));
       } catch {
-        // migration is best-effort
+        // ignore (ad-hoc signed macOS rebuilds change CDHash)
       }
-      return legacy;
-    } catch {
-      // ignore (ad-hoc signed macOS rebuilds change CDHash)
     }
+    if (conf.plainApiKey) return conf.plainApiKey;
   }
-  if (conf.plainApiKey) return conf.plainApiKey;
-  if (conf.provider === 'gemini') return process.env.GEMINI_API_KEY || '';
-  if (conf.provider === 'anthropic') return process.env.ANTHROPIC_API_KEY || '';
-  if (conf.provider === 'openai') return process.env.OPENAI_API_KEY || '';
-  if (conf.provider === 'deepseek') return process.env.DEEPSEEK_API_KEY || '';
+  if (targetProvider === 'gemini') return process.env.GEMINI_API_KEY || '';
+  if (targetProvider === 'anthropic') return process.env.ANTHROPIC_API_KEY || '';
+  if (targetProvider === 'openai') return process.env.OPENAI_API_KEY || '';
+  if (targetProvider === 'deepseek') return process.env.DEEPSEEK_API_KEY || '';
   return '';
 }
 
 export function getLLMConfig(): LLMConfig {
   const conf = readPersistedConfig();
   const key = getResolvedApiKey(conf);
-  const keyDecryptFailed = Boolean(conf.encryptedApiKey && !conf.vaultApiKeys?.[conf.provider] && !key);
+  const hasStoredKey = Boolean(conf.vaultApiKeys?.[conf.provider] || conf.encryptedApiKey);
+  const keyDecryptFailed = Boolean(hasStoredKey && !key);
   return {
     provider: conf.provider,
     model: conf.model || DEFAULT_MODELS[conf.provider],
@@ -603,6 +670,7 @@ export function getLLMConfig(): LLMConfig {
 export function saveLLMConfig(input: SaveLLMConfigInput): LLMConfig {
   ensureStorageInitialized();
   const prev = readPersistedConfig();
+  const sameProvider = prev.provider === input.provider;
   const next: PersistedConfig = {
     provider: input.provider,
     model: input.model.trim() || DEFAULT_MODELS[input.provider],
@@ -611,9 +679,10 @@ export function saveLLMConfig(input: SaveLLMConfigInput): LLMConfig {
     roleModels: input.roleModels === undefined ? prev.roleModels : input.roleModels,
     updateRepo: prev.updateRepo,
     blockedDomains: prev.blockedDomains,
+    tabBarMode: prev.tabBarMode,
     vaultApiKeys: { ...(prev.vaultApiKeys || {}) },
-    encryptedApiKey: prev.encryptedApiKey,
-    plainApiKey: prev.plainApiKey,
+    ...(sameProvider && prev.encryptedApiKey ? { encryptedApiKey: prev.encryptedApiKey } : {}),
+    ...(sameProvider && prev.plainApiKey ? { plainApiKey: prev.plainApiKey } : {}),
   };
 
   if (input.apiKey !== undefined && input.apiKey.trim() !== '') {
@@ -622,7 +691,7 @@ export function saveLLMConfig(input: SaveLLMConfigInput): LLMConfig {
     delete next.plainApiKey;
   }
 
-  fs.writeFileSync(CONFIG_PATH, JSON.stringify(next, null, 2), { encoding: 'utf8', mode: 0o600 });
+  writeFileAtomic(CONFIG_PATH, JSON.stringify(next, null, 2), 0o600);
   return getLLMConfig();
 }
 
@@ -649,7 +718,7 @@ export function setBlockedDomains(domains: string[]): string[] {
   );
   const prev = readPersistedConfig();
   const next: PersistedConfig = { ...prev, blockedDomains: normalized };
-  fs.writeFileSync(CONFIG_PATH, JSON.stringify(next, null, 2), { encoding: 'utf8', mode: 0o600 });
+  writeFileAtomic(CONFIG_PATH, JSON.stringify(next, null, 2), 0o600);
   return normalized;
 }
 
@@ -678,15 +747,25 @@ function readGeneStorage(): Record<string, Record<string, unknown>> {
 }
 
 export function getGeneStorageValue(geneId: string, key: string): unknown {
-  return readGeneStorage()[geneId]?.[key];
+  if (!isSafeIdentifier(geneId) || !isSafeIdentifier(key)) return undefined;
+  const all = readGeneStorage();
+  if (!Object.hasOwn(all, geneId)) return undefined;
+  const geneObj = all[geneId];
+  if (!geneObj || typeof geneObj !== 'object' || !Object.hasOwn(geneObj, key)) return undefined;
+  return geneObj[key];
 }
 
 export function setGeneStorageValue(geneId: string, key: string, value: unknown): void {
+  if (!isSafeIdentifier(geneId) || !isSafeIdentifier(key)) {
+    throw new Error('Invalid gene storage identifier');
+  }
   ensureStorageInitialized();
   const all = readGeneStorage();
-  if (!all[geneId]) all[geneId] = {};
+  if (!Object.hasOwn(all, geneId) || !all[geneId] || typeof all[geneId] !== 'object') {
+    all[geneId] = {};
+  }
   all[geneId][key] = value;
-  fs.writeFileSync(STORAGE_PATH, JSON.stringify(all, null, 2), 'utf8');
+  writeFileAtomic(STORAGE_PATH, JSON.stringify(all, null, 2));
 }
 
 // --- Phase 3: Tier 2 Core Shell & Theme Overrides (Git Time Machine tracked!) ---
@@ -704,10 +783,12 @@ export function loadShellOverride(): ShellOverrideConfig | null {
 // Sanitize Tier 2 CSS to block @import and external url(...) exfiltration vectors
 export function sanitizeTier2Css(css: string): string {
   return (css || '')
-    .replace(/@import\s+[^;]+;?/gi, '/* blocked @import */')
-    .replace(/url\s*\(\s*['"]?\s*(?:https?:|data:|javascript:|file:)[^)]*\)/gi, 'none')
+    .replace(/\/\*[\s\S]*?(?:\*\/|$)/g, '')
+    .replace(/@import\b[^;\n]*;?/gi, '/* blocked @import */')
+    .replace(/url\s*\([^)]*\)/gi, 'none')
     .replace(/expression\s*\([^)]*\)/gi, 'none')
-    .replace(/-moz-binding\s*:[^;]+;?/gi, '');
+    .replace(/-moz-binding\s*:[^;]*;?/gi, '')
+    .replace(/behavior\s*:[^;]*;?/gi, '');
 }
 
 export function saveShellOverride(override: ShellOverrideConfig, commitMsg?: string): ShellOverrideConfig {
@@ -718,7 +799,7 @@ export function saveShellOverride(override: ShellOverrideConfig, commitMsg?: str
     customCss: sanitizeTier2Css(override.customCss),
     updatedAt: new Date().toISOString(),
   };
-  fs.writeFileSync(SHELL_OVERRIDE_PATH, JSON.stringify(normalized, null, 2), 'utf8');
+  writeFileAtomic(SHELL_OVERRIDE_PATH, JSON.stringify(normalized, null, 2));
   commitSnapshot(commitMsg || `feat(tier2-shell): ${normalized.themeName}`);
   return normalized;
 }
@@ -729,6 +810,20 @@ export function resetShellOverride(): void {
     fs.rmSync(SHELL_OVERRIDE_PATH, { force: true });
     commitSnapshot('reset(tier2-shell): restore default Super Liquid Glass shell');
   }
+}
+
+export function loadTabBarMode(): TabBarMode {
+  const conf = readPersistedConfig();
+  return conf.tabBarMode === 'vertical' ? 'vertical' : 'top';
+}
+
+export function saveTabBarMode(mode: TabBarMode): TabBarMode {
+  ensureStorageInitialized();
+  const nextMode: TabBarMode = mode === 'vertical' ? 'vertical' : 'top';
+  const conf = readPersistedConfig();
+  const next: PersistedConfig = { ...conf, tabBarMode: nextMode };
+  writeFileAtomic(CONFIG_PATH, JSON.stringify(next, null, 2), 0o600);
+  return nextMode;
 }
 
 // --- Open-Source Upgrade Guard & Conflict Prevention ---
@@ -815,14 +910,13 @@ export async function runUpgradeGuard(
 
   if (!versionChanged && !forceCheck) {
     if (!prevState) {
-      fs.writeFileSync(
+      writeFileAtomic(
         UPGRADE_STATE_PATH,
         JSON.stringify(
           { appVersion: currentAppVersion, sdkVersion: CURRENT_SDK_VERSION, upgradedAt: new Date().toISOString() },
           null,
           2
-        ),
-        'utf8'
+        )
       );
     }
     report.preservedCount = entries.length;
@@ -898,7 +992,7 @@ export async function runUpgradeGuard(
 
       if (changed) {
         manifest.updatedAt = new Date().toISOString();
-        fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), 'utf8');
+        writeFileAtomic(manifestPath, JSON.stringify(manifest, null, 2));
         anyManifestChanged = true;
       }
     } catch (err) {
@@ -930,7 +1024,7 @@ export async function runUpgradeGuard(
     );
   }
 
-  fs.writeFileSync(
+  writeFileAtomic(
     UPGRADE_STATE_PATH,
     JSON.stringify(
       {
@@ -940,8 +1034,7 @@ export async function runUpgradeGuard(
       },
       null,
       2
-    ),
-    'utf8'
+    )
   );
 
   return report;
@@ -980,7 +1073,7 @@ export function setUpdateRepo(raw: string): string {
   const slug = normalizeRepoSlug(raw);
   const prev = readPersistedConfig();
   const next: PersistedConfig = { ...prev, updateRepo: slug };
-  fs.writeFileSync(CONFIG_PATH, JSON.stringify(next, null, 2), 'utf8');
+  writeFileAtomic(CONFIG_PATH, JSON.stringify(next, null, 2), 0o600);
   return slug;
 }
 
@@ -1130,7 +1223,7 @@ export function recordApiUsage(input: {
   const entries = readUsageEntries();
   entries.unshift(entry);
   if (entries.length > 500) entries.length = 500;
-  fs.writeFileSync(API_USAGE_PATH, JSON.stringify(entries, null, 2), 'utf8');
+  writeFileAtomic(API_USAGE_PATH, JSON.stringify(entries, null, 2));
   return entry;
 }
 
@@ -1204,7 +1297,7 @@ function readMemories(): MemoryItem[] {
 
 function writeMemories(items: MemoryItem[]): void {
   ensureStorageInitialized();
-  fs.writeFileSync(MEMORY_PATH, JSON.stringify(items.slice(0, 300), null, 2), 'utf8');
+  writeFileAtomic(MEMORY_PATH, JSON.stringify(items.slice(0, 300), null, 2));
 }
 
 export function listMemory(): MemoryItem[] {
@@ -1325,12 +1418,12 @@ function readHabits(): HabitState {
 
 function writeHabits(state: HabitState): void {
   ensureStorageInitialized();
-  fs.writeFileSync(HABITS_PATH, JSON.stringify(state, null, 2), 'utf8');
+  writeFileAtomic(HABITS_PATH, JSON.stringify(state, null, 2));
 }
 
 export function recordHabitVisit(domain: string): EmergentHabitSuggestion | null {
   const clean = domain.trim().toLowerCase().replace(/^www\./, '');
-  if (!clean || clean === 'localhost') return null;
+  if (!clean || clean === 'localhost' || !isSafeIdentifier(clean)) return null;
 
   const state = readHabits();
   const now = Date.now();
@@ -1342,9 +1435,17 @@ export function recordHabitVisit(domain: string): EmergentHabitSuggestion | null
   }
 
   // Track A -> B transitions within a 15-minute window
-  if (prev && prev.domain !== clean && now - prev.ts <= 15 * 60_000) {
+  if (prev && prev.domain !== clean && isSafeIdentifier(prev.domain) && now - prev.ts <= 15 * 60_000) {
     const key = `${prev.domain}->${clean}`;
-    state.pairCounts[key] = (state.pairCounts[key] || 0) + 1;
+    state.pairCounts[key] = (Object.hasOwn(state.pairCounts, key) ? state.pairCounts[key] : 0) + 1;
+    const keys = Object.keys(state.pairCounts);
+    if (keys.length > 500) {
+      keys.sort((a, b) => (state.pairCounts[b] || 0) - (state.pairCounts[a] || 0));
+      const trimmed: Record<string, number> = {};
+      for (const k of keys.slice(0, 500)) trimmed[k] = state.pairCounts[k];
+      if (!Object.hasOwn(trimmed, key)) trimmed[key] = state.pairCounts[key];
+      state.pairCounts = trimmed;
+    }
   }
 
   state.recentDomains.push({ domain: clean, ts: now });
@@ -1354,7 +1455,7 @@ export function recordHabitVisit(domain: string): EmergentHabitSuggestion | null
   writeHabits(state);
 
   const suggestions = detectEmergentHabits();
-  return suggestions[0] || null;
+  return suggestions.find((s) => s.domains.includes(clean)) || null;
 }
 
 export function detectEmergentHabits(): EmergentHabitSuggestion[] {
@@ -1397,8 +1498,7 @@ function readSecrets(): VaultRow[] {
   try { return JSON.parse(fs.readFileSync(SECRETS_PATH, 'utf8')) as VaultRow[]; } catch { return []; }
 }
 function writeSecrets(rows: VaultRow[]) {
-  fs.mkdirSync(EMERGENT_HOME, { recursive: true });
-  fs.writeFileSync(SECRETS_PATH, JSON.stringify(rows), { encoding: 'utf8', mode: 0o600 });
+  writeFileAtomic(SECRETS_PATH, JSON.stringify(rows), 0o600);
 }
 export function listSecrets(): VaultEntry[] {
   return readSecrets().map(({ secret: _s, ...pub }) => pub);

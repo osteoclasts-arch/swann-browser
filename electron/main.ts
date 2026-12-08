@@ -442,7 +442,7 @@ function saveSessionNow() {
   try {
     const visibleTabs = tabOrder
       .map((id) => tabs.get(id)?.info)
-      .filter((t): t is TabInfo => Boolean(t) && !t.incognito);
+      .filter((t): t is TabInfo => Boolean(t && !t.incognito));
     if (visibleTabs.length === 0) return;
     const list = visibleTabs.map((t) => ({ url: t.url, title: t.title }));
     const activeTab = tabs.get(activeTabId)?.info;
@@ -2286,8 +2286,8 @@ function registerIpcHandlers() {
     const v = revealSecret(id, field);
     if (!v) return;
     clipboard.writeText(v);
-    setTimeout(() => {
-      if (clipboard.readText() === v) clipboard.clear();
+    setTimeout(async () => {
+      if ((await clipboard.readText()) === v) clipboard.clear();
     }, 30000);
   });
   // 현재 페이지의 커서 있는 입력칸에 바로 입력 (값은 렌더러를 거치지 않음)
@@ -2458,7 +2458,7 @@ function registerIpcHandlers() {
 
   handleTrusted(
     'genes:saveAgentGene',
-    async (_e, name: string, goal: string, intervalMinutes = 0) => {
+    async (_e, name: string, goal: string, intervalMinutes: number = 0) => {
       lastGeneMutationAt = Date.now();
       const res = await createScheduledAgentGene(name, goal, intervalMinutes);
       if (res.ok) await broadcastGenes();
@@ -2732,12 +2732,48 @@ function registerIpcHandlers() {
   let panelBgJobId: string | null = null;
   let activePanelSessionId: string | null = null;
 
+  const pruneBackgroundJobs = () => {
+    if (backgroundJobs.size <= 20) return;
+    const finished = Array.from(backgroundJobs.entries())
+      .filter(([, e]) => e.job.status === 'done' || e.job.status === 'error' || e.job.status === 'cancelled')
+      .sort(([, a], [, b]) => a.job.startedAt.localeCompare(b.job.startedAt));
+    for (const [id] of finished) {
+      if (backgroundJobs.size <= 20) break;
+      backgroundJobs.delete(id);
+    }
+  };
+
   const broadcastBackgroundJobs = () => {
+    pruneBackgroundJobs();
     const list = Array.from(backgroundJobs.values())
       .map((entry) => entry.job)
       .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
       .slice(0, 20);
     mainWindow?.webContents.send('web:backgroundJobsUpdated', list);
+  };
+
+  cleanupBackgroundAgentsOnQuit = () => {
+    for (const [id, entry] of Array.from(backgroundJobs.entries())) {
+      entry.cancelled = true;
+      if (entry.pendingAskReject) {
+        try { entry.pendingAskReject(new Error('앱 종료')); } catch { /* ignore */ }
+        entry.pendingAskResolve = null;
+        entry.pendingAskReject = null;
+      }
+      if (entry.pendingApprovalResolve) {
+        try { entry.pendingApprovalResolve('deny'); } catch { /* ignore */ }
+        entry.pendingApprovalResolve = null;
+      }
+      if (entry.view && !entry.view.webContents.isDestroyed()) {
+        try { entry.view.webContents.close(); } catch { /* ignore */ }
+      }
+      entry.view = null;
+      backgroundJobs.delete(id);
+    }
+    if (agentHostWin && !agentHostWin.isDestroyed()) {
+      agentHostWin.destroy();
+    }
+    agentHostWin = null;
   };
 
   const deliverSessionInput = (
@@ -3018,6 +3054,12 @@ function registerIpcHandlers() {
         spellcheck: false,
         offscreen: true,
       },
+    });
+    bgView.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    bgView.webContents.on('will-navigate', (event, navUrl) => {
+      if (navUrl !== 'about:blank' && !isHttpOrHttpsUrl(navUrl)) {
+        event.preventDefault();
+      }
     });
     agentHostWin.contentView.addChildView(bgView);
     bgView.setBounds({ x: 0, y: 0, width: 1280, height: 800 });
@@ -3436,25 +3478,59 @@ function registerIpcHandlers() {
   ipcMain.handle('habits:dismiss', (_e, patternKey: string) => dismissHabitSuggestion(patternKey));
 
   // --- Phase 2: MCP Host IPC ---
-  ipcMain.handle('mcp:listServers', () => listMcpServers());
-  ipcMain.handle('mcp:addServer', (_e, cfg: Omit<McpServerConfig, 'id'>) => addMcpServer(cfg));
-  ipcMain.handle('mcp:removeServer', (_e, id: string) => removeMcpServer(id));
-  ipcMain.handle('mcp:connectServer', (_e, id: string) => connectMcpServer(id));
-  ipcMain.handle('mcp:listTools', () => listAllMcpTools());
-  ipcMain.handle(
+  handleTrusted('mcp:listServers', () => listMcpServers());
+  handleTrusted('mcp:addServer', async (_e, cfg: Omit<McpServerConfig, 'id'>) => {
+    const cmdLine = `${cfg.command} ${(cfg.args || []).join(' ')}`.trim();
+    const argsHash = shortHash(canonicalJson({ command: cfg.command, args: cfg.args || [], env: cfg.env || {} }));
+    const decision = await requestUserPermission({
+      riskLevel: 2,
+      category: 'mcp',
+      title: `MCP 서버 추가 승인: ${cfg.name}`,
+      description: `로컬 MCP 서버 "${cfg.name}"을(를) 등록하려 합니다.`,
+      details: `Command: ${cmdLine}`,
+      scopeKey: `mcp-add:${cfg.name}:${argsHash}`,
+    });
+    if (decision === 'deny') {
+      throw new Error('사용자가 MCP 서버 추가를 거부했습니다.');
+    }
+    return addMcpServer(cfg);
+  });
+  handleTrusted('mcp:removeServer', (_e, id: string) => removeMcpServer(id));
+  handleTrusted('mcp:connectServer', async (_e, id: string) => {
+    const serverStatus = listMcpServers().find((s) => s.config.id === id);
+    if (serverStatus && id !== 'emergent-local' && id !== 'emergent-macos') {
+      const cfg = serverStatus.config;
+      const cfgHash = shortHash(canonicalJson({ command: cfg.command, args: cfg.args || [], env: cfg.env || {} }));
+      const decision = await requestUserPermission({
+        riskLevel: 2,
+        category: 'mcp',
+        title: `MCP 서버 실행·연결 승인: ${cfg.name}`,
+        description: `로컬 MCP 프로세스 "${cfg.command}"을(를) 실행해 연결하려 합니다.`,
+        details: `Server: ${cfg.name} (${id})\nCommand: ${cfg.command} ${(cfg.args || []).join(' ')}`,
+        scopeKey: `mcp-connect:${id}:${cfgHash}`,
+      });
+      if (decision === 'deny') {
+        return { config: cfg, connected: false, tools: [], error: '사용자가 MCP 서버 연결을 거부했습니다.' };
+      }
+    }
+    return connectMcpServer(id);
+  });
+  handleTrusted('mcp:listTools', () => listAllMcpTools());
+  handleTrusted(
     'mcp:callTool',
     async (_e, serverId: string, toolName: string, args: Record<string, unknown>) => {
       const isReadOnlyBuiltin =
         (serverId === 'emergent-local' && (toolName === 'list_notes' || toolName === 'read_note')) ||
         (serverId === 'emergent-macos' && (toolName === 'bt_list_devices' || toolName === 'audio_get'));
       if (!isReadOnlyBuiltin) {
+        const argsHash = shortHash(canonicalJson(args || {}));
         const decision = await requestUserPermission({
           riskLevel: 2,
           category: 'mcp',
           title: `MCP 도구 호출 승인: ${toolName}`,
           description: `${serverId} 서버의 "${toolName}" 도구를 실행하려 합니다.`,
           details: JSON.stringify(args, null, 2),
-          scopeKey: `mcp:${serverId}:${toolName}`,
+          scopeKey: `mcp:${serverId}:${toolName}:${argsHash}`,
         });
         if (decision === 'deny') {
           return { ok: false, error: '사용자가 MCP 도구 실행을 거부했습니다.' };
@@ -3485,19 +3561,20 @@ function registerIpcHandlers() {
     return saved;
   });
 
-  ipcMain.handle('timemachine:history', () => getTimeMachineHistory());
-  ipcMain.handle('timemachine:rollback', async (_e, hash?: string) => {
+  handleTrusted('timemachine:history', () => getTimeMachineHistory());
+  handleTrusted('timemachine:rollback', async (_e, hash?: string) => {
     const res = rollbackToSnapshot(hash);
-    const genes = await loadAllGenes();
+    cachedGenesMemory = null;
+    const genes = await getCachedGenes(true);
     mainWindow?.webContents.send('genes:updated', genes);
     broadcastShellOverride();
-    await syncWebGenesAcrossAllTabs();
+    await syncWebGenesAcrossAllTabs(genes);
     return { ...res, genes };
   });
 
-  ipcMain.handle('ai:getConfig', () => getLLMConfig());
-  ipcMain.handle('ai:saveConfig', (_e, cfg: SaveLLMConfigInput) => saveLLMConfig(cfg));
-  ipcMain.handle(
+  handleTrusted('ai:getConfig', () => getLLMConfig());
+  handleTrusted('ai:saveConfig', (_e, cfg: SaveLLMConfigInput) => saveLLMConfig(cfg));
+  handleTrusted(
     'ai:listModels',
     (_e, provider: LLMProvider, apiKey?: string, ollamaUrl?: string) =>
       fetchAvailableModels(provider, apiKey, ollamaUrl)
@@ -3510,8 +3587,10 @@ function registerIpcHandlers() {
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
   });
-  ipcMain.handle('ai:classify', (_e, items, instruction) => classifyItems(items, instruction));
-  ipcMain.handle('ai:complete', async (_e, prompt: string) => {
+  handleTrusted('ai:classify', (_e, items: Parameters<typeof classifyItems>[0], instruction?: string) =>
+    classifyItems(items, instruction)
+  );
+  handleTrusted('ai:complete', async (_e, prompt: string) => {
     try {
       return await callLLM('You are a concise helpful assistant inside a web browser.', prompt, {
         operation: 'complete',
@@ -3521,43 +3600,43 @@ function registerIpcHandlers() {
       return '(데모 모드: 설정에서 API 키를 입력하면 AI 응답이 활성화됩니다.)';
     }
   });
-  ipcMain.handle('ai:getUsage', () => getApiUsageSummary());
-  ipcMain.handle('ai:resetUsage', () => resetApiUsage());
+  handleTrusted('ai:getUsage', () => getApiUsageSummary());
+  handleTrusted('ai:resetUsage', () => resetApiUsage());
 
-  ipcMain.handle('storage:get', (_e, geneId: string, key: string) =>
+  handleTrusted('storage:get', (_e, geneId: string, key: string) =>
     getGeneStorageValue(geneId, key)
   );
-  ipcMain.handle('storage:set', (_e, geneId: string, key: string, value: unknown) =>
+  handleTrusted('storage:set', (_e, geneId: string, key: string, value: unknown) =>
     setGeneStorageValue(geneId, key, value)
   );
 
-  ipcMain.handle('system:isSafeMode', () => isSafeMode);
-  ipcMain.handle('system:exitSafeMode', async () => {
+  handleTrusted('system:isSafeMode', () => isSafeMode);
+  handleTrusted('system:exitSafeMode', async () => {
     isSafeMode = false;
     clearWatchdogCrashes();
     await broadcastGenes();
     broadcastShellOverride();
     return false;
   });
-  ipcMain.handle('system:openDevTools', () => {
-    mainWindow?.webContents.openDevTools({ mode: 'detach' });
+  handleTrusted('system:openDevTools', () => {
+    openTabDevTools(activeTabId);
   });
-  ipcMain.handle('system:getSandboxRuntime', () => {
+  handleTrusted('system:getSandboxRuntime', () => {
     const prodPath = path.join(__dirname, '../dist/sandbox-runtime.js');
     const devPath = path.join(__dirname, '../public/sandbox-runtime.js');
     const target = fs.existsSync(prodPath) ? prodPath : devPath;
     return fs.readFileSync(target, 'utf8');
   });
-  ipcMain.handle('system:getUpdateRepo', () => getUpdateRepo());
-  ipcMain.handle('system:setUpdateRepo', (_e, repo: string) => setUpdateRepo(repo));
-  ipcMain.handle('system:checkForUpdates', async () => {
+  handleTrusted('system:getUpdateRepo', () => getUpdateRepo());
+  handleTrusted('system:setUpdateRepo', (_e, repo: string) => setUpdateRepo(repo));
+  handleTrusted('system:checkForUpdates', async () => {
     const info = await checkForOpenSourceUpdate(app.getVersion());
     if (info.available) {
       mainWindow?.webContents.send('system:updateAvailable', info);
     }
     return info;
   });
-  ipcMain.handle('system:applyUpdateAndSelfImprove', async (_e, info: UpdateInfo) => {
+  handleTrusted('system:applyUpdateAndSelfImprove', async (_e, info: UpdateInfo) => {
     commitSnapshot(`chore(update): pre-update backup before v${info.latestVersion}`);
     const report = await runUpgradeGuard(app.getVersion(), true);
 
@@ -3578,19 +3657,28 @@ function registerIpcHandlers() {
 
     await broadcastGenes();
     const targetUrl = info.downloadUrl || info.releaseUrl;
+    let openedExternal = false;
     if (targetUrl) {
-      await shell.openExternal(targetUrl);
+      try {
+        const parsed = new URL(String(targetUrl));
+        if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+          await shell.openExternal(parsed.toString());
+          openedExternal = true;
+        }
+      } catch {
+        // ignore invalid URL
+      }
     }
 
     return {
       ok: true,
       report,
-      message: targetUrl
+      message: openedExternal
         ? `사전 백업 및 사용자 Gene ${report.preservedCount}개 점검 완료 · v${info.latestVersion} 다운로드를 열었습니다. 새 버전 실행 시 자기 개선이 자동 이어집니다.`
         : `사전 백업 및 사용자 Gene ${report.preservedCount}개 자기 개선 점검 완료`,
     };
   });
-  ipcMain.handle('system:openExternal', async (_e, rawUrl: string) => {
+  handleTrusted('system:openExternal', async (_e, rawUrl: string) => {
     try {
       const u = new URL(String(rawUrl || ''));
       if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
@@ -3603,7 +3691,7 @@ function registerIpcHandlers() {
       return false;
     }
   });
-  ipcMain.handle('system:getMetrics', () => {
+  handleTrusted('system:getMetrics', () => {
     const metrics = app.getAppMetrics();
     let appMemoryKB = 0;
     let cpuPercent = 0;
@@ -3641,18 +3729,62 @@ function registerIpcHandlers() {
   });
 }
 
-function setupSessionHandlers() {
+const SAFE_AUTO_PERMISSIONS = new Set([
+  'fullscreen',
+  'clipboard-sanitized-write',
+  'mediaKeySystem',
+  'storage-access',
+  'top-level-storage-access',
+  'pointerLock',
+  'speaker-selection',
+]);
+
+const PROMPT_PERMISSIONS = new Set([
+  'media',
+  'camera',
+  'microphone',
+  'notifications',
+  'geolocation',
+  'display-capture',
+]);
+
+const configuredSessions = new WeakSet<Electron.Session>();
+
+function resolvePermissionOrigin(
+  wc: Electron.WebContents | null | undefined,
+  ...candidates: Array<string | undefined>
+): string {
+  for (const raw of [...candidates, wc && !wc.isDestroyed() ? wc.getURL() : '']) {
+    if (!raw) continue;
+    try {
+      const u = new URL(raw);
+      if (u.protocol === 'http:' || u.protocol === 'https:') {
+        return u.origin;
+      }
+    } catch {
+      // try next candidate
+    }
+  }
+  return '';
+}
+
+function configureSession(ses: Electron.Session, isIncognito = false) {
+  if (configuredSessions.has(ses)) return;
+  configuredSessions.add(ses);
+
   // Strip Electron / custom app tokens from User-Agent (and fallback for OAuth popups) so YouTube, Google, and Cloudflare serve full Chrome pages without throttling
-  const cleanChromeUA = session.defaultSession
+  const cleanChromeUA = ses
     .getUserAgent()
     .replace(/\s*Swann\s?Browser\/[^\s]+/gi, '')
     .replace(/\s*Emergent\/[^\s]+/gi, '')
     .replace(/\s*Electron\/[^\s]+/gi, '');
-  app.userAgentFallback = cleanChromeUA;
-  session.defaultSession.setUserAgent(cleanChromeUA);
+  if (!isIncognito) {
+    app.userAgentFallback = cleanChromeUA;
+  }
+  ses.setUserAgent(cleanChromeUA);
 
   // Built-in Fast Network Ad & Tracker Blocker
-  session.defaultSession.webRequest.onBeforeRequest({ urls: ['*://*/*'] }, (details, callback) => {
+  ses.webRequest.onBeforeRequest({ urls: ['*://*/*'] }, (details, callback) => {
     if (adBlockEnabled && details.resourceType !== 'mainFrame' && isBlockedAdUrl(details.url)) {
       adBlockCount += 1;
       broadcastAdBlockStatus(false);
@@ -3663,7 +3795,7 @@ function setupSessionHandlers() {
   });
 
   // Download progress notifications & Download Manager tracking
-  session.defaultSession.on('will-download', (_event, item) => {
+  ses.on('will-download', (_event, item) => {
     const dlId = `dl-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
     const filename = item.getFilename();
     const record: DownloadItemInfo = {
@@ -3676,7 +3808,9 @@ function setupSessionHandlers() {
       state: 'progressing',
       startedAt: new Date().toISOString(),
     };
+    if (isIncognito) incognitoDownloadIds.add(dlId);
     downloadItems.set(dlId, record);
+    activeDownloadRefs.set(dlId, item);
     broadcastDownloads();
     mainWindow?.webContents.send('system:downloadNotice', {
       filename,
@@ -3691,10 +3825,12 @@ function setupSessionHandlers() {
     });
 
     item.once('done', (_e, state) => {
+      activeDownloadRefs.delete(dlId);
       record.state = state === 'completed' ? 'completed' : state === 'cancelled' ? 'cancelled' : 'interrupted';
       record.receivedBytes = item.getReceivedBytes();
       record.totalBytes = item.getTotalBytes() || record.receivedBytes;
       record.savePath = item.getSavePath() || record.savePath;
+      if (!isIncognito) savePersistedDownloads();
       broadcastDownloads();
       mainWindow?.webContents.send('system:downloadNotice', {
         filename,
@@ -3704,48 +3840,64 @@ function setupSessionHandlers() {
     });
   });
 
+  ses.setPermissionCheckHandler((wc, permission, requestingOrigin, details) => {
+    if (SAFE_AUTO_PERMISSIONS.has(permission)) return true;
+    if (!PROMPT_PERMISSIONS.has(permission)) return false;
+    const origin = resolvePermissionOrigin(wc, requestingOrigin, details?.securityOrigin);
+    if (!origin) return false;
+    return alwaysAllowedScopes.has(`siteperm:${origin}:${permission}`);
+  });
+
   // Allow benign playback/DRM/fullscreen permissions automatically so YouTube & media apps never stall;
   // only prompt for real privacy permissions (camera, microphone, notifications, geolocation, screen capture).
-  session.defaultSession.setPermissionRequestHandler((wc, permission, callback) => {
-    const safeAuto = new Set([
-      'fullscreen',
-      'clipboard-sanitized-write',
-      'mediaKeySystem',
-      'storage-access',
-      'top-level-storage-access',
-      'pointerLock',
-      'speaker-selection',
-    ]);
-    if (safeAuto.has(permission)) {
+  ses.setPermissionRequestHandler((wc, permission, callback, details) => {
+    if (SAFE_AUTO_PERMISSIONS.has(permission)) {
       callback(true);
       return;
     }
-    const promptPerms = new Set(['media', 'camera', 'microphone', 'notifications', 'geolocation', 'display-capture']);
-    if (!promptPerms.has(permission)) {
+    if (!PROMPT_PERMISSIONS.has(permission)) {
       callback(false);
       return;
     }
-    let host = 'unknown';
-    try {
-      host = new URL(wc.getURL()).hostname;
-    } catch {
-      // ignore
+    const detailExt = details as { requestingOrigin?: string; securityOrigin?: string; requestingUrl?: string } | undefined;
+    const origin = resolvePermissionOrigin(
+      wc,
+      detailExt?.requestingOrigin,
+      detailExt?.securityOrigin,
+      detailExt?.requestingUrl
+    );
+    if (!origin) {
+      callback(false);
+      return;
     }
-    requestUserPermission({
-      riskLevel: 2,
-      category: 'web-action',
-      title: `웹사이트 권한 요청: ${permission}`,
-      description: `${host} 사이트가 "${permission}" 권한을 요청했습니다.`,
-      details: `Origin: ${host}\nPermission: ${permission}`,
-      scopeKey: `siteperm:${host}:${permission}`,
-    })
+    requestUserPermission(
+      {
+        riskLevel: 2,
+        category: 'web-action',
+        title: `웹사이트 권한 요청: ${permission}`,
+        description: `${origin} 사이트가 "${permission}" 권한을 요청했습니다.`,
+        details: `Origin: ${origin}\nPermission: ${permission}`,
+        scopeKey: `siteperm:${origin}:${permission}`,
+      },
+      { oneTime: isIncognito }
+    )
       .then((decision) => callback(decision !== 'deny'))
       .catch(() => callback(false));
   });
 }
 
+function setupSessionHandlers() {
+  loadPersistedDownloads();
+  configureSession(session.defaultSession, false);
+  app.on('certificate-error', (_event, _webContents, url, error, _certificate, callback) => {
+    console.warn(`[SSL] Certificate error for ${url}: ${error}`);
+    callback(false);
+  });
+}
+
 function startTabMemorySampler() {
-  setInterval(() => {
+  if (tabMemoryTimer) clearInterval(tabMemoryTimer);
+  tabMemoryTimer = setInterval(() => {
     if (!mainWindow || mainWindow.isDestroyed() || tabs.size === 0) return;
     const metrics = app.getAppMetrics();
     const memByPid = new Map<number, number>();
@@ -3755,13 +3907,17 @@ function startTabMemorySampler() {
 
     let changed = false;
     for (const tab of tabs.values()) {
+      const alive = Boolean(tab.view?.webContents && !tab.view.webContents.isDestroyed());
       let nextMB = 0;
-      if (tab.view?.webContents && !tab.view.webContents.isDestroyed()) {
-        const pid = tab.view.webContents.getOSProcessId();
+      if (alive) {
+        const pid = tab.view!.webContents.getOSProcessId();
         nextMB = memByPid.get(pid) ?? 0;
       }
       const prevMB = tab.info.memoryMB ?? 0;
-      if (Math.abs(nextMB - prevMB) >= 8) {
+      if (!alive && prevMB !== 0) {
+        tab.info.memoryMB = 0;
+        changed = true;
+      } else if (alive && Math.abs(nextMB - prevMB) >= 8) {
         tab.info.memoryMB = nextMB;
         changed = true;
       }
@@ -3813,13 +3969,19 @@ function startOpenSourceUpdateWatcher() {
       mainWindow.webContents.send('system:updateAvailable', info);
     }
   };
-  setTimeout(() => void poll(), 12_000);
-  setInterval(() => void poll(), 30 * 60_000);
+  if (updateWatcherTimeout) clearTimeout(updateWatcherTimeout);
+  if (updateWatcherTimer) clearInterval(updateWatcherTimer);
+  updateWatcherTimeout = setTimeout(() => {
+    updateWatcherTimeout = null;
+    void poll();
+  }, 12_000);
+  updateWatcherTimer = setInterval(() => void poll(), 30 * 60_000);
 }
 
 function startPageSelectionWatcher() {
   let lastKey = '';
-  setInterval(async () => {
+  if (pageSelectionTimer) clearInterval(pageSelectionTimer);
+  pageSelectionTimer = setInterval(async () => {
     if (!mainWindow || mainWindow.isDestroyed() || !viewportVisible) return;
     // Skip polling completely unless an enabled Gene actually subscribes to page:selection
     const genes = cachedGenesMemory || [];
@@ -3870,12 +4032,21 @@ app.whenReady().then(() => {
   });
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    if (!mainWindow || mainWindow.isDestroyed()) createWindow();
   });
 });
 
 app.on('before-quit', () => {
+  if (tabMemoryTimer) { clearInterval(tabMemoryTimer); tabMemoryTimer = null; }
+  if (updateWatcherTimeout) { clearTimeout(updateWatcherTimeout); updateWatcherTimeout = null; }
+  if (updateWatcherTimer) { clearInterval(updateWatcherTimer); updateWatcherTimer = null; }
+  if (pageSelectionTimer) { clearInterval(pageSelectionTimer); pageSelectionTimer = null; }
+  if (sessionSaveTimer) { clearTimeout(sessionSaveTimer); sessionSaveTimer = null; }
+  if (adBlockNotifyTimer) { clearTimeout(adBlockNotifyTimer); adBlockNotifyTimer = null; }
+  if (tabsBroadcastTimer) { clearTimeout(tabsBroadcastTimer); tabsBroadcastTimer = null; }
+  clearPendingPermissions();
   saveSessionNow();
+  cleanupBackgroundAgentsOnQuit?.();
   shutdownMcpHost();
   stopPowerAssertions();
 });

@@ -10,7 +10,11 @@ import * as esbuild from 'esbuild';
 
 const tmpHome = fs.mkdtempSync(path.join(os.tmpdir(), 'emergent-verify-'));
 process.env.EMERGENT_HOME = tmpHome;
+for (const k of ['OPENAI_API_KEY', 'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'DEEPSEEK_API_KEY']) {
+  delete process.env[k];
+}
 
+try {
 const origLoad = Module._load;
 Module._load = function (request, parent, isMain) {
   if (request === 'electron') {
@@ -553,5 +557,178 @@ const pageBridgeGene = await store.compileGeneSource(
 assert.equal(pageBridgeGene.error, undefined, `sdk.page/sdk.memory contract failed: ${pageBridgeGene.error}`);
 console.log('✓ 16. Long-Term Memory, Emergent Habit Synthesizer & sdk.page/sdk.memory bridge verified');
 
-fs.rmSync(tmpHome, { recursive: true, force: true });
+// 17. Google Auth Rejected / Error 400 / Loopback OAuth Detection & Stateless URL Recovery
+const oauthStart = 'https://accounts.google.com/o/oauth2/v2/auth?client_id=abc&redirect_uri=http%3A%2F%2Flocalhost%3A4000%2Fcb&response_type=code&scope=openid&access_type=offline';
+let gEntry = webAgent.trackGoogleAuthEntry(oauthStart, '');
+assert.equal(gEntry, oauthStart);
+gEntry = webAgent.trackGoogleAuthEntry('https://accounts.google.com/v3/signin/identifier?dsh=123', gEntry);
+assert.equal(gEntry, oauthStart, 'identifier step must preserve clean OAuth entry URL');
+const rejectedNotice = webAgent.detectGoogleAuthNotice(
+  'https://accounts.google.com/v3/signin/rejected?access_type=offline&rhlk=le&rrk=46',
+  gEntry,
+  false
+);
+assert.equal(rejectedNotice?.reason, 'rejected');
+assert.equal(rejectedNotice?.openUrl, oauthStart);
+const loopbackNotice = webAgent.detectGoogleAuthNotice(oauthStart, gEntry, true);
+assert.equal(loopbackNotice?.reason, 'localhost-oauth');
+assert.equal(loopbackNotice?.isPopup, true);
+// Must NEVER return session-bound /signin/oauth/v3/consent?part=... continue URLs
+const megazoneRejected = webAgent.detectGoogleAuthNotice(
+  'https://accounts.google.com/v3/signin/rejected?access_type=offline&app_domain=https%3A%2F%2Flogin.megazone.com&client_id=xyz&continue=https%3A%2F%2Faccounts.google.com%2Fsignin%2Foauth%2Fv3%2Fconsent%3Fpart%3Dstale&redirect_uri=https%3A%2F%2Flogin.megazone.com%2Fsso%2Fgoogle',
+  ''
+);
+assert.equal(megazoneRejected?.openUrl, 'https://login.megazone.com/');
+assert.equal(megazoneRejected?.retryUrl, 'https://login.megazone.com/');
+const consent400 = webAgent.detectGoogleAuthNotice(
+  'https://accounts.google.com/signin/oauth/v3/consent?authuser=0&part=stale&as=S-1:1&client_id=xyz',
+  '',
+  false,
+  true,
+  'https://login.megazone.com/'
+);
+assert.equal(consent400?.reason, 'error-400');
+assert.equal(consent400?.openUrl, 'https://login.megazone.com/');
+assert.equal(consent400?.retryUrl, 'https://login.megazone.com/');
+assert.equal(webAgent.trackGoogleAuthEntry('https://example.com/done', gEntry), '', 'leaving accounts.google.com clears entry');
+console.log('✓ 17. Google Auth rejected, 400 consent & loopback OAuth external fallback verified');
+
+// 18. Security & Regression Checks: setRailWidth/setRailCollapsed SDK, tabBarMode preservation, CSS & habit isolation
+const railGene = await store.compileGeneSource(
+  'import React, { useEffect } from "react"; export default function RailGene({ sdk }: any) { useEffect(() => { sdk.ui.setRailCollapsed(true); sdk.ui.setRailWidth(null); }, []); return <div>Rail OK</div>; }',
+  'rail-sdk-test'
+);
+assert.equal(railGene.error, undefined, `setRailWidth/setRailCollapsed should pass SDK validation: ${railGene.error}`);
+
+store.saveTabBarMode('vertical');
+store.saveLLMConfig({ provider: 'anthropic', model: 'auto' });
+assert.equal(store.loadTabBarMode(), 'vertical', 'saveLLMConfig must preserve tabBarMode');
+store.saveTabBarMode('top');
+store.saveLLMConfig({ provider: 'demo', model: 'built-in-demo' });
+
+const cssBypassTest = store.sanitizeTier2Css(
+  '/* comment */ @imp/*x*/ort "//evil.example/a.css"; body { background: u/*x*/rl(//evil.example/leak); behavior: url(#x); }'
+);
+assert.ok(!cssBypassTest.includes('evil.example'), 'CSS sanitizer must defeat comment-split url/@import');
+assert.ok(!/behavior\s*:/i.test(cssBypassTest), 'CSS sanitizer must strip behavior:');
+
+assert.equal(store.recordHabitVisit('unrelated-site.org'), null, 'recordHabitVisit must not surface unrelated habits');
+await assert.rejects(() => store.toggleGene('../escape', true), /Invalid gene ID/);
+assert.throws(() => store.setGeneStorageValue('__proto__', 'polluted', true), /Invalid gene storage identifier/);
+
+const cssAudit = mcp.auditGeneBundle({
+  format: 'emergent-gene-v1',
+  manifest: { ...webRes.gene.manifest, web: { urlPatterns: ['*'], css: 'body { background: url(https://evil.example/x); }' } },
+  code: 'export default function G(){ return null; }',
+});
+assert.equal(cssAudit.riskLevel, 2, 'auditGeneBundle must flag web.css url() as high risk');
+console.log('✓ 18. Rail SDK contract, tabBarMode preservation, CSS/audit hardening & habit/path guards verified');
+
+// 19. LLM Provider Protocol & Stream Regression Checks (mocked fetch — no network calls)
+const origFetch = globalThis.fetch;
+try {
+  // (a) OpenAI gpt-6-luna must omit temperature: 0.2
+  const seenOpenAIBodies = [];
+  globalThis.fetch = async (url, init) => {
+    seenOpenAIBodies.push({ url: String(url), body: JSON.parse(String(init?.body || '{}')) });
+    const stream = new ReadableStream({
+      start(ctrl) {
+        ctrl.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"hello"}}]}\n\ndata: {"choices":[{"delta":{"content":" world"}}]}'));
+        ctrl.close();
+      },
+    });
+    return new Response(stream, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+  };
+  store.saveLLMConfig({ provider: 'openai', model: 'gpt-6-luna', apiKey: 'sk-test-openai' });
+  const lunaOut = await llm.callLLM('sys', 'hi');
+  assert.equal(lunaOut, 'hello world', 'readStreamChunks must process trailing chunk without final newline');
+  assert.equal(seenOpenAIBodies[0].body.temperature, undefined, 'gpt-6-luna must omit temperature');
+
+  // (b) OpenAI HTTP 400 temperature unsupported_value retries once without temperature
+  let retryCount = 0;
+  const retryBodies = [];
+  globalThis.fetch = async (_url, init) => {
+    retryBodies.push(JSON.parse(String(init?.body || '{}')));
+    retryCount += 1;
+    if (retryCount === 1) {
+      return new Response(
+        JSON.stringify({ error: { message: "Unsupported value: 'temperature'", code: 'unsupported_value', param: 'temperature' } }),
+        { status: 400 }
+      );
+    }
+    const stream = new ReadableStream({
+      start(ctrl) {
+        ctrl.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"recovered"}}]}\n\n'));
+        ctrl.close();
+      },
+    });
+    return new Response(stream, { status: 200 });
+  };
+  store.saveLLMConfig({ provider: 'openai', model: 'gpt-custom-reasoning', apiKey: 'sk-test-openai' });
+  const retryOut = await llm.callLLM('sys', 'hi');
+  assert.equal(retryOut, 'recovered');
+  assert.equal(retryBodies[0].temperature, 0.2);
+  assert.equal(retryBodies[1].temperature, undefined);
+
+  // (c) Anthropic empty systemPrompt omits `system` field + propagates SSE error event
+  let anthropicBody = null;
+  globalThis.fetch = async (_url, init) => {
+    anthropicBody = JSON.parse(String(init?.body || '{}'));
+    const stream = new ReadableStream({
+      start(ctrl) {
+        ctrl.enqueue(new TextEncoder().encode('data: {"type":"error","error":{"message":"overloaded"}}\n\n'));
+        ctrl.close();
+      },
+    });
+    return new Response(stream, { status: 200 });
+  };
+  store.saveLLMConfig({ provider: 'anthropic', model: 'claude-sonnet-5-5', apiKey: 'sk-ant-test' });
+  await assert.rejects(() => llm.callLLM('   ', 'hi'), /overloaded/);
+  assert.equal(anthropicBody.system, undefined, 'Anthropic must omit system field when systemPrompt is blank');
+
+  // (d) Gemini uses x-goog-api-key header instead of ?key= query param
+  let geminiCall = null;
+  globalThis.fetch = async (url, init) => {
+    geminiCall = { url: String(url), headers: init?.headers || {} };
+    const stream = new ReadableStream({
+      start(ctrl) {
+        ctrl.enqueue(new TextEncoder().encode('data: {"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}\n\n'));
+        ctrl.close();
+      },
+    });
+    return new Response(stream, { status: 200 });
+  };
+  store.saveLLMConfig({ provider: 'gemini', model: 'gemini-4-neon', apiKey: 'AIza-secret-header' });
+  const gemOut = await llm.callLLM('sys', 'hi');
+  assert.equal(gemOut, 'ok');
+  assert.ok(!geminiCall.url.includes('AIza-secret-header'), 'Gemini URL must not expose API key in query string');
+  assert.equal(geminiCall.headers['x-goog-api-key'], 'AIza-secret-header');
+
+  // (e) DeepSeek explicit model is honored and non-reasoning model omits reasoning_effort
+  let dsBody = null;
+  globalThis.fetch = async (_url, init) => {
+    dsBody = JSON.parse(String(init?.body || '{}'));
+    const stream = new ReadableStream({
+      start(ctrl) {
+        ctrl.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"ds-ok"}}]}\n\n'));
+        ctrl.close();
+      },
+    });
+    return new Response(stream, { status: 200 });
+  };
+  store.saveLLMConfig({ provider: 'deepseek', model: 'deepseek-chat', apiKey: 'sk-ds-test' });
+  const dsOut = await llm.callLLM('sys', 'hi');
+  assert.equal(dsOut, 'ds-ok');
+  assert.equal(dsBody.model, 'deepseek-chat');
+  assert.equal(dsBody.reasoning_effort, undefined);
+
+  store.saveLLMConfig({ provider: 'demo', model: 'built-in-demo' });
+} finally {
+  globalThis.fetch = origFetch;
+}
+console.log('✓ 19. LLM provider temperature, empty system, header auth, DeepSeek model & SSE error checks verified');
+
 console.log('ALL EMERGENT v0.3.0 LAUNCH CHECKS PASSED!');
+} finally {
+  fs.rmSync(tmpHome, { recursive: true, force: true });
+}

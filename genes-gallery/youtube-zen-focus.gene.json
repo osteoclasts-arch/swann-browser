@@ -15,7 +15,7 @@
     "slots": { "mount": "overlay" },
     "web": {
       "urlPatterns": ["*://*.youtube.com/*"],
-      "css": "ytd-reel-shelf-renderer, ytd-rich-shelf-renderer[is-shorts], a[title='Shorts'], #related { display: none !important; }"
+      "css": "ytd-reel-shelf-renderer, ytd-rich-shelf-renderer[is-shorts], ytd-rich-section-renderer, a[title='Shorts'], #related, #secondary, #secondary-inner, #comments, .ytp-ce-element, .ytp-endscreen-content { display: none !important; }\nytd-watch-flexy #columns { justify-content: center !important; }\nytd-watch-flexy #primary { max-width: 1280px !important; width: 100% !important; margin: 0 auto !important; padding-right: 0 !important; }"
     },
     "permissions": ["web:modify"],
     "riskLevel": 1,

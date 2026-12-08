@@ -123,45 +123,61 @@ const CAPTURE_SITE_SCRIPT = `(async () => {
     }
   } catch {}
 
-  // 6. Collect inline & same-origin JS bundles for REA static analysis
+  // 6. Collect inline, same-origin & CORS-accessible external JS bundles for REA static analysis
+  const MAX_SCRIPTS = 6;
+  const MAX_TOTAL_BYTES = 420000;
   const scripts = [];
+  const usedNames = new Set();
+  let totalBytes = 0;
   let inlineIdx = 0;
   for (const s of document.querySelectorAll('script:not([src])')) {
     const type = (s.getAttribute('type') || '').toLowerCase();
     if (type && !type.includes('javascript') && type !== 'module') continue;
     const txt = (s.textContent || '').trim();
     if (txt.length < 40) continue;
-    scripts.push({
-      name: 'inline-' + (++inlineIdx) + '.js',
-      content: txt.slice(0, 60000),
-    });
-    if (scripts.length >= 5) break;
+    const content = txt.slice(0, 60000);
+    if (totalBytes + content.length > MAX_TOTAL_BYTES) break;
+    const name = 'inline-' + (++inlineIdx) + '.js';
+    usedNames.add(name);
+    scripts.push({ name, content });
+    totalBytes += content.length;
+    if (scripts.length >= 3) break;
   }
 
   const sameOriginUrls = [];
+  const externalUrls = [];
+  const seenUrls = new Set();
   for (const s of document.querySelectorAll('script[src]')) {
     try {
       const u = new URL(s.src, location.href);
-      if (u.origin === location.origin && !sameOriginUrls.includes(u.href)) {
-        sameOriginUrls.push(u.href);
+      if ((u.protocol === 'https:' || u.protocol === 'http:') && !seenUrls.has(u.href)) {
+        seenUrls.add(u.href);
+        if (u.origin === location.origin) sameOriginUrls.push(u.href);
+        else externalUrls.push(u.href);
       }
     } catch {}
-    if (sameOriginUrls.length >= 4) break;
   }
+  const candidateUrls = sameOriginUrls.concat(externalUrls).slice(0, 12);
 
-  for (let i = 0; i < sameOriginUrls.length; i++) {
-    const srcUrl = sameOriginUrls[i];
+  for (let i = 0; i < candidateUrls.length && scripts.length < MAX_SCRIPTS && totalBytes < MAX_TOTAL_BYTES; i++) {
+    const srcUrl = candidateUrls[i];
     try {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 2500);
-      const res = await fetch(srcUrl, { credentials: 'omit', signal: controller.signal });
+      const res = await fetch(srcUrl, { credentials: 'omit', mode: 'cors', signal: controller.signal });
       clearTimeout(timer);
       if (res.ok) {
         const txt = await res.text();
         if (txt.trim().length > 40) {
+          const budget = Math.min(120000, MAX_TOTAL_BYTES - totalBytes);
+          if (budget <= 40) break;
           const base = srcUrl.split('/').pop()?.split('?')[0]?.replace(/[^a-zA-Z0-9._-]/g, '_') || ('bundle-' + (i + 1) + '.js');
-          const finalName = base.endsWith('.js') || base.endsWith('.mjs') ? base : base + '.js';
-          scripts.push({ name: finalName, content: txt.slice(0, 120000) });
+          let finalName = base.endsWith('.js') || base.endsWith('.mjs') ? base : base + '.js';
+          if (usedNames.has(finalName)) finalName = (i + 1) + '-' + finalName;
+          usedNames.add(finalName);
+          const content = txt.slice(0, budget);
+          scripts.push({ name: finalName, content });
+          totalBytes += content.length;
         }
       }
     } catch {}
@@ -236,6 +252,9 @@ export async function deconstructSiteWithRea(
 
   const captured = (await wc.executeJavaScript(CAPTURE_SITE_SCRIPT, true)) as RawPageCapture;
   const targetUrl = captured.url || fallbackUrl;
+  if (isSensitiveDomain(targetUrl, getBlockedDomains())) {
+    throw new Error('민감 도메인(금융/인증 또는 제외 설정된 페이지)은 프라이버시 보호를 위해 자동 분해가 차단되어 있습니다.');
+  }
 
   let captureDir: string | undefined;
   let reaUsed = false;
@@ -292,7 +311,7 @@ export async function deconstructSiteWithRea(
       reaNote = `REA MCP 연결 생략 (${err instanceof Error ? err.message : String(err)}) — DOM/스크립트 블루프린트로 계속 진행합니다.`;
     }
   } else {
-    reaNote = '동일 출처 JS 번들이 없어 DOM/UI/API 구조 블루프린트 기반으로 분해했습니다.';
+    reaNote = '캡처 가능한 JS 번들이 없어 DOM/UI/API 구조 블루프린트 기반으로 분해했습니다.';
   }
 
   return {

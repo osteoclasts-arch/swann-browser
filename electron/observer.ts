@@ -114,10 +114,10 @@ export function computeProactiveSuggestions(input: ObserverInput): ProactiveSugg
     const [host, meta] = frequent;
     pushIfNew({
       id: `proactive-repeat-${host}`,
-      badge: '로컬 히스토리 학습',
-      title: `${host}에 ${meta.visits}번 방문하셨어요`,
-      description: `자주 쓰는 ${host}의 불필요한 요소를 줄이고 읽기/작업 집중 UI로 개조하는 Web Gene을 만들어볼까요?`,
-      prompt: `${host} 사이트에서 방해 요소를 숨기고 집중 모드로 개조하는 Web Gene 만들어줘`,
+      badge: host,
+      title: `${host} 자주 방문하시는 사이트예요`,
+      description: `${host}의 방해 요소를 줄이고 본문·작업 영역을 넓히는 집중 모드를 적용할 수 있습니다.`,
+      prompt: `${host} 사이트에서 방해되는 사이드바·배너 컨테이너까지 숨기고 본문 영역을 넓혀 가운데 정렬하는 집중 모드 Web Gene 만들어줘`,
       targetSlot: 'overlay',
       reason: 'frequent-domain',
     });
@@ -127,10 +127,10 @@ export function computeProactiveSuggestions(input: ObserverInput): ProactiveSugg
   if (activeTab && /youtube\.com/i.test(activeTab.url) && !geneIds.has('youtube-zen-web-gene')) {
     pushIfNew({
       id: 'proactive-youtube-zen',
-      badge: '능동 제안 · Web Gene',
-      title: '유튜브 쇼츠·추천 피드를 숨길까요?',
-      description: '영상에만 집중할 수 있도록 유튜브 화면을 실시간 개조하는 Web Gene을 바로 붙일 수 있어요.',
-      prompt: '유튜브 쇼츠와 추천 피드 숨기는 집중 모드 Web Gene 만들어줘',
+      badge: 'YouTube',
+      title: '유튜브 집중 모드를 켤까요?',
+      description: '쇼츠·추천 사이드바(#secondary)·댓글을 숨기고 영상 플레이어를 가운데로 넓혀줍니다.',
+      prompt: '유튜브 쇼츠, 댓글, 우측 추천 사이드바(#related, #secondary)를 완전히 숨기고 메인 영상(#primary)을 가운데 넓게 정렬하는 집중 모드 Web Gene 만들어줘',
       reason: 'active-site',
     });
   }
@@ -139,10 +139,10 @@ export function computeProactiveSuggestions(input: ObserverInput): ProactiveSugg
   if (tabs.length >= 6 && !geneIds.has('vertical-project-tabs')) {
     pushIfNew({
       id: 'proactive-vertical-tabs',
-      badge: '능동 제안 · UI 진화',
-      title: `열린 탭이 ${tabs.length}개예요. 수직 탭바로 정리할까요?`,
-      description: '프로젝트별로 자동 분류되는 리퀴드 글래스 수직 탭바를 재시작 없이 즉시 붙여드릴게요.',
-      prompt: '탭이 너무 많아. 왼쪽에 프로젝트별로 자동 분류되는 수직 탭바 만들어줘',
+      badge: '탭 정리',
+      title: `열린 탭 ${tabs.length}개를 프로젝트별로 묶을까요?`,
+      description: '도메인·주제별로 자동 분류되는 좌측 수직 탭바(접기 지원)로 전환합니다.',
+      prompt: '왼쪽에 프로젝트별로 자동 분류되고 접기 버튼으로 완전히 숨길 수 있는 수직 탭바 만들어줘',
       targetSlot: 'left-rail',
       reason: 'tab-clutter',
     });
@@ -187,9 +187,21 @@ export async function getProactiveSuggestionsWithAI(
   lastAiObserverRunAt = Date.now();
 
   try {
+    const tabSummaries = safeTabs.slice(0, 12).map((t) => ({
+      title: (t.title || '').slice(0, 60),
+      host: safeHost(t.url),
+      active: t.id === input.activeTabId,
+    }));
     const raw = await callLLM(
-      'You are the Proactive Observer Agent inside Swann Browser. Given open tab domains and installed Genes, suggest ONE concise, practical browser Gene (UI or Web Gene) that saves the user time. Return ONLY JSON: {"id":"proactive-ai-slug","title":"<=28 chars Korean title","description":"<=70 chars Korean description","prompt":"clear Korean prompt to build this Gene","targetSlot":"left-rail"|"right-rail"|"bottom-bar"|"overlay"}',
-      `Open domains: ${JSON.stringify(domains.slice(0, 10))}\nInstalled Gene IDs: ${JSON.stringify(input.genes.map((g) => g.manifest.id))}`
+      `You are the Proactive Observer inside Swann Browser — a calm, distraction-free, swann.kr-styled browser.
+Analyze the user's ACTUAL current task from their open tab titles, hosts, and active tab, and suggest ONE genuinely useful, high-leverage Gene that removes real workflow friction or improves focus.
+Rules:
+- NO AI-slop novelty widgets (no random motivational quotes, no redundant clocks/counters, no buzzword copy).
+- Understand the user's real goal (e.g., comparing docs/papers, focused reading/watching without sidebars, automating a repetitive multi-tab flow).
+- Write natural, concise Korean without hype.
+- Make "prompt" specific about the end-to-end layout/behavior outcome (e.g. hiding outer sidebar containers and re-centering content, or collapsing rails cleanly).
+Return ONLY JSON: {"id":"proactive-ai-slug","title":"<=28 chars Korean title","description":"<=70 chars Korean description","prompt":"clear outcome-oriented Korean prompt to build this Gene","targetSlot":"left-rail"|"right-rail"|"bottom-bar"|"overlay"}`,
+      `Open tabs: ${JSON.stringify(tabSummaries)}\nInstalled Gene IDs: ${JSON.stringify(input.genes.map((g) => g.manifest.id))}`
     );
     const s = raw.indexOf('{');
     const e = raw.lastIndexOf('}');
@@ -198,7 +210,7 @@ export async function getProactiveSuggestionsWithAI(
     if (!parsed.title || !parsed.prompt) return [];
     const suggestion: ProactiveSuggestion = {
       id: parsed.id || `proactive-ai-${fingerprint.slice(0, 16)}`,
-      badge: 'AI 능동 제안',
+      badge: '제안',
       title: parsed.title,
       description: parsed.description || '현재 브라우징 패턴을 분석해 맞춤 기능을 제안했습니다.',
       prompt: parsed.prompt,
