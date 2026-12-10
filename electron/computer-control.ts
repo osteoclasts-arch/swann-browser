@@ -197,10 +197,10 @@ async function snap(region?: ScreenRegion): Promise<ScreenShot> {
       notifyMacSetupNeeded();
       throw new Error('화면을 캡처하지 못했어요. 시스템 설정 → 개인정보 보호 및 보안 → 화면 및 시스템 오디오 녹음에서 Swann Browser를 켜고 다시 열어 주세요.');
     }
-    const maxW = region ? 1280 : 1024;
+    const maxW = region ? 1152 : 840;
     const small = img.getSize().width > maxW ? img.resize({ width: maxW, quality: 'good' }) : img;
     const { width, height } = small.getSize();
-    const b64 = small.toJPEG(region ? 80 : 72).toString('base64');
+    const b64 = small.toJPEG(region ? 76 : 68).toString('base64');
     const shot: ScreenShot = { base64: b64, width, height, region: r };
     setScreenOverride(shot);
     if (!region) lastScreenBase64 = b64;
@@ -371,7 +371,7 @@ export const COMPUTER_MCP_TOOLS: McpToolInfo[] = [
   tool('computer_running_apps', '현재 맥에서 켜져 있는 일반 앱 목록과 지금 맨 앞(활성) 앱·숨김 여부를 셸 승인 없이 바로 조회한다. 맥에 켜진 앱 확인 요청에 바로 쓴다.', {}),
   tool('computer_app_windows', '특정 앱(또는 전체 맥)의 열려 있는 모든 창 목록(창 제목·wid·위치·크기)을 즉시 조회한다. 카카오톡 열린 채팅방, 브라우저/편집기 여러 창을 놓치지 않고 찾을 때 먼저 쓴다.', { app: { type: 'string', description: '앱 이름(비우면 모든 일반 앱의 열린 창 조회, 예: KakaoTalk, Antigravity, Safari)' } }),
   tool('computer_app_menu', '모든 macOS 앱의 상단 메뉴바 명령과 단축키를 한 번에 조회하거나, menuPath/item을 지정해 해당 메뉴 항목을 좌표 없이 즉시 실행한다(예: ["파일","내보내기..."] 또는 item:"새 메모").', { app: { type: 'string', description: '대상 앱 이름(예: Notes, Preview, Slack, Notion, Figma)' }, menuPath: { type: 'array', items: { type: 'string' }, description: '실행할 메뉴 경로(예: ["파일", "새 창"] 또는 ["File", "Export..."]). 비우면 전체 메뉴·단축키 목록을 조회한다' }, item: { type: 'string', description: '실행할 메뉴 항목 이름 일부(menuPath 대신 단독 지정 가능)' }, step: { type: 'string' } }, ['app']),
-  tool('computer_app_act', '모든 macOS 앱에서 픽셀 좌표를 추측하지 않고 시맨틱 UI 동작을 1턴에 실행한다: focus_window(특정 창 앞으로), read_text(창 내 모든 텍스트 즉시 추출), click_element(버튼/탭/행 이름 매칭 클릭·더블클릭), fill_and_submit(입력칸 자동 탐색→한글 붙여넣기→검증→선택적 Return). background=true면 완료 직후 사용자가 쓰던 앱으로 복원한다.', { app: { type: 'string', description: '대상 앱 이름' }, action: { type: 'string', enum: ['focus_window', 'read_text', 'click_element', 'fill_and_submit'], description: '실행할 시맨틱 동작' }, windowTitle: { type: 'string', description: '특정 창 제목 일부(여러 창이 열려 있을 때 지정)' }, label: { type: 'string', description: 'click_element/fill_and_submit 대상 요소의 이름·설명·placeholder 일부' }, role: { type: 'string', description: '선택적 접근성 역할 필터(예: AXButton, AXRow, AXTextField, AXTextArea)' }, text: { type: 'string', description: 'fill_and_submit 시 입력할 텍스트(한글 가능)' }, submit: { type: 'boolean', description: 'fill_and_submit 입력 후 Return 전송 여부' }, clearFirst: { type: 'boolean', description: 'fill_and_submit 시 기존 내용 Cmd+A 삭제 후 입력' }, double: { type: 'boolean', description: 'click_element 시 더블클릭 여부(목록 행 열기 등)' }, background: { type: 'boolean', description: 'true면 동작 직후 사용자가 쓰던 이전 앱으로 포커스 복원' }, step: { type: 'string' } }, ['app', 'action']),
+  tool('computer_app_act', '모든 macOS 앱에서 픽셀 좌표를 추측하지 않고 시맨틱 UI 동작을 1턴에 실행한다: quick_jump(Cmd+K/P/F 빠른 검색창 열어 대상 이름으로 즉시 이동), focus_window(특정 창 앞으로), read_text(창 내 모든 텍스트 즉시 추출), click_element(보이는 버튼/탭/행 이름 매칭 클릭·더블클릭), fill_and_submit(입력칸 자동 탐색→한글 붙여넣기→검증→선택적 Return). background=true면 완료 직후 사용자가 쓰던 앱으로 복원한다.', { app: { type: 'string', description: '대상 앱 이름' }, action: { type: 'string', enum: ['quick_jump', 'focus_window', 'read_text', 'click_element', 'fill_and_submit'], description: '실행할 시맨틱 동작' }, windowTitle: { type: 'string', description: '특정 창 제목 일부(여러 창이 열려 있을 때 지정)' }, label: { type: 'string', description: 'click_element/fill_and_submit 대상 요소의 이름·설명·placeholder 일부' }, role: { type: 'string', description: '선택적 접근성 역할 필터(예: AXButton, AXRow, AXTextField, AXTextArea)' }, text: { type: 'string', description: 'fill_and_submit 또는 quick_jump 시 입력할 텍스트/검색어(한글 가능)' }, shortcutKey: { type: 'string', description: 'quick_jump 단축키 문자(기본 "k", 노션은 "p", 일반 검색은 "f", 옵시디언은 "o")' }, submit: { type: 'boolean', description: 'fill_and_submit/quick_jump 입력 후 Return 확정 여부' }, clearFirst: { type: 'boolean', description: 'fill_and_submit 시 기존 내용 Cmd+A 삭제 후 입력' }, double: { type: 'boolean', description: 'click_element 시 더블클릭 여부(목록 행 열기 등)' }, background: { type: 'boolean', description: 'true면 동작 직후 사용자가 쓰던 이전 앱으로 포커스 복원' }, step: { type: 'string' } }, ['app', 'action']),
   tool('computer_kakaotalk', 'macOS 카카오톡 전용 고속·정밀 제어 도구. 이미 열려 있는 채팅방 창을 우선 탐지하고, 닫혀 있으면 채팅 검색으로 열어 입력창(AXTextArea)에 한글 메시지를 붙여넣고 전송 완료(입력창 비움)까지 1회 호출로 확실히 검증한다. background=true면 전송 직후 사용자가 쓰던 앱으로 포커스를 복원한다.', { action: { type: 'string', enum: ['list_windows', 'send', 'open_room', 'read'], description: 'list_windows(열린 카톡 창/대화방 목록), send(메시지 전송), open_room(채팅방 열기+캡처), read(채팅방 최근 대화 텍스트+캡처)' }, target: { type: 'string', description: '받는 사람 또는 채팅방 이름(예: 혐수, 조현수, 가족방). list_windows 외에는 필수' }, message: { type: 'string', description: 'action="send"일 때 보낼 메시지 본문' }, aliases: { type: 'array', items: { type: 'string' }, description: '같은 사람의 별명·대체 이름 목록(예: ["조현수", "혐수"])' }, background: { type: 'boolean', description: 'true면 전송 직후 사용자가 쓰던 앱으로 즉시 복원' }, step: { type: 'string', description: '화면 하단 단계 배지 문구' } }, ['action']),
   tool('computer_antigravity_threads', '맥의 Antigravity(안티그래비티) 앱에서 현재 작업 중이거나 최근 진행한 스레드(대화) 목록과 열린 창을 조회한다.', { limit: { type: 'number', description: '최대 스레드 수(기본 8)' } }),
   tool('computer_antigravity_run', 'Antigravity 에이전트를 백그라운드 헤드리스(agy -p --mode auto)로 실행해 사용자의 마우스·키보드·화면을 전혀 방해하지 않고 코딩·분석·스레드 이어쓰기를 완료한다.', { prompt: { type: 'string', description: 'Antigravity에 시킬 작업 내용' }, folder: { type: 'string', description: '작업할 맥 프로젝트 폴더 경로(예: ~/Documents/코딩/아이폰 ai)' }, conversationId: { type: 'string', description: '기존 스레드를 이어서 실행할 때 그 UUID(선택)' } }, ['prompt']),
@@ -1256,9 +1256,17 @@ async function runKakaoTalkTool(args: Record<string, unknown>): Promise<{ ok: bo
     const beforeWids = new Set(wins.map((w) => w.wid));
     emitCursor({ action: '카톡 검색', tool: 'app', clicking: false, step: stepLabel || `${searchNames[0]} 방 열기` });
 
+    let lastVisibleRows: string[] = [];
     for (const candidateName of searchNames) {
-      await runSwannAx(['kakaotalk-open', String(mainWin.pid)], candidateName, 10_000).catch(() => null);
-      await sleep(300);
+      const openRes = await runSwannAx<{ ok?: boolean; matched?: string; visibleRows?: string[] }>(
+        ['kakaotalk-open', String(mainWin.pid)],
+        candidateName,
+        10_000
+      ).catch(() => null);
+      if (Array.isArray(openRes?.visibleRows) && openRes.visibleRows.length > 0) {
+        lastVisibleRows = openRes.visibleRows;
+      }
+      await sleep(260);
       const afterWins = await listAppWindows('KakaoTalk');
       roomWin =
         afterWins.find((w) => !isMainKakaoWindow(w) && searchNames.some((n) => matchWindowTitle(w.title, n))) ||
@@ -1274,9 +1282,10 @@ async function runKakaoTalkTool(args: Record<string, unknown>): Promise<{ ok: bo
       await snapWindow(mainWin).catch(() => {});
       await restorePrevAppIfNeeded();
       const openNames = openRooms.map((w) => `"${w.title}"`).join(', ') || '없음';
+      const visNote = lastVisibleRows.length > 0 ? ` 검색 목록 상단 항목: [${lastVisibleRows.map((x) => `"${x}"`).join(', ')}].` : '';
       return {
         ok: false,
-        error: `카카오톡에서 '${searchNames.join(' / ')}' 채팅방을 찾지 못했어요. 현재 이미 열려 있는 채팅방: ${openNames}. 검색 화면을 캡처했으니 확인하거나, 정확한 채팅방 이름/별명을 computer_ask_phone으로 사용자에게 물어보세요.`,
+        error: `카카오톡에서 '${searchNames.join(' / ')}' 채팅방을 찾지 못했어요.${visNote} 이미 열려 있는 채팅방: ${openNames}. 정확한 채팅방 이름을 확인하거나 computer_ask_phone으로 사용자에게 물어보세요.`,
       };
     }
   }
@@ -1337,7 +1346,7 @@ async function runKakaoTalkTool(args: Record<string, unknown>): Promise<{ ok: bo
     afterLen?: number;
   }>(fillArgs, message, 10_000);
 
-  await sleep(200);
+  await sleep(160);
   await snapWindow(roomWin).catch(() => {});
   await restorePrevAppIfNeeded();
 
@@ -1353,8 +1362,13 @@ async function runKakaoTalkTool(args: Record<string, unknown>): Promise<{ ok: bo
       error: `'${roomWin.title}' 채팅방 입력창에 메시지가 입력되지 않았어요. 첨부된 채팅방 화면을 확인해 주세요.`,
     };
   }
-  const verifyNote = sendResult.clearedAfterEnter
-    ? '전송 확인 완료(입력창 비움 검증됨)'
+  const verifiedDone = Boolean(sendResult.clearedAfterEnter);
+  if (verifiedDone) {
+    // Live preview already updated for iPhone; clear vision override so final `done` turn runs fast text-only (~0.8s)!
+    setScreenOverride(null);
+  }
+  const verifyNote = verifiedDone
+    ? '전송 확인 완료(입력창 비움 검증됨) [완료 검증됨 — 추가 확인·스크린샷 불필요, 즉시 done 반환]'
     : '전송 완료(채팅방 화면 캡처 첨부됨)';
   return {
     ok: true,
@@ -1450,6 +1464,25 @@ async function runAppActTool(args: Record<string, unknown>): Promise<{ ok: boole
   const prevBundleId = background ? await getFrontmostBundleId() : '';
   const winFlags = ['--window', win.title, '--x', String(win.x), '--y', String(win.y)];
 
+  if (action === 'quick_jump') {
+    if (!text.trim()) return { ok: false, error: 'quick_jump에는 이동할 검색어(text)를 지정해 주세요.' };
+    const keyChar = (optStr(args.shortcutKey) || 'k').toLowerCase();
+    const keyMap: Record<string, number> = { k: 40, p: 35, f: 3, o: 31, t: 17, n: 45, l: 37 };
+    const code = keyMap[keyChar] ?? 40;
+    const confirmEnter = args.submit !== false;
+    emitCursor({ x: 0.5, y: 0.25, action: '빠른 이동', tool: 'app', clicking: false, step: stepTag });
+    const cliArgs = ['quick-jump', String(win.pid), ...winFlags, '--key-code', String(code), '--mods', 'command'];
+    if (confirmEnter) cliArgs.push('--confirm-enter');
+    if (background && prevBundleId) cliArgs.push('--restore-bundle', prevBundleId);
+    await runSwannAx(cliArgs, text.trim(), 8_000);
+    await sleep(220);
+    await snapWindow(win).catch(() => {});
+    return {
+      ok: true,
+      content: `'${win.owner}'에서 Cmd+${keyChar.toUpperCase()} 빠른 이동으로 "${text.trim()}"${confirmEnter ? ' 선택·이동 완료' : ' 검색 입력 완료'}(창 캡처 첨부됨).`,
+    };
+  }
+
   if (action === 'focus_window') {
     emitCursor({ x: 0.5, y: 0.5, action: '창 활성화', tool: 'app', clicking: false, step: stepTag });
     await runSwannAx(['focus-window', String(win.pid), ...winFlags], undefined, 6_000);
@@ -1508,12 +1541,14 @@ async function runAppActTool(args: Record<string, unknown>): Promise<{ ok: boole
       text,
       10_000
     );
-    await sleep(200);
+    await sleep(160);
     await snapWindow(win).catch(() => {});
     if (!res.ok) return { ok: false, error: res.error || '입력에 실패했어요.' };
+    const verified = Boolean(submit && res.clearedAfterEnter);
+    if (verified) setScreenOverride(null);
     return {
       ok: true,
-      content: `'${win.owner}'(${res.foundInput ? res.role : '현재 포커스 입력칸'})에 "${text.slice(0, 60)}" 입력${submit ? (res.clearedAfterEnter ? ' 및 전송 검증 완료' : ' 후 전송(Return)') : ''}을 완료했어요(창 캡처 첨부됨).`,
+      content: `'${win.owner}'(${res.foundInput ? res.role : '현재 포커스 입력칸'})에 "${text.slice(0, 60)}" 입력${submit ? (verified ? ' 및 전송 검증 완료 [완료 검증됨 — 추가 확인 불필요, 즉시 done 반환]' : ' 후 전송(Return)') : ''}을 완료했어요(창 캡처 첨부됨).`,
     };
   }
 
@@ -1533,10 +1568,10 @@ async function snapWindow(win: AppWindowInfo): Promise<ScreenShot> {
     if (img.isEmpty()) {
       throw new Error(`'${win.owner}' 백그라운드 창 캡처에 실패했어요(창이 최소화되어 있으면 일반 화면으로 확인해 주세요).`);
     }
-    const maxW = 1024;
+    const maxW = 840;
     const small = img.getSize().width > maxW ? img.resize({ width: maxW, quality: 'good' }) : img;
     const { width, height } = small.getSize();
-    const b64 = small.toJPEG(74).toString('base64');
+    const b64 = small.toJPEG(68).toString('base64');
     const shot: ScreenShot = {
       base64: b64,
       width,
@@ -1909,10 +1944,11 @@ export async function callComputerTool(
         const inBackground = args.background === true;
         if (!inBackground) lastWindowPreview = null;
         emitCursor({ action: inBackground ? '백그라운드 열기' : '앱 열기', tool: 'app', clicking: false, step: optStr(args.step) || appName });
+        const alreadyWins = await listAppWindows(appName).catch(() => [] as AppWindowInfo[]);
         const baseFlags = inBackground ? ['-g', '-a', appName] : ['-a', appName];
         const openArgs = targets.length > 0 ? [...baseFlags, '--', ...targets] : baseFlags;
         await execFileAsync('/usr/bin/open', openArgs, { timeout: 15_000 });
-        await sleep(750);
+        await sleep(alreadyWins.length > 0 && targets.length === 0 ? 180 : 650);
         const appWins = await listAppWindows(appName).catch(() => [] as AppWindowInfo[]);
         const winSummary = appWins.length > 0 ? ` 열린 창(${appWins.length}개): ${formatWindowListBrief(appWins)}` : '';
         if (args._noSnap !== true) {
@@ -2020,16 +2056,11 @@ export async function callComputerTool(
         const isRight = args.right === true;
         const clickAction = optStr(args.action) || (isRight ? '우클릭' : args.double ? '더블클릭' : '클릭');
         emitCursor({ x: norm.x, y: norm.y, action: clickAction, tool: isRight ? 'right_click' : 'click', clicking: true, step: optStr(args.step) });
-        const downT = isRight ? '$.kCGEventRightMouseDown' : '$.kCGEventLeftMouseDown';
-        const upT = isRight ? '$.kCGEventRightMouseUp' : '$.kCGEventLeftMouseUp';
-        const btn = isRight ? '1' : '0';
-        const js = `ObjC.import('CoreGraphics');
-          const p = { x: ${pt.x}, y: ${pt.y} };
-          const post = (t, n) => { const e = $.CGEventCreateMouseEvent(null, t, p, ${btn}); $.CGEventSetIntegerValueField(e, $.kCGMouseEventClickState, n); $.CGEventPost($.kCGHIDEventTap, e); };
-          post($.kCGEventMouseMoved, 0);
-          for (let n = 1; n <= ${args.double ? 2 : 1}; n++) { post(${downT}, n); post(${upT}, n); }`;
-        await execFileAsync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', js], { timeout: 10_000 });
-        await sleep(args._noSnap === true ? 180 : 320);
+        const cliArgs = ['click-pt', String(pt.x), String(pt.y)];
+        if (args.double) cliArgs.push('--double');
+        if (isRight) cliArgs.push('--right');
+        await runSwannAx(cliArgs, undefined, 6_000);
+        await sleep(args._noSnap === true ? 120 : 240);
         if (args._noSnap !== true) await snap();
         return { ok: true, content: `(${args.x}, ${args.y}) 을(를) 클릭했어요. 화면이 다음 단계에 첨부돼요.` };
       }
@@ -2041,31 +2072,15 @@ export async function callComputerTool(
         const n2 = toNormalized(p2);
         const steps = Math.min(40, Math.max(2, Math.round(Number(args.steps) || 12)));
         const holdMs = Math.min(1000, Math.max(0, Math.round(Number(args.holdMs) || 60)));
-        const flagMask = cgModifierMask(args.modifiers);
+        const mods = (Array.isArray(args.modifiers) ? args.modifiers : []).map((m) => String(m).toLowerCase()).filter((m) => MODS.has(m));
         const dragAction = optStr(args.action) || '드래그';
         const stepTag = optStr(args.step);
         emitCursor({ x: n1.x, y: n1.y, action: dragAction, tool: 'drag', clicking: true, step: stepTag });
-        const js = `ObjC.import('CoreGraphics');
-          const p1 = { x: ${p1.x}, y: ${p1.y} }, p2 = { x: ${p2.x}, y: ${p2.y} };
-          const flags = ${flagMask};
-          const post = (t, p, s) => {
-            const e = $.CGEventCreateMouseEvent(null, t, p, 0);
-            $.CGEventSetIntegerValueField(e, $.kCGMouseEventClickState, s);
-            if (flags) $.CGEventSetFlags(e, flags);
-            $.CGEventPost($.kCGHIDEventTap, e);
-          };
-          post($.kCGEventMouseMoved, p1, 0);
-          delay(0.03);
-          post($.kCGEventLeftMouseDown, p1, 1);
-          delay(${holdMs / 1000});
-          for (let i = 1; i <= ${steps}; i++) {
-            post($.kCGEventLeftMouseDragged, { x: p1.x + (p2.x - p1.x) * i / ${steps}, y: p1.y + (p2.y - p1.y) * i / ${steps} }, 1);
-            delay(0.018);
-          }
-          post($.kCGEventLeftMouseUp, p2, 1);`;
-        await execFileAsync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', js], { timeout: 15_000 });
+        const cliArgs = ['drag', String(p1.x), String(p1.y), String(p2.x), String(p2.y), '--steps', String(steps), '--hold', String(holdMs)];
+        if (mods.length > 0) cliArgs.push('--mods', mods.join(','));
+        await runSwannAx(cliArgs, undefined, 12_000);
         emitCursor({ x: n2.x, y: n2.y, action: dragAction, tool: 'drag', clicking: true, step: stepTag });
-        await sleep(args._noSnap === true ? 180 : 320);
+        await sleep(args._noSnap === true ? 140 : 260);
         if (args._noSnap !== true) await snap();
         return { ok: true, content: `(${args.x1}, ${args.y1}) → (${args.x2}, ${args.y2}) 드래그를 완료했어요. 화면이 다음 단계에 첨부돼요.` };
       }
@@ -2084,12 +2099,10 @@ export async function callComputerTool(
         } else {
           emitCursor({ action: '스크롤', tool: 'scroll', clicking: false, step: optStr(args.step) });
         }
-        const js = `ObjC.import('CoreGraphics');
-          ${pt ? `const m = $.CGEventCreateMouseEvent(null, $.kCGEventMouseMoved, { x: ${pt.x}, y: ${pt.y} }, 0); $.CGEventPost($.kCGHIDEventTap, m); delay(0.03);` : ''}
-          const s = $.CGEventCreateScrollWheelEvent(null, $.kCGScrollEventUnitLine, 2, ${dy}, ${dx});
-          $.CGEventPost($.kCGHIDEventTap, s);`;
-        await execFileAsync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', js], { timeout: 10_000 });
-        await sleep(args._noSnap === true ? 150 : 250);
+        const cliArgs = ['scroll', '--dx', String(dx), '--dy', String(dy)];
+        if (pt) cliArgs.push('--x', String(pt.x), '--y', String(pt.y));
+        await runSwannAx(cliArgs, undefined, 6_000);
+        await sleep(args._noSnap === true ? 120 : 220);
         if (args._noSnap !== true) await snap();
         return { ok: true, content: `${dir} 방향으로 스크롤했어요. 화면이 다음 단계에 첨부돼요.` };
       }

@@ -1117,7 +1117,11 @@ async function runLoop(
     let plan!: PlannedAgentAction;
     let parseErr = '';
     const useOpusForStep =
-      hasFastRelayVision && (isMacControlGoal || consecutiveRepeats >= 1 || consecutiveReadOnlySteps >= 2 || lastStepFailed);
+      hasFastRelayVision &&
+      (consecutiveRepeats >= 1 ||
+        consecutiveReadOnlySteps >= 1 ||
+        lastStepFailed ||
+        (isMacControlGoal && Boolean(screenShot) && stepNum >= 3));
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
         const chosenModel = hasFastRelayVision
@@ -1517,6 +1521,10 @@ async function runLoop(
           'computer_scroll',
           'computer_open_app',
           'computer_screenshot',
+          'computer_app_act',
+          'computer_app_menu',
+          'computer_app_windows',
+          'computer_kakaotalk',
         ]);
         const batchSteps = plan.steps.slice(0, 5);
         for (let bi = 0; bi < batchSteps.length; bi++) {

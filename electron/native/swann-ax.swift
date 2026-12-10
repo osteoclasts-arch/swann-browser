@@ -3,8 +3,10 @@ import ApplicationServices
 import CoreGraphics
 import Foundation
 
-// swann-ax: Native macOS Accessibility (AXUIElement) + CoreGraphics helper for Swann Browser.
-// Runs 50x-100x faster than System Events JXA, never times out on large tables, and never triggers Automation TCC dialogs.
+// swann-ax: Native macOS Accessibility (AXUIElement) + CoreGraphics engine for Swann Browser.
+// - Visible-row-only traversal for AXTable/AXOutline (never wastes time or misclicks off-screen rows)
+// - Window-bounds clipping on every click target (prevents clicking wrong windows or clipped areas)
+// - Fast native CGEvent input (click-pt, drag, scroll, key, paste, fill, quick-jump, kakaotalk-open)
 
 func outJSON(_ obj: Any) -> Never {
     if let data = try? JSONSerialization.data(withJSONObject: obj, options: []),
@@ -75,6 +77,26 @@ func axSize(_ el: AXUIElement) -> CGSize? {
     return nil
 }
 
+func axFrame(_ el: AXUIElement) -> CGRect? {
+    guard let p = axPoint(el), let s = axSize(el), s.width > 0, s.height > 0 else { return nil }
+    return CGRect(origin: p, size: s)
+}
+
+/// Returns visible children only for AXTable/AXOutline so 10,000 off-screen rows are never walked or clicked!
+func axVisibleChildren(_ el: AXUIElement, role: String? = nil) -> [AXUIElement] {
+    let r = role ?? axRole(el)
+    if r == "AXTable" || r == "AXOutline" {
+        if let vis = axCopyAttr(el, kAXVisibleRowsAttribute as String) as? [AXUIElement], !vis.isEmpty {
+            return vis
+        }
+        if let rows = axCopyAttr(el, kAXRowsAttribute as String) as? [AXUIElement], !rows.isEmpty {
+            return Array(rows.prefix(25))
+        }
+    }
+    guard let arr = axCopyAttr(el, kAXChildrenAttribute as String) as? [AXUIElement] else { return [] }
+    return arr
+}
+
 func axChildren(_ el: AXUIElement) -> [AXUIElement] {
     guard let arr = axCopyAttr(el, kAXChildrenAttribute as String) as? [AXUIElement] else { return [] }
     return arr
@@ -94,6 +116,12 @@ func axValueStr(_ el: AXUIElement) -> String {
     return ""
 }
 func axPlaceholder(_ el: AXUIElement) -> String { axString(el, kAXPlaceholderValueAttribute as String) }
+
+func pointInside(_ pt: CGPoint, _ rect: CGRect?, inset: CGFloat = 2) -> Bool {
+    guard let r = rect else { return true }
+    let inner = r.insetBy(dx: min(inset, r.width / 4), dy: min(inset, r.height / 4))
+    return inner.contains(pt)
+}
 
 func findTargetWindow(_ app: AXUIElement, wantTitle: String?, wantX: Double?, wantY: Double?) -> AXUIElement? {
     let wins = axWindows(app)
@@ -135,13 +163,30 @@ func activateBundle(_ bundleId: String) {
     }
 }
 
-func raiseWindow(_ win: AXUIElement) {
+func raiseWindow(_ win: AXUIElement, clickTitlebar: Bool = false) {
     AXUIElementPerformAction(win, kAXRaiseAction as CFString)
     AXUIElementSetAttributeValue(win, kAXMainAttribute as CFString, kCFBooleanTrue)
     AXUIElementSetAttributeValue(win, kAXFocusedAttribute as CFString, kCFBooleanTrue)
+    if clickTitlebar, let f = axFrame(win), f.width > 120, f.height > 80 {
+        // Clicking the safe empty middle of the titlebar makes this exact window key without triggering traffic lights or buttons
+        let pt = CGPoint(x: round(f.minX + f.width * 0.52), y: round(f.minY + 14))
+        postClick(pt: pt, clicks: 1)
+        usleep(70_000)
+    }
 }
 
 // MARK: - CGEvent Input Helpers
+
+func parseModFlags(_ csv: String?) -> CGEventFlags {
+    var flags: CGEventFlags = []
+    for m in (csv ?? "").split(separator: ",").map({ $0.trimmingCharacters(in: .whitespaces).lowercased() }) {
+        if m == "command" { flags.insert(.maskCommand) }
+        else if m == "shift" { flags.insert(.maskShift) }
+        else if m == "option" { flags.insert(.maskAlternate) }
+        else if m == "control" { flags.insert(.maskControl) }
+    }
+    return flags
+}
 
 func postKey(code: CGKeyCode, flags: CGEventFlags = []) {
     let src = CGEventSource(stateID: .hidSystemState)
@@ -152,7 +197,7 @@ func postKey(code: CGKeyCode, flags: CGEventFlags = []) {
             up.flags = flags
         }
         down.post(tap: .cghidEventTap)
-        usleep(25_000)
+        usleep(22_000)
         up.post(tap: .cghidEventTap)
     }
 }
@@ -164,7 +209,7 @@ func postClick(pt: CGPoint, clicks: Int = 1, right: Bool = false) {
     let upType: CGEventType = right ? .rightMouseUp : .leftMouseUp
     if let mv = CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: pt, mouseButton: .left) {
         mv.post(tap: .cghidEventTap)
-        usleep(20_000)
+        usleep(18_000)
     }
     for n in 1...max(1, clicks) {
         if let dn = CGEvent(mouseEventSource: src, mouseType: downType, mouseCursorPosition: pt, mouseButton: btn),
@@ -172,10 +217,44 @@ func postClick(pt: CGPoint, clicks: Int = 1, right: Bool = false) {
             dn.setIntegerValueField(.mouseEventClickState, value: Int64(n))
             up.setIntegerValueField(.mouseEventClickState, value: Int64(n))
             dn.post(tap: .cghidEventTap)
-            usleep(30_000)
+            usleep(28_000)
             up.post(tap: .cghidEventTap)
-            usleep(30_000)
+            usleep(28_000)
         }
+    }
+}
+
+func postDrag(p1: CGPoint, p2: CGPoint, steps: Int, holdMs: Int, flags: CGEventFlags) {
+    let src = CGEventSource(stateID: .hidSystemState)
+    let post = { (t: CGEventType, p: CGPoint, state: Int64) in
+        if let e = CGEvent(mouseEventSource: src, mouseType: t, mouseCursorPosition: p, mouseButton: .left) {
+            e.setIntegerValueField(.mouseEventClickState, value: state)
+            if !flags.isEmpty { e.flags = flags }
+            e.post(tap: .cghidEventTap)
+        }
+    }
+    post(.mouseMoved, p1, 0)
+    usleep(25_000)
+    post(.leftMouseDown, p1, 1)
+    usleep(useconds_t(max(0, holdMs) * 1000))
+    let n = max(2, min(40, steps))
+    for i in 1...n {
+        let ratio = CGFloat(i) / CGFloat(n)
+        let pt = CGPoint(x: p1.x + (p2.x - p1.x) * ratio, y: p1.y + (p2.y - p1.y) * ratio)
+        post(.leftMouseDragged, pt, 1)
+        usleep(15_000)
+    }
+    post(.leftMouseUp, p2, 1)
+}
+
+func postScroll(dx: Int32, dy: Int32, at pt: CGPoint?) {
+    let src = CGEventSource(stateID: .hidSystemState)
+    if let p = pt, let mv = CGEvent(mouseEventSource: src, mouseType: .mouseMoved, mouseCursorPosition: p, mouseButton: .left) {
+        mv.post(tap: .cghidEventTap)
+        usleep(20_000)
+    }
+    if let s = CGEvent(scrollWheelEvent2Source: src, units: .line, wheelCount: 2, wheel1: dy, wheel2: dx, wheel3: 0) {
+        s.post(tap: .cghidEventTap)
     }
 }
 
@@ -208,7 +287,7 @@ struct Args {
             let a = raw[i]
             if a.hasPrefix("--") {
                 let key = String(a.dropFirst(2))
-                if ["double", "right", "clear", "submit", "fallback-bottom", "include-menubar"].contains(key) {
+                if ["double", "right", "clear", "submit", "fallback-bottom", "include-menubar", "confirm-enter"].contains(key) {
                     bools.insert(key)
                     i += 1
                 } else if i + 1 < raw.count {
@@ -225,6 +304,7 @@ struct Args {
     }
 
     func int(_ idx: Int) -> Int32? { idx < positional.count ? Int32(positional[idx]) : nil }
+    func dbl(_ idx: Int) -> Double? { idx < positional.count ? Double(positional[idx]) : nil }
     func flagDouble(_ k: String) -> Double? { flags[k].flatMap { Double($0) } }
     func flagInt(_ k: String) -> Int? { flags[k].flatMap { Int($0) } }
 }
@@ -311,8 +391,8 @@ func cmdAxTree(_ a: Args) {
     var items: [[String: Any]] = []
     var visited = 0
 
-    func walk(_ el: AXUIElement, depth: Int, winTitle: String) {
-        if items.count >= maxItems || depth > maxDepth || visited > 1500 { return }
+    func walk(_ el: AXUIElement, depth: Int, winTitle: String, clipRect: CGRect?) {
+        if items.count >= maxItems || depth > maxDepth || visited > 1200 { return }
         visited += 1
         let role = axRole(el)
         let title = axTitle(el)
@@ -322,38 +402,45 @@ func cmdAxTree(_ a: Args) {
         let label = !title.isEmpty ? title : (!desc.isEmpty ? desc : (!val.isEmpty ? val : ph))
         let hay = "\(role) \(label) \(val) \(winTitle)".lowercased()
         let match = filterStr.isEmpty || hay.contains(filterStr)
-        if match, let p = axPoint(el), let s = axSize(el), s.width > 2, s.height > 2 {
-            let interactive = role.contains("Button") || role.contains("TextField") || role.contains("TextArea")
-                || role.contains("SearchField") || role.contains("CheckBox") || role.contains("RadioButton")
-                || role.contains("PopUpButton") || role.contains("MenuItem") || role.contains("Cell")
-                || role.contains("Row") || role.contains("Tab") || role.contains("Slider") || role.contains("Link")
-            if !label.isEmpty || interactive {
-                var obj: [String: Any] = [
-                    "role": role,
-                    "label": String(label.prefix(80)),
-                    "ptX": Int(round(p.x + s.width / 2)),
-                    "ptY": Int(round(p.y + s.height / 2)),
-                    "w": Int(round(s.width)),
-                    "h": Int(round(s.height)),
-                ]
-                if !winTitle.isEmpty { obj["win"] = winTitle }
-                if !val.isEmpty && val != label { obj["value"] = val }
-                items.append(obj)
+        let frame = axFrame(el)
+        let nextClip: CGRect? = (role == "AXScrollArea" && frame != nil)
+            ? (clipRect != nil ? clipRect!.intersection(frame!) : frame!)
+            : clipRect
+
+        if match, let f = frame, f.width > 2, f.height > 2 {
+            let center = CGPoint(x: round(f.midX), y: round(f.midY))
+            if pointInside(center, clipRect, inset: 1) {
+                let interactive = role.contains("Button") || role.contains("TextField") || role.contains("TextArea")
+                    || role.contains("SearchField") || role.contains("CheckBox") || role.contains("RadioButton")
+                    || role.contains("PopUpButton") || role.contains("MenuItem") || role.contains("Cell")
+                    || role.contains("Row") || role.contains("Tab") || role.contains("Slider") || role.contains("Link")
+                if !label.isEmpty || interactive {
+                    var obj: [String: Any] = [
+                        "role": role,
+                        "label": String(label.prefix(80)),
+                        "ptX": Int(center.x),
+                        "ptY": Int(center.y),
+                        "w": Int(round(f.width)),
+                        "h": Int(round(f.height)),
+                    ]
+                    if !winTitle.isEmpty { obj["win"] = winTitle }
+                    if !val.isEmpty && val != label { obj["value"] = val }
+                    items.append(obj)
+                }
             }
         }
-        for c in axChildren(el) {
-            if items.count >= maxItems || visited > 1500 { break }
-            walk(c, depth: depth + 1, winTitle: winTitle)
+        for c in axVisibleChildren(el, role: role) {
+            if items.count >= maxItems || visited > 1200 { break }
+            walk(c, depth: depth + 1, winTitle: winTitle, clipRect: nextClip)
         }
     }
 
     for (idx, w) in wins.enumerated() {
         let wt = axTitle(w).trimmingCharacters(in: .whitespacesAndNewlines)
-        let wp = axPoint(w) ?? .zero
-        let ws = axSize(w) ?? .zero
-        winList.append(["index": idx, "title": wt.isEmpty ? "(제목 없음)" : wt, "x": Int(wp.x), "y": Int(wp.y), "w": Int(ws.width), "h": Int(ws.height)])
+        let wf = axFrame(w)
+        winList.append(["index": idx, "title": wt.isEmpty ? "(제목 없음)" : wt, "x": Int(wf?.minX ?? 0), "y": Int(wf?.minY ?? 0), "w": Int(wf?.width ?? 0), "h": Int(wf?.height ?? 0)])
         if !winFilter.isEmpty && !titleMatches(wt, winFilter) { continue }
-        walk(w, depth: 0, winTitle: wt)
+        walk(w, depth: 0, winTitle: wt, clipRect: wf)
     }
     outJSON(["ok": true, "app": normNFC(appName), "windows": winList, "items": items])
 }
@@ -378,7 +465,7 @@ func cmdMenuList(_ a: Args) {
     let barItems = axChildren(barEl)
     var lines: [String] = []
     for (idx, bi) in barItems.enumerated() {
-        if idx == 0 { continue } // Apple menu
+        if idx == 0 { continue }
         let bName = axTitle(bi).trimmingCharacters(in: .whitespacesAndNewlines)
         if bName.isEmpty { continue }
         guard let menu = axChildren(bi).first else { continue }
@@ -473,7 +560,7 @@ func cmdReadText(_ a: Args) {
     var visited = 0
 
     func walk(_ el: AXUIElement, depth: Int) {
-        if visited > 1200 || out.count >= 80 || depth > 10 { return }
+        if visited > 900 || out.count >= 80 || depth > 10 { return }
         visited += 1
         let role = axRole(el)
         if role.contains("StaticText") || role.contains("TextArea") || role.contains("TextField") || role.contains("Heading") || role.contains("Link") {
@@ -486,8 +573,8 @@ func cmdReadText(_ a: Args) {
                 out.append(txt)
             }
         }
-        for c in axChildren(el) {
-            if out.count >= 80 || visited > 1200 { break }
+        for c in axVisibleChildren(el, role: role) {
+            if out.count >= 80 || visited > 900 { break }
             walk(c, depth: depth + 1)
         }
     }
@@ -498,10 +585,10 @@ func cmdReadText(_ a: Args) {
 func cmdFocusWindow(_ a: Args) {
     guard let pid = a.int(0) else { failJSON("pid required") }
     activateApp(pid: pid)
-    usleep(140_000)
+    usleep(130_000)
     let appEl = AXUIElementCreateApplication(pid)
     if let rw = findTargetWindow(appEl, wantTitle: a.flags["window"], wantX: a.flagDouble("x"), wantY: a.flagDouble("y")) {
-        raiseWindow(rw)
+        raiseWindow(rw, clickTitlebar: true)
         outJSON(["ok": true, "windowTitle": axTitle(rw)])
     }
     outJSON(["ok": true, "windowTitle": a.flags["window"] ?? ""])
@@ -519,6 +606,7 @@ func cmdClickElement(_ a: Args) {
     guard let rw = findTargetWindow(appEl, wantTitle: a.flags["window"], wantX: a.flagDouble("x"), wantY: a.flagDouble("y")) else {
         failJSON("대상 창을 찾지 못했어요.")
     }
+    let winFrame = axFrame(rw)
 
     var bestScore = -1
     var bestEl: AXUIElement? = nil
@@ -527,39 +615,48 @@ func cmdClickElement(_ a: Args) {
     var bestLbl = ""
     var visited = 0
 
-    func walk(_ el: AXUIElement, depth: Int) {
-        if visited > 1200 || depth > 9 { return }
+    func walk(_ el: AXUIElement, depth: Int, clipRect: CGRect?) {
+        if visited > 900 || depth > 9 { return }
         visited += 1
         let role = axRole(el)
-        if let p = axPoint(el), let s = axSize(el), s.width > 4, s.height > 4 {
-            let t = axTitle(el), d = axDesc(el), v = String(axValueStr(el).prefix(60))
-            let lbl = (!t.isEmpty ? t : (!d.isEmpty ? d : v)).trimmingCharacters(in: .whitespacesAndNewlines)
-            let low = lbl.lowercased()
-            let nl = normMatch(lbl)
-            let roleOk = wantRole.isEmpty || role.lowercased().contains(wantRole)
-            let labelOk = wantLabel.isEmpty || low.contains(wantLabel) || (!wantNorm.isEmpty && nl.contains(wantNorm))
-            if roleOk && labelOk && (!wantLabel.isEmpty || !wantRole.isEmpty) {
-                let exact = !wantLabel.isEmpty && (low == wantLabel || (!wantNorm.isEmpty && nl == wantNorm))
-                let interactiveBonus = (role.contains("Button") || role.contains("Tab") || role.contains("MenuItem") || role.contains("CheckBox") || role.contains("Link")) ? 15 : 0
-                let score = (exact ? 100 : 50) + interactiveBonus - min(40, lbl.count)
-                if score > bestScore {
-                    bestScore = score
-                    bestEl = el
-                    bestPt = CGPoint(x: round(p.x + s.width / 2), y: round(p.y + s.height / 2))
-                    bestRole = role
-                    bestLbl = lbl
+        let frame = axFrame(el)
+        let nextClip: CGRect? = (role == "AXScrollArea" && frame != nil)
+            ? (clipRect != nil ? clipRect!.intersection(frame!) : frame!)
+            : clipRect
+
+        if let f = frame, f.width > 4, f.height > 4 {
+            let center = CGPoint(x: round(f.midX), y: round(f.midY))
+            if pointInside(center, clipRect, inset: 2) {
+                let t = axTitle(el), d = axDesc(el), v = String(axValueStr(el).prefix(60))
+                let lbl = (!t.isEmpty ? t : (!d.isEmpty ? d : v)).trimmingCharacters(in: .whitespacesAndNewlines)
+                let low = lbl.lowercased()
+                let nl = normMatch(lbl)
+                let roleOk = wantRole.isEmpty || role.lowercased().contains(wantRole)
+                let labelOk = wantLabel.isEmpty || low.contains(wantLabel) || (!wantNorm.isEmpty && nl.contains(wantNorm))
+                if roleOk && labelOk && (!wantLabel.isEmpty || !wantRole.isEmpty) {
+                    let exact = !wantLabel.isEmpty && (low == wantLabel || (!wantNorm.isEmpty && nl == wantNorm))
+                    let interactiveBonus = (role.contains("Button") || role.contains("Tab") || role.contains("MenuItem") || role.contains("CheckBox") || role.contains("Link")) ? 15 : 0
+                    let topBonus = winFrame != nil ? max(0, 20 - Int((center.y - winFrame!.minY) / 35)) : 0
+                    let score = (exact ? 100 : 50) + interactiveBonus + topBonus - min(40, lbl.count)
+                    if score > bestScore {
+                        bestScore = score
+                        bestEl = el
+                        bestPt = center
+                        bestRole = role
+                        bestLbl = lbl
+                    }
                 }
             }
         }
-        for c in axChildren(el) {
-            if visited > 1200 { break }
-            walk(c, depth: depth + 1)
+        for c in axVisibleChildren(el, role: role) {
+            if visited > 900 { break }
+            walk(c, depth: depth + 1, clipRect: nextClip)
         }
     }
-    walk(rw, depth: 0)
+    walk(rw, depth: 0, clipRect: winFrame)
 
     guard let targetEl = bestEl else {
-        failJSON("창에서 일치하는 요소를 찾지 못했어요: \(wantLabel.isEmpty ? wantRole : wantLabel)")
+        failJSON("창에서 일치하는 보이는 요소를 찾지 못했어요: \(wantLabel.isEmpty ? wantRole : wantLabel)")
     }
 
     var via = ""
@@ -568,13 +665,13 @@ func cmdClickElement(_ a: Args) {
         via = "AXPress"
     } else {
         activateApp(pid: pid)
-        usleep(140_000)
+        usleep(130_000)
         raiseWindow(rw)
-        usleep(80_000)
+        usleep(70_000)
         postClick(pt: bestPt, clicks: isDouble ? 2 : 1)
         via = isDouble ? "HID-double" : "HID-click"
         if !restoreBundle.isEmpty {
-            usleep(180_000)
+            usleep(160_000)
             activateBundle(restoreBundle)
         }
     }
@@ -594,7 +691,7 @@ func cmdFill(_ a: Args) {
     let restoreBundle = a.flags["restore-bundle"] ?? ""
 
     activateApp(pid: pid)
-    usleep(150_000)
+    usleep(140_000)
 
     let appEl = AXUIElementCreateApplication(pid)
     guard let rw = findTargetWindow(appEl, wantTitle: a.flags["window"], wantX: a.flagDouble("x"), wantY: a.flagDouble("y")) else {
@@ -602,9 +699,9 @@ func cmdFill(_ a: Args) {
         failJSON("열려 있는 대상 창을 찾지 못했어요.")
     }
     raiseWindow(rw)
-    usleep(110_000)
+    usleep(100_000)
+    let winFrame = axFrame(rw)
 
-    // Fast native AX search for input field — SKIP AXTable/AXOutline/AXList so 10,000 chat bubbles take 0ms!
     var bestScore = -1
     var bestEl: AXUIElement? = nil
     var bestPt: CGPoint? = nil
@@ -620,16 +717,19 @@ func cmdFill(_ a: Args) {
         }
         let isInput = role == "AXTextArea" || role == "AXTextField" || role == "AXSearchField" || role == "AXComboBox"
         if isInput && (wantRole.isEmpty || role.lowercased().contains(wantRole)) {
-            if let p = axPoint(el), let s = axSize(el), s.width >= 40, s.height >= 14 {
-                let hay = "\(axTitle(el)) \(axDesc(el)) \(axPlaceholder(el))".lowercased()
-                if wantLabel.isEmpty || hay.contains(wantLabel) {
-                    let bottomScore = min(80, Int((p.y + s.height) / 15))
-                    let score = (wantLabel.isEmpty ? 0 : 120) + (role == "AXTextArea" ? 40 : 10) + bottomScore
-                    if score > bestScore {
-                        bestScore = score
-                        bestEl = el
-                        bestPt = CGPoint(x: round(p.x + s.width / 2), y: round(p.y + s.height / 2))
-                        bestRole = role
+            if let f = axFrame(el), f.width >= 40, f.height >= 14 {
+                let center = CGPoint(x: round(f.midX), y: round(f.midY))
+                if pointInside(center, winFrame, inset: 2) {
+                    let hay = "\(axTitle(el)) \(axDesc(el)) \(axPlaceholder(el))".lowercased()
+                    if wantLabel.isEmpty || hay.contains(wantLabel) {
+                        let bottomScore = min(80, Int(f.maxY / 15))
+                        let score = (wantLabel.isEmpty ? 0 : 120) + (role == "AXTextArea" ? 40 : 10) + bottomScore
+                        if score > bestScore {
+                            bestScore = score
+                            bestEl = el
+                            bestPt = center
+                            bestRole = role
+                        }
                     }
                 }
             }
@@ -641,8 +741,8 @@ func cmdFill(_ a: Args) {
     }
     findInput(rw, depth: 0)
 
-    if bestPt == nil && fallbackBottom, let wp = axPoint(rw), let ws = axSize(rw), ws.width > 100, ws.height > 100 {
-        bestPt = CGPoint(x: round(wp.x + ws.width * 0.45), y: round(wp.y + ws.height - 58))
+    if bestPt == nil && fallbackBottom, let f = winFrame, f.width > 100, f.height > 100 {
+        bestPt = CGPoint(x: round(f.minX + f.width * 0.45), y: round(f.maxY - 58))
     }
 
     let result: [String: Any] = withPreservedPasteboard(text) {
@@ -652,30 +752,28 @@ func cmdFill(_ a: Args) {
         if let el = bestEl {
             AXUIElementSetAttributeValue(el, kAXFocusedAttribute as CFString, kCFBooleanTrue)
         }
-        usleep(90_000)
+        usleep(85_000)
 
         if clearFirst {
-            postKey(code: 0, flags: .maskCommand) // Cmd+A
-            usleep(40_000)
-            postKey(code: 51) // Delete
-            usleep(40_000)
+            postKey(code: 0, flags: .maskCommand)
+            usleep(35_000)
+            postKey(code: 51)
+            usleep(35_000)
         }
 
-        // Paste via Cmd+V
         postKey(code: 9, flags: .maskCommand)
-        usleep(150_000)
+        usleep(140_000)
 
         var midVal = bestEl.map { axValueStr($0) } ?? ""
         if let el = bestEl, midVal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            // Direct AXValue fallback
             AXUIElementSetAttributeValue(el, kAXValueAttribute as CFString, text as CFTypeRef)
-            usleep(80_000)
+            usleep(75_000)
             midVal = axValueStr(el)
         }
 
         if doSubmit {
-            postKey(code: 36) // Return
-            usleep(240_000)
+            postKey(code: 36)
+            usleep(220_000)
         }
 
         let afterVal = bestEl.map { axValueStr($0) } ?? ""
@@ -692,10 +790,74 @@ func cmdFill(_ a: Args) {
     }
 
     if !restoreBundle.isEmpty {
-        usleep(100_000)
+        usleep(90_000)
         activateBundle(restoreBundle)
     }
     outJSON(result)
+}
+
+/// Universal 1-shot Quick Switcher (Cmd+K / Cmd+P / Cmd+F) for ANY macOS app (Slack, Discord, Telegram, Notion, Obsidian, VS Code, etc.)
+func cmdQuickJump(_ a: Args) {
+    guard let pid = a.int(0) else { failJSON("pid required") }
+    let query = readStdinString().trimmingCharacters(in: .whitespacesAndNewlines)
+    if query.isEmpty { failJSON("이동할 대상 검색어가 비어 있어요.") }
+
+    let keyCode = CGKeyCode(a.flagInt("key-code") ?? 40) // default 'k' (Cmd+K)
+    let mods = parseModFlags(a.flags["mods"] ?? "command")
+    let confirmEnter = a.bools.contains("confirm-enter")
+    let restoreBundle = a.flags["restore-bundle"] ?? ""
+
+    activateApp(pid: pid)
+    usleep(140_000)
+    let appEl = AXUIElementCreateApplication(pid)
+    if let rw = findTargetWindow(appEl, wantTitle: a.flags["window"], wantX: a.flagDouble("x"), wantY: a.flagDouble("y")) {
+        raiseWindow(rw, clickTitlebar: true)
+    }
+
+    withPreservedPasteboard(query) {
+        postKey(code: keyCode, flags: mods)
+        usleep(240_000)
+        postKey(code: 0, flags: .maskCommand) // Cmd+A
+        usleep(35_000)
+        postKey(code: 51) // Delete
+        usleep(35_000)
+        postKey(code: 9, flags: .maskCommand) // Cmd+V
+        usleep(380_000)
+        if confirmEnter {
+            postKey(code: 36) // Return
+            usleep(300_000)
+        }
+    }
+
+    if !restoreBundle.isEmpty {
+        usleep(100_000)
+        activateBundle(restoreBundle)
+    }
+    outJSON(["ok": true, "query": query, "confirmed": confirmEnter])
+}
+
+/// Extracts the primary title (topmost AXStaticText) and visible center of a row inside an AXTable.
+func extractRowTitle(_ row: AXUIElement) -> (title: String, allTexts: [String]) {
+    var texts: [(y: CGFloat, txt: String)] = []
+    var visited = 0
+    func walk(_ el: AXUIElement, depth: Int) {
+        if visited > 45 || depth > 5 { return }
+        visited += 1
+        let r = axRole(el)
+        if r == "AXStaticText" {
+            let raw = (!axValueStr(el).isEmpty ? axValueStr(el) : (!axTitle(el).isEmpty ? axTitle(el) : axDesc(el)))
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if !raw.isEmpty {
+                let y = axPoint(el)?.y ?? 99999
+                texts.append((y: y, txt: raw))
+            }
+        }
+        for c in axChildren(el) { walk(c, depth: depth + 1) }
+    }
+    walk(row, depth: 0)
+    texts.sort { $0.y < $1.y }
+    let list = texts.map { $0.txt }
+    return (title: list.first ?? "", allTexts: list)
 }
 
 func cmdKakaoOpen(_ a: Args) {
@@ -704,7 +866,7 @@ func cmdKakaoOpen(_ a: Args) {
     if targetName.isEmpty { failJSON("검색할 채팅방 이름이 비어 있어요.") }
 
     activateApp(pid: pid)
-    usleep(180_000)
+    usleep(160_000)
     let appEl = AXUIElementCreateApplication(pid)
     let wins = axWindows(appEl)
     let mainWin = wins.first(where: {
@@ -712,20 +874,22 @@ func cmdKakaoOpen(_ a: Args) {
         return t.isEmpty || t == "카카오톡" || t == "kakaotalk"
     }) ?? wins.first
     guard let mw = mainWin else { failJSON("카카오톡 메인 창을 찾지 못했어요.") }
-    raiseWindow(mw)
-    usleep(120_000)
+
+    // CRITICAL: Click safe middle of MAIN window's titlebar so Cmd+2 / Cmd+F NEVER land in an unrelated open chatroom!
+    raiseWindow(mw, clickTitlebar: true)
+    let mwFrame = axFrame(mw)
 
     let wantLow = normNFC(targetName).lowercased()
     let wantNorm = normMatch(targetName)
 
     let hitInfo: [String: Any] = withPreservedPasteboard(targetName) {
-        // Cmd+2 (채팅 탭) -> Cmd+F (검색)
+        // Cmd+2 (채팅 탭) -> Cmd+F (채팅방 검색)
         postKey(code: 19, flags: .maskCommand)
-        usleep(160_000)
+        usleep(150_000)
         postKey(code: 3, flags: .maskCommand)
         usleep(220_000)
 
-        // Focus search field (skipping AXTable!)
+        // Focus search field inside MAIN window (skipping AXTable!)
         var searchField: AXUIElement? = nil
         var v1 = 0
         func findField(_ el: AXUIElement, depth: Int) {
@@ -733,13 +897,18 @@ func cmdKakaoOpen(_ a: Args) {
             v1 += 1
             let r = axRole(el)
             if r == "AXTable" || r == "AXOutline" { return }
-            if r == "AXSearchField" || r == "AXTextField" { searchField = el; return }
+            if r == "AXSearchField" || r == "AXTextField" {
+                if let f = axFrame(el), pointInside(CGPoint(x: f.midX, y: f.midY), mwFrame) {
+                    searchField = el
+                    return
+                }
+            }
             for c in axChildren(el) { findField(c, depth: depth + 1) }
         }
         findField(mw, depth: 0)
         if let sf = searchField {
-            if let p = axPoint(sf), let s = axSize(sf), s.width > 10, s.height > 10 {
-                postClick(pt: CGPoint(x: p.x + s.width / 2, y: p.y + s.height / 2), clicks: 1)
+            if let f = axFrame(sf) {
+                postClick(pt: CGPoint(x: round(f.midX), y: round(f.midY)), clicks: 1)
             }
             AXUIElementSetAttributeValue(sf, kAXFocusedAttribute as CFString, kCFBooleanTrue)
             usleep(60_000)
@@ -747,55 +916,77 @@ func cmdKakaoOpen(_ a: Args) {
 
         // Cmd+A -> Delete -> Cmd+V
         postKey(code: 0, flags: .maskCommand)
-        usleep(40_000)
+        usleep(35_000)
         postKey(code: 51)
-        usleep(40_000)
+        usleep(35_000)
         postKey(code: 9, flags: .maskCommand)
-        usleep(520_000)
+        usleep(480_000)
 
-        // Scan search result rows below search bar
-        let mwY = Double(axPoint(mw)?.y ?? 0)
-        let minRowY = mwY + 100.0
-        var bestScore = -1
-        var bestPt: CGPoint? = nil
-        var bestLbl = ""
-        var v2 = 0
-        func scan(_ el: AXUIElement, depth: Int) {
-            if v2 > 800 || depth > 8 { return }
-            v2 += 1
+        // Locate visible rows inside MAIN window's AXTable(s) ONLY — never off-screen rows, never message previews beating room titles!
+        var visibleRows: [AXUIElement] = []
+        var vTable = 0
+        func findTables(_ el: AXUIElement, depth: Int) {
+            if vTable > 250 || depth > 7 { return }
+            vTable += 1
             let r = axRole(el)
-            if r != "AXTextField" && r != "AXSearchField",
-               let p = axPoint(el), let s = axSize(el),
-               s.width > 10, s.height > 8, Double(p.y) >= minRowY {
-                let lbl = (!axTitle(el).isEmpty ? axTitle(el) : (!axDesc(el).isEmpty ? axDesc(el) : axValueStr(el))).trimmingCharacters(in: .whitespacesAndNewlines)
-                if !lbl.isEmpty {
-                    let low = lbl.lowercased()
-                    let nl = normMatch(lbl)
-                    let exact = low == wantLow || (!wantNorm.isEmpty && nl == wantNorm)
-                    let partial = low.contains(wantLow) || (!wantNorm.isEmpty && nl.contains(wantNorm))
-                    if exact || partial {
-                        let score = (exact ? 100 : 50) + (r == "AXStaticText" ? 12 : (r == "AXRow" ? 8 : 0)) - min(40, lbl.count)
-                        if score > bestScore {
-                            bestScore = score
-                            bestPt = CGPoint(x: round(p.x + s.width / 2), y: round(p.y + s.height / 2))
-                            bestLbl = lbl
-                        }
-                    }
-                }
+            if r == "AXTable" || r == "AXOutline" {
+                let rows = axVisibleChildren(el, role: r)
+                visibleRows.append(contentsOf: rows)
+                return
             }
-            for c in axChildren(el) {
-                if v2 > 800 { break }
-                scan(c, depth: depth + 1)
-            }
+            for c in axChildren(el) { findTables(c, depth: depth + 1) }
         }
-        scan(mw, depth: 0)
+        findTables(mw, depth: 0)
 
-        if let pt = bestPt {
-            postClick(pt: pt, clicks: 2)
-            usleep(520_000)
-            return ["ok": true, "matched": bestLbl, "x": Int(pt.x), "y": Int(pt.y)]
+        let minRowY = (mwFrame?.minY ?? 0) + 95
+        var candidates: [(score: Int, y: CGFloat, pt: CGPoint, title: String)] = []
+        var visibleTitles: [String] = []
+
+        for row in visibleRows {
+            guard let rf = axFrame(row), rf.width > 80, rf.height > 20 else { continue }
+            let center = CGPoint(x: round(rf.midX), y: round(rf.midY))
+            if center.y < minRowY || !pointInside(center, mwFrame, inset: 4) { continue }
+            let info = extractRowTitle(row)
+            let roomTitle = info.title
+            if !roomTitle.isEmpty { visibleTitles.append(roomTitle) }
+
+            let tLow = roomTitle.lowercased()
+            let tNorm = normMatch(roomTitle)
+            let titleExact = !roomTitle.isEmpty && (tLow == wantLow || (!wantNorm.isEmpty && tNorm == wantNorm))
+            let titlePrefix = !roomTitle.isEmpty && (tLow.hasPrefix(wantLow) || (!wantNorm.isEmpty && tNorm.hasPrefix(wantNorm)))
+            let titleContains = !roomTitle.isEmpty && (tLow.contains(wantLow) || (!wantNorm.isEmpty && tNorm.contains(wantNorm)))
+            let anyContains = info.allTexts.contains {
+                let l = $0.lowercased(), n = normMatch($0)
+                return l.contains(wantLow) || (!wantNorm.isEmpty && n.contains(wantNorm))
+            }
+
+            if titleExact || titlePrefix || titleContains || anyContains {
+                // Strong hierarchy: Exact room title (300) > Prefix title (220) > Title contains (160) > Preview/other text (60)
+                // Plus top-order bonus so Row 1 beats lower rows!
+                let topBonus = max(0, 40 - Int((center.y - minRowY) / 20))
+                let base = titleExact ? 300 : (titlePrefix ? 220 : (titleContains ? 160 : 60))
+                let score = base + topBonus - min(30, roomTitle.count)
+                candidates.append((score: score, y: center.y, pt: center, title: roomTitle.isEmpty ? (info.allTexts.first ?? targetName) : roomTitle))
+            }
         }
-        return ["ok": false, "error": "검색 결과에서 '\(targetName)' 항목을 찾지 못했어요."]
+
+        candidates.sort { $0.score != $1.score ? $0.score > $1.score : $0.y < $1.y }
+        if let best = candidates.first {
+            postClick(pt: best.pt, clicks: 2)
+            usleep(480_000)
+            return [
+                "ok": true,
+                "matched": best.title,
+                "x": Int(best.pt.x),
+                "y": Int(best.pt.y),
+                "visibleRows": Array(visibleTitles.prefix(8)),
+            ]
+        }
+        return [
+            "ok": false,
+            "error": "검색 결과에서 '\(targetName)' 채팅방을 찾지 못했어요.",
+            "visibleRows": Array(visibleTitles.prefix(8)),
+        ]
     }
     outJSON(hitInfo)
 }
@@ -818,10 +1009,10 @@ func cmdPaste(_ a: Args) {
     let doSubmit = a.bools.contains("submit")
     withPreservedPasteboard(text) {
         postKey(code: 9, flags: .maskCommand)
-        usleep(140_000)
+        usleep(130_000)
         if doSubmit {
             postKey(code: 36)
-            usleep(120_000)
+            usleep(110_000)
         }
     }
     outJSON(["ok": true])
@@ -829,14 +1020,35 @@ func cmdPaste(_ a: Args) {
 
 func cmdKey(_ a: Args) {
     guard let raw = a.positional.first, let code = UInt16(raw) else { failJSON("keyCode required") }
-    var flags: CGEventFlags = []
-    for m in (a.flags["mods"] ?? "").split(separator: ",").map({ $0.trimmingCharacters(in: .whitespaces).lowercased() }) {
-        if m == "command" { flags.insert(.maskCommand) }
-        else if m == "shift" { flags.insert(.maskShift) }
-        else if m == "option" { flags.insert(.maskAlternate) }
-        else if m == "control" { flags.insert(.maskControl) }
-    }
-    postKey(code: CGKeyCode(code), flags: flags)
+    postKey(code: CGKeyCode(code), flags: parseModFlags(a.flags["mods"]))
+    outJSON(["ok": true])
+}
+
+func cmdClickPt(_ a: Args) {
+    guard let x = a.dbl(0), let y = a.dbl(1) else { failJSON("x y required") }
+    postClick(pt: CGPoint(x: x, y: y), clicks: a.bools.contains("double") ? 2 : 1, right: a.bools.contains("right"))
+    outJSON(["ok": true])
+}
+
+func cmdDrag(_ a: Args) {
+    guard let x1 = a.dbl(0), let y1 = a.dbl(1), let x2 = a.dbl(2), let y2 = a.dbl(3) else { failJSON("x1 y1 x2 y2 required") }
+    postDrag(
+        p1: CGPoint(x: x1, y: y1),
+        p2: CGPoint(x: x2, y: y2),
+        steps: a.flagInt("steps") ?? 12,
+        holdMs: a.flagInt("hold") ?? 60,
+        flags: parseModFlags(a.flags["mods"])
+    )
+    outJSON(["ok": true])
+}
+
+func cmdScroll(_ a: Args) {
+    let dx = Int32(a.flagInt("dx") ?? 0)
+    let dy = Int32(a.flagInt("dy") ?? 0)
+    let pt: CGPoint? = (a.flagDouble("x") != nil && a.flagDouble("y") != nil)
+        ? CGPoint(x: a.flagDouble("x")!, y: a.flagDouble("y")!)
+        : nil
+    postScroll(dx: dx, dy: dy, at: pt)
     outJSON(["ok": true])
 }
 
@@ -852,11 +1064,15 @@ case "read-text": cmdReadText(args)
 case "focus-window": cmdFocusWindow(args)
 case "click-element": cmdClickElement(args)
 case "fill": cmdFill(args)
+case "quick-jump": cmdQuickJump(args)
 case "kakaotalk-open": cmdKakaoOpen(args)
 case "frontmost": cmdFrontmost()
 case "activate": cmdActivate(args)
 case "paste": cmdPaste(args)
 case "key": cmdKey(args)
+case "click-pt": cmdClickPt(args)
+case "drag": cmdDrag(args)
+case "scroll": cmdScroll(args)
 default:
     failJSON("unknown command: \(args.cmd)")
 }

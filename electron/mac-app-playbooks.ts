@@ -122,28 +122,28 @@ export const MAC_APP_PLAYBOOKS: MacAppPlaybook[] = [
     canonicalApp: 'Slack',
     tier: 'semantic-ui',
     patterns: [/\bslack\b|슬랙/i],
-    guidance: `1순위: 사이드바를 스크롤하지 말고 Cmd+K(Quick Switcher)로 채널/DM에 바로 이동 → computer_app_act(action:"fill_and_submit")로 메시지 전송 또는 action:"read_text"로 대화 읽기.`,
+    guidance: `1순위: 사이드바를 스크롤하지 말고 batch로 [computer_app_act(app:"Slack", action:"quick_jump", text:"채널/DM이름", shortcutKey:"k", submit:true), computer_app_act(app:"Slack", action:"fill_and_submit" 또는 "read_text")]를 1턴에 실행하라.`,
   },
   {
     id: 'discord',
     canonicalApp: 'Discord',
     tier: 'semantic-ui',
     patterns: [/\bdiscord\b|디스코드/i],
-    guidance: `1순위: Cmd+K(빠른 전환)로 서버/채널/DM에 바로 이동 → computer_app_act(action:"fill_and_submit" 또는 "read_text")로 처리.`,
+    guidance: `1순위: batch로 [computer_app_act(app:"Discord", action:"quick_jump", text:"채널/DM이름", shortcutKey:"k", submit:true), computer_app_act(app:"Discord", action:"fill_and_submit" 또는 "read_text")]를 1턴에 실행하라.`,
   },
   {
     id: 'telegram',
     canonicalApp: 'Telegram',
     tier: 'semantic-ui',
     patterns: [/\btelegram\b|텔레그램/i],
-    guidance: `1순위: Cmd+K(검색)로 대화방 이동 → computer_app_act(action:"fill_and_submit" 또는 "read_text")로 1~2턴에 완료.`,
+    guidance: `1순위: batch로 [computer_app_act(app:"Telegram", action:"quick_jump", text:"대화방이름", shortcutKey:"k", submit:true), computer_app_act(app:"Telegram", action:"fill_and_submit" 또는 "read_text")]를 1턴에 실행하라.`,
   },
   {
     id: 'notion',
     canonicalApp: 'Notion',
     tier: 'semantic-ui',
     patterns: [/\bnotion\b|노션/i],
-    guidance: `1순위: 사이드바를 헤매지 말고 Cmd+P(또는 Cmd+K) 빠른 검색으로 원하는 페이지로 즉시 이동 → computer_app_act(action:"read_text" 또는 "fill_and_submit") 사용. 새 페이지는 Cmd+N.`,
+    guidance: `1순위: 사이드바를 헤매지 말고 computer_app_act(app:"Notion", action:"quick_jump", text:"페이지이름", shortcutKey:"p", submit:true)로 즉시 이동 → read_text 또는 fill_and_submit 실행(batch 1턴 가능). 새 페이지는 Cmd+N.`,
   },
   {
     id: 'obsidian',
@@ -314,11 +314,10 @@ export function buildUniversalMacStrategy(goal: string, probe?: AppCapabilityPro
     }
   } else {
     lines.push(
-      `[범용 맥 앱 최적 제어 사다리 — 헤매기 금지]
-1단계(가장 빠름): 파일/시스템 조회는 computer_shell·computer_list·computer_read, AppleScript 지원 앱은 computer_run_script(language:"applescript"), URL 스킴 지원 앱은 computer_open_app(url)을 써라.
-2단계(시맨틱 UI): 픽셀 좌표를 추측하지 말고 computer_app_menu(app)로 메뉴·단축키를 확인하거나 바로 실행하고, 입력·클릭·텍스트 읽기는 computer_app_act(app, action:"click_element"|"fill_and_submit"|"read_text", windowTitle)를 써라.
-3단계(빠른 이동): 대부분의 맥 앱은 Cmd+K / Cmd+P / Cmd+F 로 원하는 방·페이지·항목에 1초 만에 점프한다(긴 목록 스크롤 금지).
-4단계(비전 클릭): 캔버스·커스텀 UI만 computer_screenshot + computer_click/batch를 써라.`
+      `[범용 맥 앱 최적 제어 사다리 — 최단 1~2턴 완료]
+1단계(0.5초): 파일·시스템 조회는 computer_shell·computer_list·computer_read, AppleScript 지원 앱은 computer_run_script(language:"applescript"), URL 스킴 지원 앱은 computer_open_app(url)을 써라.
+2단계(시맨틱 1턴): 픽셀 좌표를 추측하지 말고 computer_app_menu(app)로 메뉴·단축키 실행, 빠른 이동은 computer_app_act(action:"quick_jump"), 버튼/입력/텍스트 읽기는 computer_app_act(click_element / fill_and_submit / read_text)를 써라. 연속 동작은 batch로 1턴에 묶어라.
+3단계(비전 클릭): 캔버스·커스텀 UI만 computer_screenshot + computer_click을 써라.`
     );
   }
 
@@ -330,9 +329,10 @@ export function buildUniversalMacStrategy(goal: string, probe?: AppCapabilityPro
   }
 
   lines.push(
-    `[공통 원칙]
+    `[공통 원칙 — 불필요한 행동·지연 금지]
 · 이미 열려 있는 창(사전 브리핑 참조)을 절대 무시하지 말고 windowTitle로 바로 타겟팅하라.
-· UI 읽기(screenshot/ax_tree)만 2턴 이상 연속 반복하지 말고 지금 확보한 정보로 즉시 실행 도구를 호출하라.`
+· 도구 결과에 '[완료 검증됨]'이 있으면 추가 확인·스크린샷·읽기를 절대 호출하지 말고 즉시 done으로 답하라.
+· UI 읽기(screenshot/ax_tree)만 2턴 이상 연속 반복하지 말고 즉시 실행 도구를 호출하라.`
   );
 
   return lines.join('\n\n');
