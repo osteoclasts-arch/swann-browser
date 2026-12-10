@@ -293,6 +293,7 @@ export const COMPUTER_READONLY = new Set([
   'computer_open_app',
   'computer_running_apps',
   'computer_list_apps',
+  'computer_antigravity_threads',
   'computer_ax_tree',
   'computer_scroll',
   'computer_ask_phone',
@@ -342,6 +343,7 @@ export const COMPUTER_MCP_TOOLS: McpToolInfo[] = [
   tool('computer_crop_screenshot', '특정 영역을 고해상도로 확대 캡처한다(포토샵 정밀 패스, 작은 버튼·셀·수치 확인용). x, y, width, height는 가장 최근 computer_screenshot 이미지 좌표.', { x: { type: 'number' }, y: { type: 'number' }, width: { type: 'number' }, height: { type: 'number' }, step: { type: 'string', description: '화면 하단 배지 문구(예: 패스 확대 확인)' } }, ['x', 'y', 'width', 'height']),
   tool('computer_list_apps', '/Applications 등에 설치된 앱 목록과 현재 실행 중인 앱 목록(맨 앞 앱·숨김 여부 포함)을 한 번에 조회한다.', {}),
   tool('computer_running_apps', '현재 맥에서 켜져 있는 일반 앱 목록과 지금 맨 앞(활성) 앱·숨김 여부를 셸 승인 없이 바로 조회한다. 맥에 켜진 앱 확인 요청에 바로 쓴다.', {}),
+  tool('computer_antigravity_threads', '맥의 Antigravity(안티그래비티) 앱에서 현재 작업 중이거나 최근 진행한 스레드(대화) 목록과 열린 창을 조회한다.', { limit: { type: 'number', description: '최대 스레드 수(기본 8)' } }),
   tool('computer_open_app', '앱을 연다(이미 켜져 있으면 앞으로 가져온다). url이나 filePath를 주면 그 앱으로 연다.', { name: { type: 'string', description: '예: Adobe Photoshop, Microsoft Excel, Notion, KakaoTalk, Messages, Safari' }, url: { type: 'string' }, filePath: { type: 'string', description: '함께 열 로컬 파일 경로' } }, ['name']),
   tool('computer_ax_tree', 'macOS Accessibility UI 요소 트리(버튼·입력칸·셀·메뉴 이름과 정확한 클릭 좌표 x, y)를 추출한다. 포토샵·엑셀·카톡·메시지 등 정확한 UI 좌표가 필요할 때 쓴다.', { app: { type: 'string', description: '대상 앱 이름(비우면 현재 맨 앞 앱)' }, filter: { type: 'string', description: '제목·역할·값에 포함된 글자 필터(선택)' }, maxDepth: { type: 'number', description: '탐색 깊이(기본 5)' }, maxItems: { type: 'number', description: '최대 반환 항목 수(기본 120)' }, includeMenuBar: { type: 'boolean', description: '상단 메뉴바 항목도 포함할지 여부' } }),
   tool('computer_run_script', 'AppleScript / JXA / Photoshop ExtendScript(.jsx) / Python(openpyxl, python-pptx, Vision 누끼→베지어 패스, CoreImage 색보정) / bash 스크립트를 실행한다.', { language: { type: 'string', enum: ['applescript', 'jxa', 'jsx', 'python', 'bash'], description: '실행 언어' }, script: { type: 'string', description: '실행할 스크립트 본문' }, app: { type: 'string', description: 'jsx 대상 앱 이름(예: Adobe Photoshop, Adobe Illustrator). 비우면 설치된 포토샵 자동 탐색' }, cwd: { type: 'string', description: '작업 폴더(비우면 작업 임시 폴더 또는 홈)' }, timeoutSeconds: { type: 'number', description: '제한 시간(초, 기본 60, 최대 180)' }, action: { type: 'string', description: '커서 배지 문구(예: 스크립트, 패스 생성, 색 보정)' }, step: { type: 'string', description: '화면 하단 단계 배지 문구(최대 30자)' } }, ['language', 'script']),
@@ -395,7 +397,7 @@ function spawnWithStdin(
   });
 }
 
-function listInstalledApps(): Array<{ name: string; path: string }> {
+export function listInstalledApps(): Array<{ name: string; path: string }> {
   const roots = ['/Applications', '/Applications/Utilities', '/System/Applications', path.join(os.homedir(), 'Applications')];
   const found: Array<{ name: string; path: string }> = [];
   const seen = new Set<string>();
@@ -436,7 +438,7 @@ function resolveJsxApp(hint?: string): string {
   throw new Error('설치된 Adobe Photoshop을 찾지 못했어요. app 인자로 대상 앱 이름을 지정해 주세요.');
 }
 
-async function getRunningAppsInfo() {
+export async function getRunningAppsInfo() {
   const jxa = `ObjC.import('AppKit');
     const ws = $.NSWorkspace.sharedWorkspace;
     const list = ws.runningApplications;
@@ -455,6 +457,306 @@ async function getRunningAppsInfo() {
     JSON.stringify({ frontmost, count: apps.length, apps });`;
   const { stdout } = await execFileAsync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', jxa], { timeout: 8_000 });
   return JSON.parse(stdout.trim() || '{}') as { frontmost: string; count: number; apps: Array<{ name: string; bundleId?: string; active: boolean; hidden: boolean }> };
+}
+
+export type MacCatalogApp = {
+  name: string;
+  bundleId?: string;
+  running?: boolean;
+  active?: boolean;
+  hidden?: boolean;
+};
+
+export type MacCatalogFolder = {
+  name: string;
+  path: string;
+  updatedAt?: string;
+};
+
+export type MacAppCatalogSnapshot = {
+  frontmost?: string;
+  apps: MacCatalogApp[];
+  folders: MacCatalogFolder[];
+  updatedAt: string;
+};
+
+function toTildePath(absPath: string): string {
+  const home = os.homedir();
+  if (absPath === home) return '~';
+  if (absPath.startsWith(home + path.sep)) return '~/' + absPath.slice(home.length + 1);
+  return absPath;
+}
+
+/** 맥의 최근 프로젝트·작업 폴더(~/Documents/코딩, ~/Documents, ~/Projects, ~/Desktop 등)를 최신 수정순으로 모은다. */
+export function listRecentFolders(limit = 20): MacCatalogFolder[] {
+  const home = os.homedir();
+  const scanRoots = [
+    path.join(home, 'Documents', '코딩'),
+    path.join(home, 'Projects'),
+    path.join(home, 'Developer'),
+    path.join(home, 'Documents'),
+  ];
+  const ignore = new Set(['node_modules', 'DerivedData', '.git', 'build', 'dist', 'Library', 'Caches', 'venv', '.venv', '__pycache__']);
+  const entries: Array<{ name: string; path: string; mtimeMs: number }> = [];
+  const seen = new Set<string>();
+
+  const addDir = (full: string, mtimeMs: number) => {
+    const key = full.toLowerCase();
+    if (seen.has(key)) return;
+    seen.add(key);
+    entries.push({ name: path.basename(full), path: toTildePath(full), mtimeMs });
+  };
+
+  for (const root of scanRoots) {
+    let items: fs.Dirent[];
+    try {
+      items = fs.readdirSync(root, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const d of items) {
+      if (!d.isDirectory() || d.name.startsWith('.') || ignore.has(d.name)) continue;
+      const full = path.join(root, d.name);
+      try {
+        const st = fs.statSync(full);
+        addDir(full, st.mtimeMs);
+      } catch {
+        // skip unreadable dir
+      }
+    }
+  }
+
+  entries.sort((a, b) => b.mtimeMs - a.mtimeMs);
+  const out: MacCatalogFolder[] = entries.slice(0, Math.max(1, limit - 2)).map((e) => ({
+    name: e.name,
+    path: e.path,
+    updatedAt: new Date(e.mtimeMs).toISOString(),
+  }));
+
+  for (const base of [path.join(home, 'Desktop'), path.join(home, 'Downloads')]) {
+    const tilde = toTildePath(base);
+    if (!out.some((f) => f.path.toLowerCase() === tilde.toLowerCase()) && fs.existsSync(base)) {
+      try {
+        const st = fs.statSync(base);
+        out.push({ name: path.basename(base), path: tilde, updatedAt: new Date(st.mtimeMs).toISOString() });
+      } catch {
+        out.push({ name: path.basename(base), path: tilde });
+      }
+    }
+  }
+
+  return out.slice(0, limit);
+}
+
+/** 실행 중인 앱 + 설치된 앱 + 최근 폴더를 KANT 맥 컨트롤 아이콘 런처용 카탈로그로 합친다. */
+export async function collectMacAppCatalog(): Promise<MacAppCatalogSnapshot> {
+  let frontmost = '';
+  let running: Array<{ name: string; bundleId?: string; active: boolean; hidden: boolean }> = [];
+  if (process.platform === 'darwin') {
+    try {
+      const info = await getRunningAppsInfo();
+      frontmost = info.frontmost || '';
+      running = Array.isArray(info.apps) ? info.apps : [];
+    } catch {
+      // keep installed fallback
+    }
+  }
+  const installed = process.platform === 'darwin' ? listInstalledApps() : [];
+  const apps: MacCatalogApp[] = [];
+  const seen = new Set<string>();
+
+  for (const a of running) {
+    const name = (a.name || '').trim();
+    if (!name) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    apps.push({
+      name,
+      ...(a.bundleId ? { bundleId: a.bundleId } : {}),
+      running: true,
+      ...(a.active ? { active: true } : {}),
+      ...(a.hidden ? { hidden: true } : {}),
+    });
+  }
+
+  for (const a of installed) {
+    const name = (a.name || '').trim();
+    if (!name) continue;
+    const key = name.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    apps.push({ name, running: false });
+    if (apps.length >= 120) break;
+  }
+
+  const folders = listRecentFolders(20);
+  return {
+    ...(frontmost ? { frontmost } : {}),
+    apps,
+    folders,
+    updatedAt: new Date().toISOString(),
+  };
+}
+
+export type AntigravityThreadInfo = {
+  id: string;
+  title: string;
+  status: string;
+  modified: string;
+  folder?: string;
+};
+
+const AGY_NOISE_RE = /^(?:\[SYSTEM INSTRUCTIONS\]|Follow the SYSTEM INSTRUCTIONS|Reply ONLY with JSON|Reply with exactly:|\(untitled\)|-|\s*)$/i;
+
+function findAgyBinary(): string | null {
+  const candidates = [
+    path.join(os.homedir(), '.local', 'bin', 'agy'),
+    '/opt/homebrew/bin/agy',
+    '/usr/local/bin/agy',
+  ];
+  for (const c of candidates) {
+    if (fs.existsSync(c)) return c;
+  }
+  return 'agy';
+}
+
+/** Antigravity 실행 창과 최근/진행 중 스레드(대화) 목록을 조회한다. */
+export async function listAntigravityThreads(limit = 8): Promise<{
+  running: boolean;
+  windows: string[];
+  threads: AntigravityThreadInfo[];
+}> {
+  const maxItems = Math.min(15, Math.max(1, Number(limit) || 8));
+  let running = false;
+  let windows: string[] = [];
+
+  if (process.platform === 'darwin') {
+    try {
+      const info = await getRunningAppsInfo();
+      const ag = info.apps.find((a) => /antigravity/i.test(a.name) || /antigravity/i.test(a.bundleId || ''));
+      running = Boolean(ag);
+      if (running && ag) {
+        const jxa = `
+          const se = Application('System Events');
+          const p = se.applicationProcesses.byName(${JSON.stringify(ag.name)});
+          const out = [];
+          if (p.exists()) {
+            const ws = p.windows();
+            for (let i = 0; i < ws.length; i++) {
+              try { const n = ws[i].name(); if (n) out.push(String(n)); } catch (e) {}
+            }
+          }
+          JSON.stringify(out);
+        `;
+        const { stdout } = await execFileAsync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', jxa], { timeout: 4_000 });
+        const parsed = JSON.parse(stdout.trim() || '[]');
+        if (Array.isArray(parsed)) windows = parsed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).slice(0, 8);
+      }
+    } catch {
+      // Accessibility may not be granted yet; CLI/brain listing still works
+    }
+  }
+
+  const threads: AntigravityThreadInfo[] = [];
+  const agyBin = findAgyBinary();
+  if (agyBin) {
+    try {
+      const { stdout } = await execFileAsync(agyBin, ['conversations', 'list', '--limit', '0', '--sort', 'age'], {
+        timeout: 8_000,
+        maxBuffer: 4 * 1024 * 1024,
+        env: { ...process.env, PATH: `${path.join(os.homedir(), '.local', 'bin')}:/opt/homebrew/bin:/usr/local/bin:${process.env.PATH || ''}` },
+      });
+      const parsed: AntigravityThreadInfo[] = [];
+      for (const rawLine of stdout.split(/\r?\n/)) {
+        const m = /^([0-9a-f-]{36})\s+\S+\s+\S+\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s+(\S+)\s+(.+)$/.exec(rawLine.trim());
+        if (!m) continue;
+        const [, id, modified, status, rawTitle] = m;
+        const title = rawTitle.trim();
+        if (AGY_NOISE_RE.test(title)) continue;
+        parsed.push({ id, title, status: status.toLowerCase(), modified });
+      }
+      parsed.sort((a, b) => {
+        const aRun = a.status === 'running' ? 1 : 0;
+        const bRun = b.status === 'running' ? 1 : 0;
+        if (aRun !== bRun) return bRun - aRun;
+        return b.modified.localeCompare(a.modified);
+      });
+      threads.push(...parsed.slice(0, maxItems));
+    } catch {
+      // fall back to brain directory inspection below
+    }
+  }
+
+  if (threads.length === 0) {
+    const brainRoot = path.join(os.homedir(), '.gemini', 'antigravity', 'brain');
+    try {
+      const dirs = fs.readdirSync(brainRoot, { withFileTypes: true })
+        .filter((d) => d.isDirectory() && /^[0-9a-f-]{36}$/i.test(d.name))
+        .map((d) => {
+          const full = path.join(brainRoot, d.name);
+          const st = fs.statSync(full);
+          return { id: d.name, full, mtimeMs: st.mtimeMs };
+        })
+        .sort((a, b) => b.mtimeMs - a.mtimeMs)
+        .slice(0, maxItems);
+
+      for (const d of dirs) {
+        let title = d.id.slice(0, 8);
+        try {
+          const files = fs.readdirSync(d.full).filter((f) => f.endsWith('.md'));
+          if (files.length > 0) {
+            const firstLines = fs.readFileSync(path.join(d.full, files[0]), 'utf8').slice(0, 400).split(/\r?\n/);
+            const heading = firstLines.find((l) => l.startsWith('# '))?.replace(/^#+\s*/, '').trim();
+            title = heading || files[0].replace(/\.md$/, '');
+          }
+        } catch {
+          // keep short id
+        }
+        const dt = new Date(d.mtimeMs);
+        const modified = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')} ${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+        threads.push({ id: d.id, title, status: 'idle', modified });
+      }
+    } catch {
+      // ignore if antigravity directory does not exist
+    }
+  }
+
+  return { running, windows, threads };
+}
+
+export function formatAntigravityThreadsReport(info: {
+  running: boolean;
+  windows: string[];
+  threads: AntigravityThreadInfo[];
+}): string {
+  const lines: string[] = [];
+  const activeCount = info.threads.filter((t) => t.status === 'running').length;
+  if (info.threads.length === 0) {
+    lines.push(info.running
+      ? 'Antigravity 앱은 실행 중이지만 최근 작업 중인 스레드를 찾지 못했어요. 새 작업을 바로 시작할 수 있어요.'
+      : 'Antigravity에서 최근 작업 중인 스레드를 찾지 못했어요. 새 작업을 바로 시킬 수 있어요.');
+  } else {
+    const names = info.threads.slice(0, 3).map((t) => `'${t.title.slice(0, 28)}'`).join(', ');
+    if (activeCount > 0) {
+      lines.push(`현재 Antigravity에서 진행 중인 스레드 ${activeCount}개를 포함해 최근 스레드 ${info.threads.length}개가 있어요(${names} 등). 아래에서 이어서 지시할 스레드를 골라 보세요.`);
+    } else {
+      lines.push(`현재 Antigravity의 최근 작업 스레드는 ${info.threads.length}개가 있어요(${names} 등). 아래에서 이어서 지시하거나 새 작업을 시작할 수 있어요.`);
+    }
+  }
+  if (info.windows.length > 0) {
+    lines.push(`열린 창: ${info.windows.join(', ')}`);
+  }
+  if (info.threads.length > 0) {
+    lines.push('');
+    lines.push('[안티그래비티 스레드]');
+    for (const t of info.threads) {
+      const statusKo = t.status === 'running' ? '작업 중' : '대기';
+      const safeTitle = t.title.replace(/\|/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
+      lines.push(`- ${safeTitle} | ${statusKo} | ${t.modified} | ${t.id}`);
+    }
+  }
+  return lines.join('\n');
 }
 
 function cgModifierMask(mods: unknown): number {
@@ -581,6 +883,10 @@ export async function callComputerTool(
         void captureDesktopPreviewBase64();
         return { ok: true, content: await getRunningAppsInfo() };
       }
+      case 'computer_antigravity_threads': {
+        const info = await listAntigravityThreads(Number(args.limit) || 8);
+        return { ok: true, content: { ...info, report: formatAntigravityThreadsReport(info) } };
+      }
       case 'computer_open_app': {
         const appName = String(args.name || '').trim();
         if (!appName || appName.startsWith('-')) {
@@ -608,8 +914,8 @@ export async function callComputerTool(
         emitCursor({ action: '앱 열기', tool: 'app', clicking: false, step: optStr(args.step) || appName });
         const openArgs = targets.length > 0 ? ['-a', appName, '--', ...targets] : ['-a', appName];
         await execFileAsync('/usr/bin/open', openArgs, { timeout: 15_000 });
-        await sleep(1200);
-        await snap();
+        await sleep(650);
+        if (args._noSnap !== true) await snap();
         return { ok: true, content: `${appName} 을(를) 열었어요. 화면이 다음 단계에 첨부돼요.` };
       }
       case 'computer_ax_tree': {
@@ -735,8 +1041,8 @@ export async function callComputerTool(
           post($.kCGEventMouseMoved, 0);
           for (let n = 1; n <= ${args.double ? 2 : 1}; n++) { post(${downT}, n); post(${upT}, n); }`;
         await execFileAsync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', js], { timeout: 10_000 });
-        await sleep(700);
-        await snap();
+        await sleep(args._noSnap === true ? 180 : 320);
+        if (args._noSnap !== true) await snap();
         return { ok: true, content: `(${args.x}, ${args.y}) 을(를) 클릭했어요. 화면이 다음 단계에 첨부돼요.` };
       }
       case 'computer_drag': {
@@ -771,8 +1077,8 @@ export async function callComputerTool(
           post($.kCGEventLeftMouseUp, p2, 1);`;
         await execFileAsync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', js], { timeout: 15_000 });
         emitCursor({ x: n2.x, y: n2.y, action: dragAction, tool: 'drag', clicking: true, step: stepTag });
-        await sleep(600);
-        await snap();
+        await sleep(args._noSnap === true ? 180 : 320);
+        if (args._noSnap !== true) await snap();
         return { ok: true, content: `(${args.x1}, ${args.y1}) → (${args.x2}, ${args.y2}) 드래그를 완료했어요. 화면이 다음 단계에 첨부돼요.` };
       }
       case 'computer_scroll': {
@@ -795,8 +1101,8 @@ export async function callComputerTool(
           const s = $.CGEventCreateScrollWheelEvent(null, $.kCGScrollEventUnitLine, 2, ${dy}, ${dx});
           $.CGEventPost($.kCGHIDEventTap, s);`;
         await execFileAsync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', js], { timeout: 10_000 });
-        await sleep(450);
-        await snap();
+        await sleep(args._noSnap === true ? 150 : 250);
+        if (args._noSnap !== true) await snap();
         return { ok: true, content: `${dir} 방향으로 스크롤했어요. 화면이 다음 단계에 첨부돼요.` };
       }
       case 'computer_type': {
@@ -807,7 +1113,7 @@ export async function callComputerTool(
         await clipboard.writeText(String(args.text ?? ''));
         try {
           await execFileAsync('/usr/bin/osascript', ['-e', 'tell application "System Events" to keystroke "v" using command down'], { timeout: 10_000 });
-          await sleep(300);
+          await sleep(140);
           if (args.submit) await execFileAsync('/usr/bin/osascript', ['-e', 'tell application "System Events" to key code 36'], { timeout: 10_000 });
         } finally {
           if (prevItems.length > 0) {
@@ -823,8 +1129,8 @@ export async function callComputerTool(
             clipboard.clear();
           }
         }
-        await sleep(500);
-        await snap();
+        await sleep(args._noSnap === true ? 140 : 260);
+        if (args._noSnap !== true) await snap();
         return { ok: true, content: '입력했어요. 화면이 다음 단계에 첨부돼요.' };
       }
       case 'computer_key': {
@@ -837,8 +1143,8 @@ export async function callComputerTool(
         if (code === undefined && key.length !== 1) return { ok: false, error: `알 수 없는 키: ${key}` };
         const script = code !== undefined ? `key code ${code}${using}` : `keystroke ${JSON.stringify(key)}${using}`;
         await execFileAsync('/usr/bin/osascript', ['-e', `tell application "System Events" to ${script}`], { timeout: 10_000 });
-        await sleep(500);
-        await snap();
+        await sleep(args._noSnap === true ? 140 : 260);
+        if (args._noSnap !== true) await snap();
         return { ok: true, content: '키를 눌렀어요. 화면이 다음 단계에 첨부돼요.' };
       }
     }

@@ -16,10 +16,13 @@ import { app, BrowserWindow, dialog, powerMonitor, powerSaveBlocker } from 'elec
 import QRCode from 'qrcode';
 import { isHumanCheckPage } from './web-agent';
 import {
+  collectMacAppCatalog,
+  formatAntigravityThreadsReport,
   hasAccessibilityPermission,
   hasScreenRecordingPermission,
   isComputerMode,
   jobContext,
+  listAntigravityThreads,
   openMacPermissionSettings,
   setComputerMode,
   type JobInputFile,
@@ -299,6 +302,62 @@ const readKey = (): string => {
 
 export const isKantLinked = (): boolean => Boolean(readKey());
 
+/**
+ * Ultra-fast direct Vision + JSON step call through the paired KANT Relay (`/mac/engine`, Anthropic native vision + prompt caching).
+ * Replaces 25-40s blind CLI spawning when Swann is on the text-only `antigravity` provider, dropping per-step latency to ~1-2s.
+ */
+export async function callKantRelayVision(opts: {
+  systemPrompt: string;
+  userPrompt: string;
+  imageBase64?: string;
+  mimeType?: 'image/jpeg' | 'image/png';
+  model?: string;
+}): Promise<string | null> {
+  const key = readKey();
+  if (!key) return null;
+  const model = opts.model || 'claude-haiku-5-5';
+  const content: Array<Record<string, unknown>> = [];
+  if (opts.imageBase64) {
+    content.push({
+      type: 'image',
+      source: {
+        type: 'base64',
+        media_type: opts.mimeType || 'image/jpeg',
+        data: opts.imageBase64,
+      },
+    });
+  }
+  content.push({ type: 'text', text: opts.userPrompt });
+  try {
+    const res = await fetch(`${RELAY}/mac/engine`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', 'x-mac-key': key },
+      body: JSON.stringify({
+        provider: 'anthropic',
+        body: {
+          model,
+          max_tokens: model.includes('opus') ? 2400 : 1800,
+          system: opts.systemPrompt.slice(0, 48_000),
+          thinking: { type: 'disabled' },
+          cache_control: { type: 'ephemeral' },
+          messages: [{ role: 'user', content }],
+        },
+      }),
+      signal: AbortSignal.timeout(45_000),
+    });
+    if (!res.ok) return null;
+    const data = (await res.json()) as { content?: Array<{ type?: string; text?: string }> };
+    const text = (data.content || [])
+      .filter((b) => b.type === 'text' && typeof b.text === 'string')
+      .map((b) => b.text || '')
+      .join('')
+      .trim();
+    return text || null;
+  } catch {
+    return null;
+  }
+}
+
 let started = false;
 let deps: BridgeDeps | null = null;
 
@@ -513,6 +572,26 @@ type PollResp = {
   wakePeers?: Array<{ id: string; name: string; macs: string[]; ips?: string[]; broadcasts?: string[] }>;
 };
 
+let lastCatalogCheckAt = 0;
+let lastCatalogSentAt = 0;
+let lastCatalogSig = '';
+
+async function maybeAppCatalogPayload(): Promise<Record<string, unknown> | undefined> {
+  const now = Date.now();
+  if (lastCatalogCheckAt > 0 && now - lastCatalogCheckAt < 45_000) return undefined;
+  lastCatalogCheckAt = now;
+  try {
+    const snap = await collectMacAppCatalog();
+    const sig = JSON.stringify({ f: snap.frontmost || '', a: snap.apps, d: snap.folders.map((x) => x.path) });
+    if (sig === lastCatalogSig && now - lastCatalogSentAt < 5 * 60_000) return undefined;
+    lastCatalogSig = sig;
+    lastCatalogSentAt = now;
+    return snap as unknown as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
+}
+
 async function loop(): Promise<void> {
   while (true) {
     const key = readKey();
@@ -522,6 +601,7 @@ async function loop(): Promise<void> {
     try {
       const caps = await getSystemPowerCaps();
       const net = collectNetInterfaces();
+      const appCatalog = await maybeAppCatalogPayload();
       const payload: Record<string, unknown> = {
         power: {
           preventSleep: isPreventSleep(),
@@ -531,6 +611,7 @@ async function loop(): Promise<void> {
           ...net,
         },
       };
+      if (appCatalog) payload.appCatalog = appCatalog;
       if (wasExplicit) payload.powerExplicit = true;
       if (wasWakeAck) payload.wakeAck = true;
 
@@ -709,41 +790,47 @@ async function handle(job: Job): Promise<void> {
   };
   void stream(job.id, live, triggerCancel);
   try {
-    const downloaded = await downloadInputFiles(job.id, job.inputFiles);
-    const goalWithFiles = downloaded.files.length
-      ? `${job.goal}\n\n[아이폰 첨부 파일 다운로드 완료 — 임시 작업 폴더: ${downloaded.jobDir}]\n${downloaded.files.map((f) => `- ${f.name} (${f.size} bytes): ${f.path}`).join('\n')}`
-      : job.goal;
-    out =
-      job.kind === 'research'
-        ? await research(goalWithFiles, (fn) => (live.onCancel = fn))
-        : await jobContext.run(
-            {
-              upload: (f) => uploadFile(job.id, f),
-              ask: (o) => askPhone(job.id, o),
-              setCursor: (c) => {
-                live.cursor = c;
-                live.cursorDirty = true;
-              },
-              jobDir: downloaded.jobDir,
-              inputFiles: downloaded.files,
-            },
-            () =>
-              deps!.browser(goalWithFiles, {
-                threadId: job.threadId,
+    if (job.kind !== 'research' && job.goal.trim().startsWith('[안티그래비티 스레드 조회]')) {
+      live.progress = 'Antigravity 스레드 확인 중…';
+      const info = await listAntigravityThreads(8);
+      out = { ok: true, result: formatAntigravityThreadsReport(info) };
+    } else {
+      const downloaded = await downloadInputFiles(job.id, job.inputFiles);
+      const goalWithFiles = downloaded.files.length
+        ? `${job.goal}\n\n[아이폰 첨부 파일 다운로드 완료 — 임시 작업 폴더: ${downloaded.jobDir}]\n${downloaded.files.map((f) => `- ${f.name} (${f.size} bytes): ${f.path}`).join('\n')}`
+        : job.goal;
+      out =
+        job.kind === 'research'
+          ? await research(goalWithFiles, (fn) => (live.onCancel = fn))
+          : await jobContext.run(
+              {
+                upload: (f) => uploadFile(job.id, f),
+                ask: (o) => askPhone(job.id, o),
+                setCursor: (c) => {
+                  live.cursor = c;
+                  live.cursorDirty = true;
+                },
                 jobDir: downloaded.jobDir,
                 inputFiles: downloaded.files,
-                onCapture: (c) => (live.capture = c),
-                onProgress: (p) => (live.progress = p),
-                onSteer: (fn) => {
-                  live.onSteer = fn;
-                  for (const s of live.pendingSteers.splice(0, live.pendingSteers.length)) fn(s);
-                },
-                onCancel: (fn) => {
-                  live.onCancel = fn;
-                  if (canceled) fn();
-                },
-              })
-          );
+              },
+              () =>
+                deps!.browser(goalWithFiles, {
+                  threadId: job.threadId,
+                  jobDir: downloaded.jobDir,
+                  inputFiles: downloaded.files,
+                  onCapture: (c) => (live.capture = c),
+                  onProgress: (p) => (live.progress = p),
+                  onSteer: (fn) => {
+                    live.onSteer = fn;
+                    for (const s of live.pendingSteers.splice(0, live.pendingSteers.length)) fn(s);
+                  },
+                  onCancel: (fn) => {
+                    live.onCancel = fn;
+                    if (canceled) fn();
+                  },
+                })
+            );
+    }
   } catch (e) {
     out = { ok: false, result: e instanceof Error ? e.message : String(e) };
   } finally {
@@ -790,7 +877,7 @@ async function stream(id: string, live: LiveStreamState, onCanceled: () => void)
     } catch {
       watch = false;
     }
-    await new Promise((r) => setTimeout(r, watch ? 400 : 1500));
+    await new Promise((r) => setTimeout(r, watch ? 350 : 650));
   }
 }
 

@@ -217,7 +217,7 @@ export interface DownloadNotice {
 }
 
 export interface GoogleAuthNotice {
-  reason: 'rejected' | 'localhost-oauth' | 'error-400';
+  reason: 'rejected' | 'localhost-oauth' | 'error-400' | 'stalled';
   openUrl: string;
   retryUrl?: string;
   isPopup?: boolean;
@@ -559,7 +559,9 @@ export interface EmergentBridge {
     navigate: (id: string, url: string) => Promise<void>;
     goBack: (id: string) => Promise<void>;
     goForward: (id: string) => Promise<void>;
-    reload: (id: string) => Promise<void>;
+    reload: (id: string, ignoreCache?: boolean) => Promise<void>;
+    stop: (id: string) => Promise<void>;
+    showHistoryMenu: (id: string, direction: 'back' | 'forward', x?: number, y?: number) => Promise<void>;
     setZoom: (delta: 'in' | 'out' | 'reset') => Promise<number>;
     reorder: (fromId: string, toId: string) => Promise<void>;
     togglePin: (id: string) => Promise<void>;
@@ -756,12 +758,13 @@ export interface EmergentBridge {
     checkForUpdates: () => Promise<UpdateInfo>;
     applyUpdateAndSelfImprove: (info: UpdateInfo) => Promise<{ ok: boolean; message: string; report?: UpgradeReport }>;
     openExternal: (url: string) => Promise<boolean>;
+    retryGoogleCompat: (targetUrl?: string) => Promise<boolean>;
     onRollbackNotice: (cb: (msg: string) => void) => () => void;
     onDownloadNotice: (cb: (notice: DownloadNotice) => void) => () => void;
     onUpgradeNotice: (cb: (report: UpgradeReport) => void) => () => void;
     onUpdateAvailable: (cb: (info: UpdateInfo) => void) => () => void;
     onGoogleAuthNotice: (cb: (notice: GoogleAuthNotice | null) => void) => () => void;
-    onShortcut: (cb: (action: 'focus-url' | 'find' | 'slot-picker' | 'dom-picker' | 'ask-agents' | 'command-palette' | 'history' | 'bookmarks-bar' | 'zoom-in' | 'zoom-out' | 'zoom-reset' | 'print' | 'devtools-tab') => void) => () => void;
+    onShortcut: (cb: (action: 'focus-url' | 'find' | 'find-next' | 'find-prev' | 'bookmark-page' | 'slot-picker' | 'dom-picker' | 'ask-agents' | 'command-palette' | 'history' | 'bookmarks-bar' | 'zoom-in' | 'zoom-out' | 'zoom-reset' | 'print' | 'devtools-tab') => void) => () => void;
   };
 }
 

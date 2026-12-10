@@ -590,8 +590,39 @@ const consent400 = webAgent.detectGoogleAuthNotice(
 assert.equal(consent400?.reason, 'error-400');
 assert.equal(consent400?.openUrl, 'https://login.megazone.com/');
 assert.equal(consent400?.retryUrl, 'https://login.megazone.com/');
+// Slack OAuth flow: preserve app.slack.com landing page across /oauth/ hops and prefer it over 404 oauth2.slack.com app_domain
+let slackSite = webAgent.trackGoogleSiteUrl('https://app.slack.com/get-started?redir=%2Fgantry%2Fclient#/find', '');
+slackSite = webAgent.trackGoogleSiteUrl('https://slack.com/get-started/oauth/google/start?entry_point=default_oauth', slackSite);
+assert.equal(slackSite, 'https://app.slack.com/get-started?redir=%2Fgantry%2Fclient#/find');
+const slackStalled = webAgent.detectGoogleAuthNotice(
+  'https://accounts.google.com/signin/oauth/id?authuser=0&part=AJi8&client_id=606&requestPath=/signin/oauth/v3/consent',
+  '',
+  false,
+  false,
+  slackSite,
+  true
+);
+assert.equal(slackStalled?.reason, 'stalled');
+assert.equal(slackStalled?.openUrl, slackSite);
+assert.equal(slackStalled?.retryUrl, slackSite);
+assert.equal(
+  webAgent.resolveGoogleCompatRetryUrl(
+    'https://accounts.google.com/v3/signin/rejected?authuser=0&continue=https%3A%2F%2Fwww.google.com%2Fsearch%3Fq%3Dgoogle&dsh=S-1:1',
+    '',
+    'https://www.google.com/search?q=google'
+  ),
+  'https://accounts.google.com/ServiceLogin?continue=https%3A%2F%2Fwww.google.com%2Fsearch%3Fq%3Dgoogle'
+);
+assert.equal(
+  webAgent.resolveGoogleCompatRetryUrl(
+    'https://accounts.google.com/v3/signin/rejected?access_type=offline&app_domain=https%3A%2F%2Flogin.megazone.com&client_id=xyz',
+    '',
+    'https://login.megazone.com/'
+  ),
+  'https://login.megazone.com/'
+);
 assert.equal(webAgent.trackGoogleAuthEntry('https://example.com/done', gEntry), '', 'leaving accounts.google.com clears entry');
-console.log('✓ 17. Google Auth rejected, 400 consent & loopback OAuth external fallback verified');
+console.log('✓ 17. Google Auth rejected, 400 consent, stalled Slack OAuth & loopback fallback verified');
 
 // 18. Security & Regression Checks: setRailWidth/setRailCollapsed SDK, tabBarMode preservation, CSS & habit isolation
 const railGene = await store.compileGeneSource(

@@ -39,7 +39,10 @@ const api: EmergentBridge = {
     navigate: (id: string, url: string) => ipcRenderer.invoke('tabs:navigate', id, url),
     goBack: (id: string) => ipcRenderer.invoke('tabs:goBack', id),
     goForward: (id: string) => ipcRenderer.invoke('tabs:goForward', id),
-    reload: (id: string) => ipcRenderer.invoke('tabs:reload', id),
+    reload: (id: string, ignoreCache?: boolean) => ipcRenderer.invoke('tabs:reload', id, ignoreCache),
+    stop: (id: string) => ipcRenderer.invoke('tabs:stop', id),
+    showHistoryMenu: (id: string, direction: 'back' | 'forward', x?: number, y?: number) =>
+      ipcRenderer.invoke('tabs:showHistoryMenu', id, direction, x, y),
     setZoom: (delta: 'in' | 'out' | 'reset') => ipcRenderer.invoke('tabs:setZoom', delta),
     reorder: (fromId: string, toId: string) => ipcRenderer.invoke('tabs:reorder', fromId, toId),
     togglePin: (id: string) => ipcRenderer.invoke('tabs:togglePin', id),
@@ -309,6 +312,7 @@ const api: EmergentBridge = {
     applyUpdateAndSelfImprove: (info: UpdateInfo) =>
       ipcRenderer.invoke('system:applyUpdateAndSelfImprove', info),
     openExternal: (url: string) => ipcRenderer.invoke('system:openExternal', url),
+    retryGoogleCompat: (targetUrl?: string) => ipcRenderer.invoke('system:retryGoogleCompat', targetUrl),
     onRollbackNotice: (cb: (msg: string) => void) => {
       const listener = (_: Electron.IpcRendererEvent, msg: string) => cb(msg);
       ipcRenderer.on('system:rollbackNotice', listener);

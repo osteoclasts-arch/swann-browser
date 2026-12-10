@@ -106,6 +106,7 @@ import {
   isSensitiveDomain,
   maskSensitiveText,
   pickDomElementOnWebContents,
+  resolveGoogleCompatRetryUrl,
   runWebAgentLoop,
   stopWebAgent,
   trackGoogleAuthEntry,
@@ -141,12 +142,28 @@ import type {
 // Official brand name in macOS Menu Bar
 app.setName('Swann Browser');
 
-// Use Chromium's native macOS Metal compositor + VideoToolbox hardware video decoding
+// Use Chromium's native macOS Metal compositor + VideoToolbox hardware video decoding.
+// Disable FedCM / DigitalCredentials modals that hang silently in Electron WebContentsView without native Chrome dialogs.
 app.commandLine.appendSwitch('enable-smooth-scrolling');
 app.commandLine.appendSwitch('disable-background-timer-throttling');
 app.commandLine.appendSwitch('disable-renderer-backgrounding');
+app.commandLine.appendSwitch('disable-blink-features', 'AutomationControlled');
+app.commandLine.appendSwitch('disable-features', 'FedCm,WebIdentityDigitalCredentials');
 if (process.platform === 'darwin') {
   app.commandLine.appendSwitch('enable-features', 'VideoToolboxVideoDecoder');
+}
+
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore();
+      mainWindow.show();
+      mainWindow.focus();
+    }
+  });
 }
 
 interface ManagedTab {
@@ -161,6 +178,8 @@ interface ManagedTab {
   lastGoogleEntryUrl?: string;
   lastGoogleSiteUrl?: string;
   googleAuthNotice?: GoogleAuthNotice | null;
+  googleStallTimer?: NodeJS.Timeout | null;
+  lastSwipeNavAt?: number;
 }
 
 let isSafeMode = process.argv.includes('--safe-mode');
@@ -322,6 +341,37 @@ let cleanupBackgroundAgentsOnQuit: (() => void) | null = null;
 let incognitoPartitionName: string | null = null;
 let popupGoogleAuthState: { win: BrowserWindow; entryUrl: string; siteUrl: string; notice: GoogleAuthNotice | null } | null = null;
 let lastSentGoogleAuthKey = 'null';
+const GOOGLE_FIREFOX_COMPAT_UA =
+  process.platform === 'win32'
+    ? 'Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:135.0) Gecko/20100101 Firefox/135.0'
+    : process.platform === 'linux'
+      ? 'Mozilla/5.0 (X11; Linux x86_64; rv:135.0) Gecko/20100101 Firefox/135.0'
+      : 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10.15; rv:135.0) Gecko/20100101 Firefox/135.0';
+const googleCompatFlows = new Map<number, { sawAccounts: boolean; expiresAt: number }>();
+let resolvedCleanChromeUA = '';
+
+function isGoogleAccountsAuthUrl(rawUrl: string): boolean {
+  return /^https:\/\/(?:accounts\.google\.|accounts\.youtube\.com\/accounts\/)/i.test(rawUrl || '');
+}
+
+function syncGoogleCompatFlowForUrl(wc: Electron.WebContents, navUrl: string): void {
+  if (wc.isDestroyed()) return;
+  const flow = googleCompatFlows.get(wc.id);
+  if (!flow) return;
+  if (Date.now() > flow.expiresAt) {
+    googleCompatFlows.delete(wc.id);
+    if (resolvedCleanChromeUA) wc.setUserAgent(resolvedCleanChromeUA);
+    return;
+  }
+  if (isGoogleAccountsAuthUrl(navUrl)) {
+    flow.sawAccounts = true;
+    return;
+  }
+  if (flow.sawAccounts && /^https?:\/\//i.test(navUrl)) {
+    googleCompatFlows.delete(wc.id);
+    if (resolvedCleanChromeUA) wc.setUserAgent(resolvedCleanChromeUA);
+  }
+}
 
 function isGoogleErrorTitle(title: string): boolean {
   return /^(?:Error 400\b|400\.)|Bad Request/i.test((title || '').trim());
@@ -868,7 +918,11 @@ async function syncWebGenesForTab(tab: ManagedTab, allGenes?: CompiledGene[]) {
 async function syncWebGenesAcrossAllTabs(preloaded?: CompiledGene[]) {
   const genes = preloaded || (await getCachedGenes(false));
   for (const tab of tabs.values()) {
-    if (tab.view) {
+    if (tab.googleStallTimer) {
+    clearTimeout(tab.googleStallTimer);
+    tab.googleStallTimer = null;
+  }
+  if (tab.view) {
       await syncWebGenesForTab(tab, genes);
     }
   }
@@ -1139,14 +1193,46 @@ function syncActiveView() {
 
 function attachViewEvents(id: string, view: WebContentsView) {
   const wc = view.webContents;
+  const wcId = wc.id;
+  wc.once('destroyed', () => {
+    googleCompatFlows.delete(wcId);
+  });
+
+  const clearGoogleStallTimer = (tab: ManagedTab) => {
+    if (tab.googleStallTimer) {
+      clearTimeout(tab.googleStallTimer);
+      tab.googleStallTimer = null;
+    }
+  };
 
   const updateTabGoogleAuth = (url: string, titleHint?: string) => {
+    syncGoogleCompatFlowForUrl(wc, url);
     const tab = tabs.get(id);
     if (!tab) return;
     const isErr = isGoogleErrorTitle(titleHint ?? wc.getTitle());
     tab.lastGoogleSiteUrl = trackGoogleSiteUrl(url, tab.lastGoogleSiteUrl || '');
     tab.lastGoogleEntryUrl = trackGoogleAuthEntry(url, tab.lastGoogleEntryUrl || '');
     tab.googleAuthNotice = detectGoogleAuthNotice(url, tab.lastGoogleEntryUrl, false, isErr, tab.lastGoogleSiteUrl);
+    clearGoogleStallTimer(tab);
+    if (!tab.googleAuthNotice && /^https:\/\/accounts\.google\.com\/signin\/oauth\/id\b/i.test(url)) {
+      const targetUrl = url;
+      tab.googleStallTimer = setTimeout(() => {
+        tab.googleStallTimer = null;
+        const cur = tabs.get(id);
+        if (!cur || !cur.view || cur.view.webContents.isDestroyed()) return;
+        const liveUrl = cur.view.webContents.getURL() || cur.info.url;
+        if (!/^https:\/\/accounts\.google\.com\/signin\/oauth\/id\b/i.test(liveUrl)) return;
+        cur.googleAuthNotice = detectGoogleAuthNotice(
+          liveUrl || targetUrl,
+          cur.lastGoogleEntryUrl || '',
+          false,
+          false,
+          cur.lastGoogleSiteUrl || '',
+          true
+        );
+        if (id === activeTabId) syncGoogleAuthNotice();
+      }, 5000);
+    }
     if (id === activeTabId) syncGoogleAuthNotice();
   };
 
@@ -1162,6 +1248,12 @@ function attachViewEvents(id: string, view: WebContentsView) {
     tab.info.title = wc.getTitle() || nextUrl;
     tab.info.canGoBack = wc.navigationHistory.canGoBack();
     tab.info.canGoForward = wc.navigationHistory.canGoForward();
+    if (!wc.isDestroyed()) {
+      wc.send('web:navState', {
+        canGoBack: tab.info.canGoBack,
+        canGoForward: tab.info.canGoForward,
+      });
+    }
     updateTabGoogleAuth(nextUrl);
     scheduleBroadcastTabs();
   };
@@ -1181,6 +1273,7 @@ function attachViewEvents(id: string, view: WebContentsView) {
   });
 
   wc.on('did-finish-load', () => {
+    wc.setVisualZoomLevelLimits(1, 5).catch(() => {});
     const tab = tabs.get(id);
     if (!tab) return;
     const loadedUrl = wc.getURL() || tab.info.url;
@@ -1238,6 +1331,26 @@ function attachViewEvents(id: string, view: WebContentsView) {
   });
 
   wc.on('did-navigate', updateMeta);
+
+  wc.on('zoom-changed', () => {
+    setImmediate(() => {
+      if (wc.isDestroyed()) return;
+      const tab = tabs.get(id);
+      if (!tab) return;
+      tab.info.zoomLevel = wc.getZoomLevel();
+      scheduleBroadcastTabs(true);
+    });
+  });
+
+  wc.on('input-event', (_e, inputEvent) => {
+    if (inputEvent.type === 'gestureScrollEnd' || inputEvent.type === 'gestureFlingStart') {
+      if (!wc.isDestroyed()) wc.send('web:gestureEnd');
+    }
+  });
+
+  wc.on('before-input-event', (event, input) => {
+    handleBrowserBeforeInput(event, input);
+  });
 
   wc.on('did-fail-load', (_e, errorCode, errorDescription, validatedURL, isMainFrame) => {
     if (!isMainFrame || errorCode === -3) return; // -3 is ERR_ABORTED (normal on redirects/SPA)
@@ -1391,24 +1504,32 @@ function attachViewEvents(id: string, view: WebContentsView) {
           height: 680,
           autoHideMenuBar: true,
           webPreferences: {
+            preload: path.join(__dirname, 'web-preload.cjs'),
             sandbox: true,
             contextIsolation: true,
+            nodeIntegrationInSubFrames: true,
             ...(tab?.info.incognito ? { partition: getIncognitoPartition() } : {}),
           },
         },
       };
     }
-    createTab(url, undefined, { incognito: tab?.info.incognito });
+    createTab(url, undefined, {
+      activate: disposition !== 'background-tab',
+      afterTabId: id,
+      incognito: tab?.info.incognito,
+    });
     return { action: 'deny' };
   });
 
   wc.on('did-create-window', (childWin, details) => {
     const pwc = childWin.webContents;
+    const pwcId = pwc.id;
     pwc.setWindowOpenHandler(() => ({ action: 'deny' }));
     pwc.on('will-navigate', (event, navUrl) => {
       if (!isHttpOrHttpsUrl(navUrl)) event.preventDefault();
     });
     const updatePopupGoogleAuth = (url: string, titleHint?: string) => {
+      syncGoogleCompatFlowForUrl(pwc, url);
       const prevEntry = popupGoogleAuthState?.win === childWin ? popupGoogleAuthState.entryUrl : '';
       const prevSite = popupGoogleAuthState?.win === childWin ? popupGoogleAuthState.siteUrl : '';
       const siteUrl = trackGoogleSiteUrl(url, prevSite);
@@ -1430,6 +1551,7 @@ function attachViewEvents(id: string, view: WebContentsView) {
       if (isGoogleErrorTitle(title)) updatePopupGoogleAuth(pwc.getURL(), title);
     });
     childWin.on('closed', () => {
+      googleCompatFlows.delete(pwcId);
       if (popupGoogleAuthState?.win === childWin) {
         popupGoogleAuthState = null;
         syncGoogleAuthNotice();
@@ -1486,7 +1608,7 @@ function getIncognitoPartition(): string {
   return incognitoPartitionName;
 }
 
-function reloadTab(id: string) {
+function reloadTab(id: string, ignoreCache = false) {
   const tab = tabs.get(id);
   if (!tab) return;
   if (tab.view && !tab.view.webContents.isDestroyed()) {
@@ -1494,6 +1616,8 @@ function reloadTab(id: string) {
     if (wc.getURL().startsWith('data:text/html') && !tab.info.url.startsWith('emergent://')) {
       tab.loadedUrl = tab.info.url;
       wc.loadURL(tab.info.url).catch(() => {});
+    } else if (ignoreCache) {
+      wc.reloadIgnoringCache();
     } else {
       wc.reload();
     }
@@ -1502,6 +1626,63 @@ function reloadTab(id: string) {
     tab.loadedUrl = tab.info.url;
     view.webContents.loadURL(tab.info.url).catch(() => {});
     if (id === activeTabId || id === splitTabId) syncActiveView();
+  }
+}
+
+function stopTab(id: string) {
+  const wc = tabs.get(id)?.view?.webContents;
+  if (wc && !wc.isDestroyed()) wc.stop();
+}
+
+function findTabByWebContents(wc: Electron.WebContents): ManagedTab | undefined {
+  for (const tab of tabs.values()) {
+    if (tab.view && !tab.view.webContents.isDestroyed() && tab.view.webContents.id === wc.id) {
+      return tab;
+    }
+  }
+  return undefined;
+}
+
+function switchTabByOffset(offset: number) {
+  if (tabOrder.length < 2) return;
+  exitHtmlFullscreenIfNeeded();
+  const cur = tabOrder.indexOf(activeTabId);
+  const nextIdx = (cur + offset + tabOrder.length) % tabOrder.length;
+  activeTabId = tabOrder[nextIdx];
+  const nextTab = tabs.get(activeTabId);
+  if (nextTab) nextTab.lastActiveAt = Date.now();
+  syncActiveView();
+  scheduleBroadcastTabs(true);
+}
+
+function handleBrowserBeforeInput(event: Electron.Event, input: Electron.Input) {
+  if (input.type !== 'keyDown') return;
+  if (input.key === 'Tab' && input.control && !input.meta && !input.alt) {
+    event.preventDefault();
+    switchTabByOffset(input.shift ? -1 : 1);
+    return;
+  }
+  if (input.control && !input.meta && !input.alt && (input.key === 'PageUp' || input.key === 'PageDown')) {
+    event.preventDefault();
+    switchTabByOffset(input.key === 'PageUp' ? -1 : 1);
+    return;
+  }
+  if (
+    process.platform === 'darwin' &&
+    input.meta &&
+    input.alt &&
+    !input.control &&
+    !input.shift &&
+    (input.key === 'ArrowLeft' || input.key === 'ArrowRight')
+  ) {
+    event.preventDefault();
+    switchTabByOffset(input.key === 'ArrowLeft' ? -1 : 1);
+    return;
+  }
+  const primaryMod = process.platform === 'darwin' ? input.meta && !input.control : input.control && !input.meta;
+  if (primaryMod && !input.alt && (input.key === '+' || (input.key === '=' && input.shift))) {
+    event.preventDefault();
+    setTabZoom(activeTabId, 'in');
   }
 }
 
@@ -1553,8 +1734,10 @@ function ensureTabView(tab: ManagedTab): WebContentsView {
   if (tab.view) return tab.view;
   const view = new WebContentsView({
     webPreferences: {
+      preload: path.join(__dirname, 'web-preload.cjs'),
       sandbox: true,
       contextIsolation: true,
+      nodeIntegrationInSubFrames: true,
       backgroundThrottling: true,
       spellcheck: false,
       ...(tab.info.incognito ? { partition: getIncognitoPartition() } : {}),
@@ -1562,6 +1745,7 @@ function ensureTabView(tab: ManagedTab): WebContentsView {
   });
   view.setBackgroundColor('#ffffff');
   view.setBorderRadius(VIEW_BORDER_RADIUS);
+  view.webContents.setVisualZoomLevelLimits(1, 5).catch(() => {});
   if (tab.info.zoomLevel) {
     view.webContents.setZoomLevel(tab.info.zoomLevel);
   }
@@ -1576,7 +1760,7 @@ function ensureTabView(tab: ManagedTab): WebContentsView {
 function createTab(
   rawUrl = 'emergent://newtab',
   presetTitle?: string,
-  opts?: { lazy?: boolean; activate?: boolean; incognito?: boolean }
+  opts?: { lazy?: boolean; activate?: boolean; incognito?: boolean; afterTabId?: string }
 ): TabInfo {
   const id = `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
   const url = normalizeUrl(rawUrl);
@@ -1612,7 +1796,16 @@ function createTab(
   };
 
   tabs.set(id, tab);
-  tabOrder.push(id);
+  const afterIdx = opts?.afterTabId ? tabOrder.indexOf(opts.afterTabId) : -1;
+  if (afterIdx !== -1) {
+    let insertIdx = afterIdx + 1;
+    while (insertIdx < tabOrder.length && tabs.get(tabOrder[insertIdx])?.info.pinned) {
+      insertIdx += 1;
+    }
+    tabOrder.splice(insertIdx, 0, id);
+  } else {
+    tabOrder.push(id);
+  }
   if (shouldActivate) activeTabId = id;
 
   if (!isLazy && !url.startsWith('emergent://')) {
@@ -1641,7 +1834,11 @@ function navigateTab(id: string, rawUrl: string) {
       detachSplitView();
       splitTabId = null;
     }
-    if (tab.view) {
+    if (tab.googleStallTimer) {
+    clearTimeout(tab.googleStallTimer);
+    tab.googleStallTimer = null;
+  }
+  if (tab.view) {
       try {
         if (!tab.view.webContents.isDestroyed()) tab.view.webContents.close();
       } catch {
@@ -1662,6 +1859,10 @@ function navigateTab(id: string, rawUrl: string) {
     tab.lastGoogleEntryUrl = '';
     tab.lastGoogleSiteUrl = '';
     tab.googleAuthNotice = null;
+    if (tab.googleStallTimer) {
+      clearTimeout(tab.googleStallTimer);
+      tab.googleStallTimer = null;
+    }
     syncActiveView();
     scheduleBroadcastTabs(true);
     return;
@@ -1694,6 +1895,10 @@ function closeTab(id: string) {
   if (splitTabId === id) {
     detachSplitView();
     splitTabId = null;
+  }
+  if (tab.googleStallTimer) {
+    clearTimeout(tab.googleStallTimer);
+    tab.googleStallTimer = null;
   }
   if (tab.view) {
     try {
@@ -1734,6 +1939,9 @@ function installApplicationMenu() {
   type ShortcutAction =
     | 'focus-url'
     | 'find'
+    | 'find-next'
+    | 'find-prev'
+    | 'bookmark-page'
     | 'slot-picker'
     | 'dom-picker'
     | 'ask-agents'
@@ -1863,6 +2071,8 @@ function installApplicationMenu() {
           },
         },
         { label: '페이지 내 찾기', accelerator: 'CmdOrCtrl+F', click: () => sendShortcut('find') },
+        { label: '다음 찾기', accelerator: 'CmdOrCtrl+G', click: () => sendShortcut('find-next', false) },
+        { label: '이전 찾기', accelerator: 'CmdOrCtrl+Shift+G', click: () => sendShortcut('find-prev', false) },
         { type: 'separator' },
         {
           label: '확대',
@@ -1928,35 +2138,27 @@ function installApplicationMenu() {
             if (activeTabId) reloadTab(activeTabId);
           },
         },
+        {
+          label: '강력 새로고침 (캐시 무시)',
+          accelerator: 'CmdOrCtrl+Shift+R',
+          click: () => {
+            if (activeTabId) reloadTab(activeTabId, true);
+          },
+        },
         { type: 'separator' },
+        { label: '이 페이지 북마크', accelerator: 'CmdOrCtrl+D', click: () => sendShortcut('bookmark-page', false) },
         { label: '방문 기록', accelerator: 'CmdOrCtrl+Y', click: () => sendShortcut('history') },
         { label: '북마크 바 토글', accelerator: 'CmdOrCtrl+Shift+B', click: () => sendShortcut('bookmarks-bar', false) },
         { type: 'separator' },
         {
           label: '이전 탭',
           accelerator: 'CmdOrCtrl+Shift+[',
-          click: () => {
-            if (tabOrder.length < 2) return;
-            exitHtmlFullscreenIfNeeded();
-            const cur = tabOrder.indexOf(activeTabId);
-            const nextIdx = (cur - 1 + tabOrder.length) % tabOrder.length;
-            activeTabId = tabOrder[nextIdx];
-            syncActiveView();
-            scheduleBroadcastTabs(true);
-          },
+          click: () => switchTabByOffset(-1),
         },
         {
           label: '다음 탭',
           accelerator: 'CmdOrCtrl+Shift+]',
-          click: () => {
-            if (tabOrder.length < 2) return;
-            exitHtmlFullscreenIfNeeded();
-            const cur = tabOrder.indexOf(activeTabId);
-            const nextIdx = (cur + 1) % tabOrder.length;
-            activeTabId = tabOrder[nextIdx];
-            syncActiveView();
-            scheduleBroadcastTabs(true);
-          },
+          click: () => switchTabByOffset(1),
         },
         { type: 'separator' },
         ...tabSwitchItems,
@@ -2122,13 +2324,28 @@ function createWindow() {
     }
   });
 
-  // macOS trackpad 2-finger horizontal swipe for Back / Forward
+  mainWindow.webContents.on('before-input-event', (event, input) => {
+    handleBrowserBeforeInput(event, input);
+  });
+
+  // macOS trackpad 3-finger swipe fallback for Back / Forward (2-finger swipe is handled via web-preload)
   mainWindow.on('swipe', (_event, direction) => {
     const wc = tabs.get(activeTabId)?.view?.webContents;
     if (!wc || wc.isDestroyed()) return;
     if (direction === 'left' && wc.navigationHistory.canGoBack()) {
       wc.navigationHistory.goBack();
     } else if (direction === 'right' && wc.navigationHistory.canGoForward()) {
+      wc.navigationHistory.goForward();
+    }
+  });
+
+  // Windows / Linux hardware mouse Back & Forward buttons
+  mainWindow.on('app-command', (_event, cmd) => {
+    const wc = tabs.get(activeTabId)?.view?.webContents;
+    if (!wc || wc.isDestroyed()) return;
+    if (cmd === 'browser-backward' && wc.navigationHistory.canGoBack()) {
+      wc.navigationHistory.goBack();
+    } else if (cmd === 'browser-forward' && wc.navigationHistory.canGoForward()) {
       wc.navigationHistory.goForward();
     }
   });
@@ -2196,7 +2413,73 @@ function registerIpcHandlers() {
     const wc = tabs.get(id)?.view?.webContents;
     if (wc && !wc.isDestroyed()) wc.navigationHistory.goForward();
   });
-  ipcMain.handle('tabs:reload', (_e, id: string) => reloadTab(id));
+  ipcMain.handle('tabs:reload', (_e, id: string, ignoreCache?: boolean) => reloadTab(id, Boolean(ignoreCache)));
+  ipcMain.handle('tabs:stop', (_e, id: string) => stopTab(id));
+  ipcMain.handle('tabs:showHistoryMenu', (_e, id: string, direction: 'back' | 'forward', x?: number, y?: number) => {
+    const wc = tabs.get(id)?.view?.webContents;
+    if (!wc || wc.isDestroyed() || !mainWindow || mainWindow.isDestroyed()) return;
+    const entries = wc.navigationHistory.getAllEntries();
+    const activeIdx = wc.navigationHistory.getActiveIndex();
+    const items: Electron.MenuItemConstructorOptions[] = [];
+
+    const step = direction === 'back' ? -1 : 1;
+    for (let i = activeIdx + step; i >= 0 && i < entries.length && items.length < 15; i += step) {
+      const entry = entries[i];
+      if (!entry) continue;
+      items.push({
+        label: (entry.title || entry.url || 'Untitled').slice(0, 64),
+        sublabel: entry.url?.slice(0, 72),
+        click: () => {
+          if (!wc.isDestroyed()) wc.navigationHistory.goToIndex(i);
+        },
+      });
+    }
+
+    if (items.length === 0) return;
+    Menu.buildFromTemplate(items).popup({
+      window: mainWindow,
+      ...(typeof x === 'number' && typeof y === 'number' ? { x: Math.round(x), y: Math.round(y) } : {}),
+    });
+  });
+
+  ipcMain.handle('web:canNavigate', (e) => {
+    const tab = findTabByWebContents(e.sender);
+    const wc = tab?.view?.webContents;
+    if (!wc || wc.isDestroyed()) return { canGoBack: false, canGoForward: false };
+    return {
+      canGoBack: wc.navigationHistory.canGoBack(),
+      canGoForward: wc.navigationHistory.canGoForward(),
+    };
+  });
+
+  ipcMain.on('web:navAction', (e, direction: 'back' | 'forward', source?: 'swipe' | 'button' | 'key') => {
+    const tab = findTabByWebContents(e.sender);
+    const wc = tab?.view?.webContents;
+    if (!tab || !wc || wc.isDestroyed()) return;
+    const now = Date.now();
+    if (source === 'swipe' && tab.lastSwipeNavAt && now - tab.lastSwipeNavAt < 350) return;
+    if (direction === 'back' && wc.navigationHistory.canGoBack()) {
+      if (source === 'swipe') tab.lastSwipeNavAt = now;
+      wc.navigationHistory.goBack();
+    } else if (direction === 'forward' && wc.navigationHistory.canGoForward()) {
+      if (source === 'swipe') tab.lastSwipeNavAt = now;
+      wc.navigationHistory.goForward();
+    }
+  });
+
+  ipcMain.on('web:swipeOverlay', (e, payload: unknown) => {
+    if (!e.sender.isDestroyed()) {
+      e.sender.send('web:swipeOverlay', payload);
+    }
+  });
+
+  ipcMain.on('web:stopIfLoading', (e) => {
+    const tab = findTabByWebContents(e.sender);
+    const wc = tab?.view?.webContents;
+    if (wc && !wc.isDestroyed() && wc.isLoadingMainFrame()) {
+      wc.stop();
+    }
+  });
   ipcMain.handle('tabs:setZoom', (_e, delta: 'in' | 'out' | 'reset') => setTabZoom(activeTabId, delta));
   ipcMain.handle('tabs:reorder', (_e, fromId: string, toId: string) => {
     const fromTab = tabs.get(fromId);
@@ -3774,6 +4057,39 @@ function registerIpcHandlers() {
       return false;
     }
   });
+  handleTrusted('system:retryGoogleCompat', (_e, rawTargetUrl?: string) => {
+    const popupActive = popupGoogleAuthState?.win && !popupGoogleAuthState.win.isDestroyed();
+    const activeTab = tabs.get(activeTabId);
+    const targetWc = popupActive ? popupGoogleAuthState!.win.webContents : activeTab?.view?.webContents;
+    if (!targetWc || targetWc.isDestroyed()) return false;
+    const liveUrl = targetWc.getURL() || '';
+    const entryUrl = popupActive ? popupGoogleAuthState!.entryUrl : activeTab?.lastGoogleEntryUrl || '';
+    const siteUrl = popupActive ? popupGoogleAuthState!.siteUrl : activeTab?.lastGoogleSiteUrl || '';
+    const candidate = resolveGoogleCompatRetryUrl(
+      liveUrl || String(rawTargetUrl || ''),
+      entryUrl,
+      siteUrl
+    );
+    try {
+      const u = new URL(candidate);
+      if (u.protocol !== 'https:' && u.protocol !== 'http:') return false;
+    } catch {
+      return false;
+    }
+    googleCompatFlows.set(targetWc.id, {
+      sawAccounts: isGoogleAccountsAuthUrl(candidate),
+      expiresAt: Date.now() + 10 * 60_000,
+    });
+    targetWc.setUserAgent(GOOGLE_FIREFOX_COMPAT_UA);
+    if (popupActive && popupGoogleAuthState) {
+      popupGoogleAuthState = { ...popupGoogleAuthState, notice: null };
+    } else if (activeTab) {
+      activeTab.googleAuthNotice = null;
+    }
+    syncGoogleAuthNotice();
+    targetWc.loadURL(candidate).catch(() => {});
+    return true;
+  });
   handleTrusted('system:getMetrics', () => {
     const metrics = app.getAppMetrics();
     let appMemoryKB = 0;
@@ -3861,10 +4177,57 @@ function configureSession(ses: Electron.Session, isIncognito = false) {
     .replace(/\s*Swann\s?Browser\/[^\s]+/gi, '')
     .replace(/\s*Emergent\/[^\s]+/gi, '')
     .replace(/\s*Electron\/[^\s]+/gi, '');
+  resolvedCleanChromeUA = cleanChromeUA;
+  const chromeMatch = cleanChromeUA.match(/Chrome\/(\d+)\.(\d+\.\d+\.\d+)/);
+  const chromeMajor = chromeMatch ? chromeMatch[1] : '156';
+  const chromeFullVer = chromeMatch ? `${chromeMatch[1]}.${chromeMatch[2]}` : '156.0.8078.129';
+  const chromeChPlatform =
+    process.platform === 'win32' ? '"Windows"' : process.platform === 'linux' ? '"Linux"' : '"macOS"';
+  const chromeChUa = `"Chromium";v="${chromeMajor}", "Not:A-Brand";v="8", "Google Chrome";v="${chromeMajor}"`;
+  const chromeFullVersionList = `"Chromium";v="${chromeFullVer}", "Not:A-Brand";v="8.0.0.0", "Google Chrome";v="${chromeFullVer}"`;
+  const locale = (app.getLocale?.() || 'ko').toLowerCase();
+  const acceptLanguages = locale.startsWith('ko')
+    ? 'ko-KR,ko,en-US,en'
+    : locale.startsWith('ja')
+      ? 'ja-JP,ja,en-US,en'
+      : locale.startsWith('en')
+        ? 'en-US,en'
+        : `${locale},en-US,en`;
   if (!isIncognito) {
     app.userAgentFallback = cleanChromeUA;
   }
-  ses.setUserAgent(cleanChromeUA);
+  ses.setUserAgent(cleanChromeUA, acceptLanguages);
+
+  // Align Sec-CH-UA Client Hints with Chrome User-Agent across mainFrame, subFrames, and XHR (or strip cleanly during Firefox compatibility retry)
+  ses.webRequest.onBeforeSendHeaders({ urls: ['https://*/*'] }, (details, callback) => {
+    const h = { ...details.requestHeaders };
+    const compatFlow = details.webContentsId ? googleCompatFlows.get(details.webContentsId) : undefined;
+    if (compatFlow && compatFlow.expiresAt > Date.now()) {
+      h['User-Agent'] = GOOGLE_FIREFOX_COMPAT_UA;
+      for (const k of Object.keys(h)) {
+        if (/^sec-ch-ua/i.test(k)) delete h[k];
+      }
+      callback({ requestHeaders: h });
+      return;
+    }
+
+    let hadFullVersionList = false;
+    for (const k of Object.keys(h)) {
+      if (/^sec-ch-ua-full-version-list$/i.test(k)) {
+        hadFullVersionList = true;
+        delete h[k];
+      } else if (/^sec-ch-ua(-mobile|-platform)?$/i.test(k)) {
+        delete h[k];
+      }
+    }
+    h['Sec-CH-UA'] = chromeChUa;
+    h['Sec-CH-UA-Mobile'] = '?0';
+    h['Sec-CH-UA-Platform'] = chromeChPlatform;
+    if (hadFullVersionList) {
+      h['Sec-CH-UA-Full-Version-List'] = chromeFullVersionList;
+    }
+    callback({ requestHeaders: h });
+  });
 
   // Built-in Fast Network Ad & Tracker Blocker
   ses.webRequest.onBeforeRequest({ urls: ['*://*/*'] }, (details, callback) => {
@@ -4099,27 +4462,30 @@ function startPageSelectionWatcher() {
   }, 2000);
 }
 
-app.whenReady().then(() => {
-  if (process.platform === 'darwin') {
-    const iconPath = path.join(__dirname, '../build/icon.png');
-    if (fs.existsSync(iconPath)) app.dock?.setIcon(iconPath);
-  }
-  setupSessionHandlers();
-  registerIpcHandlers();
-  createWindow();
-  startTabMemorySampler();
-  startPageSelectionWatcher();
-  mainWindow?.webContents.once('did-finish-load', () => {
-    void runStartupUpgradeGuard();
-    startOpenSourceUpdateWatcher();
-  });
+if (gotSingleInstanceLock) {
+  app.whenReady().then(() => {
+    if (process.platform === 'darwin') {
+      const iconPath = path.join(__dirname, '../build/icon.png');
+      if (fs.existsSync(iconPath)) app.dock?.setIcon(iconPath);
+    }
+    setupSessionHandlers();
+    registerIpcHandlers();
+    createWindow();
+    startTabMemorySampler();
+    startPageSelectionWatcher();
+    mainWindow?.webContents.once('did-finish-load', () => {
+      void runStartupUpgradeGuard();
+      startOpenSourceUpdateWatcher();
+    });
 
-  app.on('activate', () => {
-    if (!mainWindow || mainWindow.isDestroyed()) createWindow();
+    app.on('activate', () => {
+      if (!mainWindow || mainWindow.isDestroyed()) createWindow();
+    });
   });
-});
+}
 
 app.on('before-quit', () => {
+  if (!gotSingleInstanceLock) return;
   if (tabMemoryTimer) { clearInterval(tabMemoryTimer); tabMemoryTimer = null; }
   if (updateWatcherTimeout) { clearTimeout(updateWatcherTimeout); updateWatcherTimeout = null; }
   if (updateWatcherTimer) { clearInterval(updateWatcherTimer); updateWatcherTimer = null; }

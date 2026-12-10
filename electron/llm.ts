@@ -24,6 +24,7 @@ import {
   type GeneratedGenePayload,
 } from './demo-genes';
 import { listAllMcpTools } from './mcp-host';
+import { callKantRelayVision } from './kant-bridge';
 import type {
   ApiUsageOperation,
   CompiledGene,
@@ -874,9 +875,23 @@ export async function callLLMVision(
   mimeType: 'image/jpeg' | 'image/png' = 'image/jpeg',
   modelOverride?: string
 ): Promise<string> {
+  const cfg = getLLMConfig();
+  if (cfg.provider === 'antigravity') {
+    const relayModel =
+      modelOverride && modelOverride.startsWith('claude-')
+        ? modelOverride
+        : 'claude-haiku-5-5';
+    const fast = await callKantRelayVision({
+      systemPrompt,
+      userPrompt,
+      imageBase64,
+      mimeType,
+      model: relayModel,
+    });
+    if (fast) return fast;
+  }
   if (!imageBase64) return callLLM(systemPrompt, userPrompt);
 
-  const cfg = getLLMConfig();
   const apiKey = getResolvedApiKey();
   if (cfg.provider === 'demo') throw new Error('DEMO_MODE');
 

@@ -6,6 +6,7 @@ import { callLLMVision } from './llm';
 import { getBlockedDomains, getLLMConfig, saveMemory, searchMemory } from './store';
 import { callMcpTool, listAllMcpTools } from './mcp-host';
 import { COMPUTER_MCP_SERVER_ID, jobContext, takeScreenShot } from './computer-control';
+import { isKantLinked } from './kant-bridge';
 import { SITE_TOOLS } from './site-tools';
 import type {
   GoogleAuthNotice,
@@ -60,6 +61,10 @@ function isGoogleRejectedPath(pathname: string): boolean {
   return /^\/(?:v\d+\/)?signin\/rejected\b/i.test(pathname);
 }
 
+function isGoogleStallPronePath(pathname: string): boolean {
+  return /^\/signin\/oauth\/id\b/i.test(pathname);
+}
+
 function isStatelessGoogleEntry(u: URL): boolean {
   if (u.searchParams.has('part') || u.searchParams.has('as') || u.searchParams.has('dsh')) return false;
   return u.pathname === '/' || /^\/o\/oauth2(?:\/v2)?\/auth\b/i.test(u.pathname);
@@ -100,11 +105,12 @@ function rebuildCleanOAuthUrl(u: URL): string {
 }
 
 function resolveGoogleAuthRetryUrl(u: URL, lastSiteUrl: string): string {
-  return getSafeNonAccountsUrl(u.searchParams.get('app_domain')) || getSafeNonAccountsUrl(lastSiteUrl);
+  return getSafeNonAccountsUrl(lastSiteUrl) || getSafeNonAccountsUrl(u.searchParams.get('app_domain'));
 }
 
 function resolveGoogleAuthOpenUrl(u: URL, lastEntryUrl: string, lastSiteUrl: string): string {
-  if (lastEntryUrl) {
+  const getStatelessEntry = () => {
+    if (!lastEntryUrl) return '';
     try {
       const prev = new URL(lastEntryUrl);
       if (prev.protocol === 'https:' && (!/^accounts\.google\.com$/i.test(prev.hostname) || isStatelessGoogleEntry(prev))) {
@@ -113,13 +119,15 @@ function resolveGoogleAuthOpenUrl(u: URL, lastEntryUrl: string, lastSiteUrl: str
     } catch {
       // ignore invalid recorded entry URL
     }
-  }
+    return '';
+  };
   if (hasLoopbackRedirectParam(u)) {
-    const cleanOAuth = rebuildCleanOAuthUrl(u);
-    if (cleanOAuth) return cleanOAuth;
+    return getStatelessEntry() || rebuildCleanOAuthUrl(u) || 'https://accounts.google.com/';
   }
   const siteUrl = resolveGoogleAuthRetryUrl(u, lastSiteUrl);
   if (siteUrl) return siteUrl;
+  const entry = getStatelessEntry();
+  if (entry) return entry;
   const cleanOAuth = rebuildCleanOAuthUrl(u);
   if (cleanOAuth) return cleanOAuth;
   const cont = u.searchParams.get('continue');
@@ -136,9 +144,44 @@ function resolveGoogleAuthOpenUrl(u: URL, lastEntryUrl: string, lastSiteUrl: str
   return 'https://accounts.google.com/';
 }
 
+export function resolveGoogleCompatRetryUrl(rawUrl: string, lastEntryUrl = '', lastSiteUrl = ''): string {
+  try {
+    const u = new URL(rawUrl);
+    if (
+      hasLoopbackRedirectParam(u) ||
+      u.searchParams.get('client_id') ||
+      u.searchParams.get('redirect_uri') ||
+      u.searchParams.get('app_domain')
+    ) {
+      return resolveGoogleAuthOpenUrl(u, lastEntryUrl, lastSiteUrl);
+    }
+    const cont = u.searchParams.get('continue');
+    if (cont) {
+      const safeCont = getSafeNonAccountsUrl(cont);
+      if (safeCont) {
+        return `https://accounts.google.com/ServiceLogin?continue=${encodeURIComponent(safeCont)}`;
+      }
+    }
+    return resolveGoogleAuthOpenUrl(u, lastEntryUrl, lastSiteUrl);
+  } catch {
+    return getSafeNonAccountsUrl(lastSiteUrl) || 'https://accounts.google.com/ServiceLogin';
+  }
+}
+
 export function trackGoogleSiteUrl(rawUrl: string, prevSiteUrl = ''): string {
   const safe = getSafeNonAccountsUrl(rawUrl);
-  return safe || prevSiteUrl;
+  if (!safe) return prevSiteUrl;
+  try {
+    const u = new URL(safe);
+    if (prevSiteUrl && /\/(?:oauth2?|sso)\//i.test(u.pathname)) {
+      const prevHost = new URL(prevSiteUrl).hostname.split('.').slice(-2).join('.');
+      const nextHost = u.hostname.split('.').slice(-2).join('.');
+      if (prevHost === nextHost) return prevSiteUrl;
+    }
+  } catch {
+    // keep safe
+  }
+  return safe;
 }
 
 export function trackGoogleAuthEntry(rawUrl: string, prevEntryUrl = ''): string {
@@ -159,7 +202,8 @@ export function detectGoogleAuthNotice(
   lastEntryUrl = '',
   isPopup = false,
   isErrorPage = false,
-  lastSiteUrl = ''
+  lastSiteUrl = '',
+  isStalled = false
 ): GoogleAuthNotice | null {
   try {
     const u = new URL(rawUrl);
@@ -196,6 +240,14 @@ export function detectGoogleAuthNotice(
     if (isErrorPage) {
       return {
         reason: 'error-400',
+        openUrl: resolveGoogleAuthOpenUrl(u, lastEntryUrl, lastSiteUrl),
+        retryUrl,
+        isPopup,
+      };
+    }
+    if (isStalled && isGoogleStallPronePath(u.pathname)) {
+      return {
+        reason: 'stalled',
         openUrl: resolveGoogleAuthOpenUrl(u, lastEntryUrl, lastSiteUrl),
         retryUrl,
         isPopup,
@@ -579,11 +631,15 @@ interface PlannedAgentAction {
     | 'ask'
     | 'done';
   steps?: Array<{
-    action: 'type' | 'click' | 'select' | 'pressKey';
+    action: 'type' | 'click' | 'select' | 'pressKey' | 'mcpTool' | 'wait';
     ref?: string;
     text?: string;
     submit?: boolean;
     key?: string;
+    serverId?: string;
+    toolName?: string;
+    args?: Record<string, unknown>;
+    ms?: number;
   }>;
   ref?: string;
   toRef?: string;
@@ -658,7 +714,9 @@ Return ONLY valid JSON:
 
 Rules:
 - Prefer DOM "click" with "ref" whenever available; use "clickPoint" (normalized screenshot x, y coordinates) ONLY for visual/canvas/SPA controls missing from DOM refs.
-- 속도 최적화(배치 실행): 같은 화면에 여러 입력칸·드롭다운·버튼(예: 아이디+비밀번호+로그인, 이름+연락처+이메일+다음)이 한꺼번에 보이면 매 칸마다 턴을 나누지 말고 action="batch"에 steps 배열(최대 5개: type/select/click/pressKey)로 한 번에 처리하라. 결제·최종 제출 버튼만 마지막에 따로 확인한다.
+- 속도 최적화(배치 실행): 같은 화면에 여러 입력칸·드롭다운·버튼(예: 아이디+비밀번호+로그인, 글쓰기 입력+게시, 이름+연락처+다음)이 한꺼번에 보이면 매 칸마다 턴을 나누지 말고 action="batch"에 steps 배열(최대 5개)로 한 번에 처리하라. 웹에서는 type/select/click/pressKey, 맥 컨트롤에서도 mcpTool(computer_click/computer_type/computer_key/computer_scroll/computer_open_app)과 wait을 한 batch로 묶어 1턴에 끝낼 수 있다. 결제·최종 삭제·명시적으로 확인이 필요한 게시 버튼만 마지막에 따로 확인한다.
+- 직접 이동 우선: 현재 탭이 목표와 무관하면 검색 엔진을 거치지 말고 바로 공식 URL(스레드 https://www.threads.net, 인스타 https://www.instagram.com, X https://x.com, 네이버 https://www.naver.com, 쿠팡 https://www.coupang.com 등)로 navigate하라.
+- 반복 금지: computer_open_app을 한 번 실행해 앱이 열렸으면 같은 앱에 computer_open_app을 다시 부르지 말고 첨부된 스크린샷을 보고 바로 클릭·입력·단축키(Cmd+F/Cmd+N/Cmd+Enter)나 computer_ax_tree로 다음 동작을 진행하라. 같은 행동이 실패하면 즉시 다른 ref, clickPoint, 단축키, 또는 ask로 전환하라.
 - Extra actions: "hover" (ref; opens hover menus), "select" (ref of a <select>, text = option label or value), "drag" (ref = source, toRef = target), "scrollTo" (ref; bring an off-screen element into view). Elements flagged offscreen:true are outside the viewport; refs like "f1e3" live inside an iframe. Elements with expanded:"false" are collapsed menus: click them to open. Page text begins with a [scrollY ...] summary.
 - Use "pressKey" ("Escape" to close popups/modals, "Enter" to submit) or "wait" if a dynamic SPA page is still loading.
 - If the goal can already be answered from the screenshot or page text, return action="done" with a crisp Korean summary immediately.
@@ -871,9 +929,13 @@ async function runLoop(
 
   const historyLog: string[] = [];
   let lastPromptUrl = '';
+  let lastActionSig = '';
+  let consecutiveRepeats = 0;
+  let lastStepFailed = false;
   const steerNotes: string[] = [];
   const limit = Math.min(Math.max(maxSteps || 25, 1), 40);
   const isMacControlGoal = /^\[맥 (?:컨트롤|앱|파일)/.test(goal);
+  const hasFastRelayVision = cfg.provider === 'antigravity' && isKantLinked();
 
   for (let stepNum = 1; stepNum <= limit; stepNum++) {
     if (isAborted()) {
@@ -945,8 +1007,8 @@ async function runLoop(
       historyLog.push(`Step ${stepNum}: 사람 확인을 사용자가 완료함`);
       continue;
     }
-    // Skip unnecessary GPU viewport capture when the active provider is text-only (e.g. antigravity) or Mac desktop control
-    const needViewportVision = Boolean(active?.wc && snapshot && !isMacControlGoal && cfg.provider !== 'antigravity');
+    // Enable live viewport vision whenever a direct vision provider or fast KANT Relay Vision is available
+    const needViewportVision = Boolean(active?.wc && snapshot && !isMacControlGoal && (cfg.provider !== 'antigravity' || hasFastRelayVision));
     const visionCapture = needViewportVision && active?.wc ? await captureViewportJpeg(active.wc) : null;
     const screenShot = takeScreenShot();   // 컴퓨터 제어 도구가 방금 화면을 봤다면 웹뷰 대신 이 화면 전체를 모델에 보여 준다
     onStep({
@@ -958,7 +1020,14 @@ async function runLoop(
       status: 'running',
     });
     const allTabs = isMacControlGoal ? [] : controller.listTabs();
-    const mcpTools = listAllMcpTools();
+    const rawMcpTools = listAllMcpTools();
+    const goalNeedsDesktopTools = isMacControlGoal || /(?:파일|폴더|바탕화면|스크린샷|캡처|맥 앱|카톡|카카오톡|메시지|포토샵|엑셀|파워포인트|터미널|저장|첨부)/i.test(goal);
+    const mcpTools = rawMcpTools.filter((t) => {
+      if (isMacControlGoal) return t.serverId === COMPUTER_MCP_SERVER_ID;
+      if (t.name === 'computer_ask_phone' || t.name === 'send_to_phone' || t.name === 'save_note') return true;
+      if (goalNeedsDesktopTools && t.serverId === COMPUTER_MCP_SERVER_ID) return true;
+      return false;
+    });
     const activeDomain = (() => {
       try {
         return snapshot?.url ? new URL(snapshot.url).hostname : undefined;
@@ -1012,8 +1081,13 @@ async function runLoop(
 
     let plan!: PlannedAgentAction;
     let parseErr = '';
+    const escalateRelayModel =
+      hasFastRelayVision && (consecutiveRepeats >= 1 || lastStepFailed || (stepNum === 1 && isMacControlGoal));
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
+        const chosenModel = hasFastRelayVision
+          ? (escalateRelayModel || attempt > 0 ? 'claude-opus-5-5' : 'claude-haiku-5-5')
+          : (cfg.stepModel || cfg.roleModels?.agent);
         const raw = await callLLMVision(
           WEB_AGENT_SYSTEM_PROMPT,
           attempt === 0
@@ -1021,7 +1095,7 @@ async function runLoop(
             : `${userPrompt}\n\n이전 응답을 JSON으로 파싱하지 못했습니다(${parseErr}). 설명 없이 유효한 JSON 객체 하나만 다시 출력하세요.`,
           (isMacControlGoal ? screenShot : (screenShot ?? visionCapture))?.base64,
           'image/jpeg',
-          cfg.stepModel || cfg.roleModels?.agent
+          chosenModel
         );
         const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/i);
         const body = (fenced ? fenced[1] : raw).trim();
@@ -1336,10 +1410,38 @@ async function runLoop(
         detail = res.ok
           ? `MCP ${plan.toolName} 성공: ${JSON.stringify(res.content).slice(0, 180)}`
           : `MCP 오류: ${res.error}`;
-      } else if (plan.action === 'batch' && Array.isArray(plan.steps) && plan.steps.length > 0 && active?.wc) {
-        const wc = active.wc;
+      } else if (plan.action === 'batch' && Array.isArray(plan.steps) && plan.steps.length > 0) {
+        const wc = active?.wc ?? null;
         const ran: string[] = [];
-        for (const sub of plan.steps.slice(0, 5)) {
+        const safeBatchComputerTools = new Set([
+          'computer_click',
+          'computer_drag',
+          'computer_type',
+          'computer_key',
+          'computer_scroll',
+          'computer_open_app',
+          'computer_screenshot',
+        ]);
+        const batchSteps = plan.steps.slice(0, 5);
+        for (let bi = 0; bi < batchSteps.length; bi++) {
+          const sub = batchSteps[bi];
+          if (sub.action === 'wait') {
+            const w = Math.min(Math.max(sub.ms || 400, 100), 2500);
+            await new Promise((r) => setTimeout(r, w));
+            ran.push(`대기(${w}ms)`);
+            continue;
+          }
+          if (sub.action === 'mcpTool' && sub.toolName && safeBatchComputerTools.has(sub.toolName)) {
+            const sid = sub.serverId || COMPUTER_MCP_SERVER_ID;
+            const isLastComputerStep = !batchSteps.slice(bi + 1).some((s) => s.action === 'mcpTool');
+            const subArgs = isLastComputerStep ? (sub.args || {}) : { ...(sub.args || {}), _noSnap: true };
+            const res = await callMcpTool(sid, sub.toolName, subArgs);
+            ran.push(res.ok ? sub.toolName.replace(/^computer_/, '') : `${sub.toolName}(실패)`);
+            if (!res.ok) break;
+            await new Promise((r) => setTimeout(r, 60));
+            continue;
+          }
+          if (!wc) continue;
           if (sub.action === 'type' && sub.ref && REF_RE.test(sub.ref)) {
             const text = sub.text || '';
             const shouldSubmit = Boolean(sub.submit);
@@ -1389,7 +1491,7 @@ async function runLoop(
             );
             ran.push(`키[${sub.key}]`);
           }
-          await new Promise((r) => setTimeout(r, 80));
+          await new Promise((r) => setTimeout(r, 70));
         }
         detail = `일괄 실행(${ran.length}): ${ran.join(' → ')}`;
       } else if (active?.wc) {
@@ -1619,12 +1721,31 @@ async function runLoop(
         await active.wc.executeJavaScript("document.getElementById('__swann_mark')?.remove()", true).catch(() => {});
       }
 
-      // Let page settle briefly & check URL change (skip duplicate inspectWebContents; next loop reads fresh DOM)
+      // Wait smartly for navigation load completion (up to 1.6s) instead of blind sleep; keep non-nav settle crisp
       const prevUrl = active?.info.url || '';
-      const settleMs = plan.action === 'navigate' || plan.action === 'newTab' ? 250 : 160;
-      await new Promise((r) => setTimeout(r, settleMs));
+      if ((plan.action === 'navigate' || plan.action === 'newTab') && !isMacControlGoal) {
+        const navDeadline = Date.now() + 1600;
+        while (Date.now() < navDeadline) {
+          const curWc = controller.getActiveTab()?.wc;
+          if (!curWc || curWc.isDestroyed() || !curWc.isLoading()) break;
+          await new Promise((r) => setTimeout(r, 80));
+        }
+        await new Promise((r) => setTimeout(r, 120));
+      } else {
+        const settleMs = plan.action === 'click' || plan.action === 'clickPoint' || plan.action === 'batch' ? 140 : 80;
+        await new Promise((r) => setTimeout(r, settleMs));
+      }
       const afterActive = controller.getActiveTab();
       const urlDelta = afterActive && afterActive.info.url !== prevUrl ? ` → ${afterActive.info.url}` : '';
+
+      const actionSig = `${plan.action}:${plan.toolName || ''}:${plan.ref || ''}:${plan.url || ''}:${JSON.stringify(plan.args || '').slice(0, 80)}`;
+      if (actionSig === lastActionSig) {
+        consecutiveRepeats += 1;
+      } else {
+        lastActionSig = actionSig;
+        consecutiveRepeats = 0;
+      }
+      lastStepFailed = /오류|실패/.test(detail);
 
       const doneStep: WebAgentStep = {
         step: stepNum,
@@ -1637,7 +1758,11 @@ async function runLoop(
       steps.push(doneStep);
       onStep(doneStep);
       historyLog.push(`Step ${stepNum}: ${plan.action} -> ${detail}${urlDelta}`);
+      if (consecutiveRepeats >= 1) {
+        historyLog.push(`[경고] 방금 직전과 동일한 행동(${plan.toolName || plan.action})을 반복했습니다. 절대 같은 행동을 반복하지 말고 스크린샷을 확인해 다른 도구·단축키·좌표 또는 ask로 전환하세요.`);
+      }
     } catch (err) {
+      lastStepFailed = true;
       const msg = err instanceof Error ? err.message : String(err);
       const failStep: WebAgentStep = {
         step: stepNum,

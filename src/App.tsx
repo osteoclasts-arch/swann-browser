@@ -530,6 +530,8 @@ export const App: React.FC = () => {
   const lastBoundsRef = useRef<ViewportBounds | null>(null);
   const rafIdRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const navHoldTimerRef = useRef<number | null>(null);
+  const navHoldFiredRef = useRef(false);
 
   const showToast = useCallback(
     (message: string, opts?: { geneId?: string; showRollback?: boolean }) => {
@@ -590,6 +592,48 @@ export const App: React.FC = () => {
   const activeTab = useMemo(
     () => tabs.find((t) => t.id === activeTabId),
     [tabs, activeTabId]
+  );
+
+  const clearNavHoldTimer = useCallback(() => {
+    if (navHoldTimerRef.current) {
+      window.clearTimeout(navHoldTimerRef.current);
+      navHoldTimerRef.current = null;
+    }
+  }, []);
+
+  const navButtonProps = useCallback(
+    (direction: 'back' | 'forward', enabled: boolean) => ({
+      disabled: !enabled,
+      onMouseDown: (e: React.MouseEvent<HTMLButtonElement>) => {
+        if (e.button !== 0 || !enabled || !activeTab) return;
+        const rect = e.currentTarget.getBoundingClientRect();
+        const tabId = activeTab.id;
+        navHoldFiredRef.current = false;
+        clearNavHoldTimer();
+        navHoldTimerRef.current = window.setTimeout(() => {
+          navHoldFiredRef.current = true;
+          void window.emergent.tabs.showHistoryMenu(tabId, direction, rect.left, rect.bottom + 4);
+        }, 350);
+      },
+      onMouseUp: clearNavHoldTimer,
+      onMouseLeave: clearNavHoldTimer,
+      onContextMenu: (e: React.MouseEvent<HTMLButtonElement>) => {
+        if (!enabled || !activeTab) return;
+        e.preventDefault();
+        e.stopPropagation();
+        void window.emergent.tabs.showHistoryMenu(activeTab.id, direction, e.clientX, e.clientY);
+      },
+      onClick: () => {
+        if (navHoldFiredRef.current) {
+          navHoldFiredRef.current = false;
+          return;
+        }
+        if (!activeTab) return;
+        if (direction === 'back') void window.emergent.tabs.goBack(activeTab.id);
+        else void window.emergent.tabs.goForward(activeTab.id);
+      },
+    }),
+    [activeTab, clearNavHoldTimer]
   );
 
   const closeVibeModal = useCallback(() => {
@@ -894,6 +938,33 @@ export const App: React.FC = () => {
           findInputRef.current?.focus();
           findInputRef.current?.select();
         }, 20);
+      } else if (action === 'find-next') {
+        if (!findBarOpen) {
+          setFindBarOpen(true);
+          setTimeout(() => {
+            findInputRef.current?.focus();
+            findInputRef.current?.select();
+          }, 20);
+        } else if (findQuery) {
+          window.emergent.web.findInPage(findQuery, true);
+        }
+      } else if (action === 'find-prev') {
+        if (!findBarOpen) {
+          setFindBarOpen(true);
+          setTimeout(() => {
+            findInputRef.current?.focus();
+            findInputRef.current?.select();
+          }, 20);
+        } else if (findQuery) {
+          window.emergent.web.findInPage(findQuery, false);
+        }
+      } else if (action === 'bookmark-page') {
+        if (activeTab && !activeTab.url.startsWith('emergent://')) {
+          void window.emergent.bookmarks.toggle(activeTab.url, activeTab.title).then((res) => {
+            setBookmarks(res.bookmarks);
+            showToast(res.bookmarked ? `Bookmarked: ${activeTab.title}` : 'Bookmark removed');
+          });
+        }
       } else if (action === 'slot-picker') {
         setInspectMode((prev) => !prev);
       } else if (action === 'dom-picker') {
@@ -925,7 +996,7 @@ export const App: React.FC = () => {
       }
     });
     return offShortcut;
-  }, [triggerDomPicker, openEvolution, loadHistoryDrawer, toggleBookmarksBar, handleZoom, activeTabId]);
+  }, [triggerDomPicker, openEvolution, loadHistoryDrawer, toggleBookmarksBar, handleZoom, activeTabId, activeTab, findBarOpen, findQuery, showToast]);
 
   useEffect(() => {
     if (activeTab && !urlFocused && !askMode) {
@@ -954,12 +1025,44 @@ export const App: React.FC = () => {
         } else if (domPicking) {
           window.emergent.web.cancelPickElement();
           setDomPicking(false);
+        } else if (activeTab?.loading) {
+          void window.emergent.tabs.stop(activeTab.id);
+        }
+      } else if (!e.defaultPrevented) {
+        const tag = (e.target as HTMLElement | null)?.tagName;
+        const editable = tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || (e.target as HTMLElement | null)?.isContentEditable;
+        const isMacPlatform = navigator.platform.toLowerCase().includes('mac');
+        const navCombo = isMacPlatform
+          ? e.metaKey && !e.ctrlKey && !e.altKey && !e.shiftKey
+          : e.altKey && !e.ctrlKey && !e.metaKey && !e.shiftKey;
+        if (!editable && navCombo && activeTab) {
+          if (e.key === 'ArrowLeft' && activeTab.canGoBack) {
+            e.preventDefault();
+            void window.emergent.tabs.goBack(activeTab.id);
+          } else if (e.key === 'ArrowRight' && activeTab.canGoForward) {
+            e.preventDefault();
+            void window.emergent.tabs.goForward(activeTab.id);
+          }
         }
       }
     };
+    const onMouseUp = (e: MouseEvent) => {
+      if (!activeTab) return;
+      if (e.button === 3 && activeTab.canGoBack) {
+        e.preventDefault();
+        void window.emergent.tabs.goBack(activeTab.id);
+      } else if (e.button === 4 && activeTab.canGoForward) {
+        e.preventDefault();
+        void window.emergent.tabs.goForward(activeTab.id);
+      }
+    };
     window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [tabContextMenu, macSetupOpen, commandPaletteOpen, inspectMode, vibeModal.open, evolving, planning, vibeAgentRunning, findBarOpen, domPicking, closeVibeModal]);
+    window.addEventListener('mouseup', onMouseUp, true);
+    return () => {
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('mouseup', onMouseUp, true);
+    };
+  }, [tabContextMenu, macSetupOpen, commandPaletteOpen, inspectMode, vibeModal.open, evolving, planning, vibeAgentRunning, findBarOpen, domPicking, closeVibeModal, activeTab]);
 
   // Phase 3: Emit live browser lifecycle events onto EmergentBus for cross-Gene emergence
   useEffect(() => {
@@ -1788,7 +1891,14 @@ export const App: React.FC = () => {
           data-slot="tab-strip"
           onClick={(e) => handleSlotPick('tab-strip', e)}
         >
-          <div className="tab-strip-items">
+          <div
+            className="tab-strip-items"
+            onDoubleClick={(e) => {
+              if (e.target === e.currentTarget) {
+                window.emergent.tabs.create('emergent://newtab');
+              }
+            }}
+          >
             {tabs.map((tab) => (
               <div
                 key={tab.id}
@@ -1804,6 +1914,16 @@ export const App: React.FC = () => {
                 }}
                 onDragEnd={() => setDraggingTabId(null)}
                 onContextMenu={(e) => openTabContextMenu(e, tab.id)}
+                onMouseDown={(e) => {
+                  if (e.button === 1) e.preventDefault();
+                }}
+                onAuxClick={(e) => {
+                  if (e.button === 1 && !tab.pinned) {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    window.emergent.tabs.close(tab.id);
+                  }
+                }}
                 className={`tab-pill ${tab.id === activeTabId ? 'active' : ''} ${tab.incognito ? 'incognito' : ''}`}
                 style={{
                   ...(tab.pinned ? { minWidth: 38, maxWidth: 88, padding: '0 8px' } : {}),
@@ -1904,8 +2024,7 @@ export const App: React.FC = () => {
         <div className="toolbar-capsule">
           <button
             className="capsule-icon-btn"
-            disabled={!activeTab?.canGoBack}
-            onClick={() => activeTab && window.emergent.tabs.goBack(activeTab.id)}
+            {...navButtonProps('back', Boolean(activeTab?.canGoBack))}
             title={t(locale, 'back')}
             aria-label={t(locale, 'back')}
           >
@@ -1915,8 +2034,7 @@ export const App: React.FC = () => {
           </button>
           <button
             className="capsule-icon-btn"
-            disabled={!activeTab?.canGoForward}
-            onClick={() => activeTab && window.emergent.tabs.goForward(activeTab.id)}
+            {...navButtonProps('forward', Boolean(activeTab?.canGoForward))}
             title={t(locale, 'forward')}
             aria-label={t(locale, 'forward')}
           >
@@ -1926,14 +2044,27 @@ export const App: React.FC = () => {
           </button>
           <button
             className="capsule-icon-btn"
-            onClick={() => activeTab && window.emergent.tabs.reload(activeTab.id)}
-            title={t(locale, 'reload')}
-            aria-label={t(locale, 'reload')}
+            onClick={(e) => {
+              if (!activeTab) return;
+              if (activeTab.loading) {
+                void window.emergent.tabs.stop(activeTab.id);
+              } else {
+                void window.emergent.tabs.reload(activeTab.id, e.shiftKey);
+              }
+            }}
+            title={activeTab?.loading ? t(locale, 'stop') : t(locale, 'reload')}
+            aria-label={activeTab?.loading ? t(locale, 'stop') : t(locale, 'reload')}
           >
-            <IconSvg size={13.5}>
-              <path d="M21 12a9 9 0 1 1-2.64-6.36" />
-              <path d="M21 3v6h-6" />
-            </IconSvg>
+            {activeTab?.loading ? (
+              <IconSvg size={13.5}>
+                <path d="M18 6L6 18M6 6l12 12" />
+              </IconSvg>
+            ) : (
+              <IconSvg size={13.5}>
+                <path d="M21 12a9 9 0 1 1-2.64-6.36" />
+                <path d="M21 3v6h-6" />
+              </IconSvg>
+            )}
           </button>
           {showLeftRail && (
             <button
@@ -2872,17 +3003,34 @@ export const App: React.FC = () => {
                 ? 'Google이 내장 브라우저 로그인을 차단했습니다'
                 : googleAuthNotice.reason === 'error-400'
                   ? 'Google 로그인 세션이 만료되었거나 오류(400)가 발생했습니다'
-                  : '로컬 콜백(localhost) Google 로그인 감지'}
+                  : googleAuthNotice.reason === 'stalled'
+                    ? 'Google 로그인 화면이 응답하지 않습니다'
+                    : '로컬 콜백(localhost) Google 로그인 감지'}
             </span>
             <span className="proactive-ribbon-desc">
               {googleAuthNotice.reason === 'rejected'
-                ? '기본 브라우저(Chrome/Safari)에서 로그인을 진행할 수 있습니다.'
-                : googleAuthNotice.reason === 'error-400'
+                ? '호환 모드로 다시 로그인하거나 기본 브라우저(Chrome/Safari)에서 진행할 수 있습니다.'
+                : googleAuthNotice.reason === 'error-400' || googleAuthNotice.reason === 'stalled'
                   ? '원래 사이트에서 다시 시작하거나 기본 브라우저에서 로그인하세요.'
                   : '기본 브라우저에서 로그인하면 앱으로 인증이 돌아옵니다.'}
             </span>
           </div>
           <div className="proactive-ribbon-actions">
+            {googleAuthNotice.reason === 'rejected' && (
+              <button
+                className="pill-btn primary"
+                style={{ height: 28, fontSize: 11.5 }}
+                onClick={async () => {
+                  const ok = await window.emergent.system.retryGoogleCompat(googleAuthNotice.openUrl);
+                  if (ok) {
+                    setDismissedGoogleAuthKey('');
+                    showToast('호환 모드로 Google 로그인을 다시 시작합니다.');
+                  }
+                }}
+              >
+                호환 모드로 로그인
+              </button>
+            )}
             {googleAuthNotice.retryUrl && !googleAuthNotice.isPopup && activeTab && (
               <button
                 className="pill-btn"
@@ -2896,7 +3044,7 @@ export const App: React.FC = () => {
               </button>
             )}
             <button
-              className="pill-btn primary"
+              className={googleAuthNotice.reason === 'rejected' ? 'pill-btn' : 'pill-btn primary'}
               style={{ height: 28, fontSize: 11.5 }}
               onClick={async () => {
                 const ok = await window.emergent.system.openExternal(googleAuthNotice.openUrl);
@@ -3067,6 +3215,16 @@ export const App: React.FC = () => {
                         }}
                         onDragEnd={() => setDraggingTabId(null)}
                         onContextMenu={(e) => openTabContextMenu(e, tab.id)}
+                        onMouseDown={(e) => {
+                          if (e.button === 1) e.preventDefault();
+                        }}
+                        onAuxClick={(e) => {
+                          if (e.button === 1 && !tab.pinned) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            window.emergent.tabs.close(tab.id);
+                          }
+                        }}
                         className={`builtin-vtab-row ${tab.id === activeTabId ? 'active' : ''} ${tab.incognito ? 'incognito' : ''}`}
                         style={tab.id === splitTabId ? { boxShadow: '0 0 0 1.5px var(--accent)' } : undefined}
                         onClick={(e) => {

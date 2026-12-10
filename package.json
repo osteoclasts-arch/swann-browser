@@ -8,7 +8,7 @@
   "description": "Swann Browser — Self-Evolving Agentic Browser powered by Swann Engine & connected with KANT",
   "main": "dist-electron/main.cjs",
   "scripts": {
-    "build:electron": "esbuild electron/main.ts electron/preload.ts --bundle --platform=node --format=cjs --external:electron --external:esbuild --external:react --external:react-dom --outdir=dist-electron --out-extension:.js=.cjs",
+    "build:electron": "esbuild electron/main.ts electron/preload.ts electron/web-preload.ts --bundle --platform=node --format=cjs --external:electron --external:esbuild --external:react --external:react-dom --outdir=dist-electron --out-extension:.js=.cjs",
     "build:sandbox": "esbuild electron/sandbox-bootstrap.ts --bundle --platform=browser --format=iife --minify --outfile=public/sandbox-runtime.js",
     "build:renderer": "vite build",
     "build": "npm run build:electron && npm run build:sandbox && npm run build:renderer",
