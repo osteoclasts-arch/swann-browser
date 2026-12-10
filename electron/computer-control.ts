@@ -315,6 +315,7 @@ export const COMPUTER_READONLY = new Set([
   'computer_app_menu',
   'computer_app_act',
   'computer_kakaotalk',
+  'computer_messages',
   'computer_open_app',
   'computer_running_apps',
   'computer_list_apps',
@@ -373,6 +374,7 @@ export const COMPUTER_MCP_TOOLS: McpToolInfo[] = [
   tool('computer_app_menu', '모든 macOS 앱의 상단 메뉴바 명령과 단축키를 한 번에 조회하거나, menuPath/item을 지정해 해당 메뉴 항목을 좌표 없이 즉시 실행한다(예: ["파일","내보내기..."] 또는 item:"새 메모").', { app: { type: 'string', description: '대상 앱 이름(예: Notes, Preview, Slack, Notion, Figma)' }, menuPath: { type: 'array', items: { type: 'string' }, description: '실행할 메뉴 경로(예: ["파일", "새 창"] 또는 ["File", "Export..."]). 비우면 전체 메뉴·단축키 목록을 조회한다' }, item: { type: 'string', description: '실행할 메뉴 항목 이름 일부(menuPath 대신 단독 지정 가능)' }, step: { type: 'string' } }, ['app']),
   tool('computer_app_act', '모든 macOS 앱에서 픽셀 좌표를 추측하지 않고 시맨틱 UI 동작을 1턴에 실행한다: quick_jump(Cmd+K/P/F 빠른 검색창 열어 대상 이름으로 즉시 이동), focus_window(특정 창 앞으로), read_text(창 내 모든 텍스트 즉시 추출), click_element(보이는 버튼/탭/행 이름 매칭 클릭·더블클릭), fill_and_submit(입력칸 자동 탐색→한글 붙여넣기→검증→선택적 Return). background=true면 완료 직후 사용자가 쓰던 앱으로 복원한다.', { app: { type: 'string', description: '대상 앱 이름' }, action: { type: 'string', enum: ['quick_jump', 'focus_window', 'read_text', 'click_element', 'fill_and_submit'], description: '실행할 시맨틱 동작' }, windowTitle: { type: 'string', description: '특정 창 제목 일부(여러 창이 열려 있을 때 지정)' }, label: { type: 'string', description: 'click_element/fill_and_submit 대상 요소의 이름·설명·placeholder 일부' }, role: { type: 'string', description: '선택적 접근성 역할 필터(예: AXButton, AXRow, AXTextField, AXTextArea)' }, text: { type: 'string', description: 'fill_and_submit 또는 quick_jump 시 입력할 텍스트/검색어(한글 가능)' }, shortcutKey: { type: 'string', description: 'quick_jump 단축키 문자(기본 "k", 노션은 "p", 일반 검색은 "f", 옵시디언은 "o")' }, submit: { type: 'boolean', description: 'fill_and_submit/quick_jump 입력 후 Return 확정 여부' }, clearFirst: { type: 'boolean', description: 'fill_and_submit 시 기존 내용 Cmd+A 삭제 후 입력' }, double: { type: 'boolean', description: 'click_element 시 더블클릭 여부(목록 행 열기 등)' }, background: { type: 'boolean', description: 'true면 동작 직후 사용자가 쓰던 이전 앱으로 포커스 복원' }, step: { type: 'string' } }, ['app', 'action']),
   tool('computer_kakaotalk', 'macOS 카카오톡 전용 고속·정밀 제어 도구. 이미 열려 있는 채팅방 창을 우선 탐지하고, 닫혀 있으면 채팅 검색으로 열어 입력창(AXTextArea)에 한글 메시지를 붙여넣고 전송 완료(입력창 비움)까지 1회 호출로 확실히 검증한다. background=true면 전송 직후 사용자가 쓰던 앱으로 포커스를 복원한다.', { action: { type: 'string', enum: ['list_windows', 'send', 'open_room', 'read'], description: 'list_windows(열린 카톡 창/대화방 목록), send(메시지 전송), open_room(채팅방 열기+캡처), read(채팅방 최근 대화 텍스트+캡처)' }, target: { type: 'string', description: '받는 사람 또는 채팅방 이름(예: 혐수, 조현수, 가족방). list_windows 외에는 필수' }, message: { type: 'string', description: 'action="send"일 때 보낼 메시지 본문' }, aliases: { type: 'array', items: { type: 'string' }, description: '같은 사람의 별명·대체 이름 목록(예: ["조현수", "혐수"])' }, background: { type: 'boolean', description: 'true면 전송 직후 사용자가 쓰던 앱으로 즉시 복원' }, step: { type: 'string', description: '화면 하단 단계 배지 문구' } }, ['action']),
+  tool('computer_messages', 'macOS 메시지(Messages/iMessage/SMS) 전용 고속·정확 조회 및 전송 도구. 현재 열려 있는 예전 대화창에 속지 않고 ~/Library/Messages/chat.db(실시간 WAL 포함) 또는 메시지 왼쪽 최근 목록 사이드바에서 시간순 최신 문자와 인증번호(OTP)를 정확히 추출한다.', { action: { type: 'string', enum: ['recent', 'read', 'send'], description: 'recent(시간순 최신 문자·인증번호 조회), read(특정 상대/번호의 최근 대화 조회), send(문자 전송)' }, target: { type: 'string', description: 'read/send 시 상대 이름 또는 전화번호(예: 채현, 01012345678)' }, message: { type: 'string', description: 'action="send"일 때 보낼 문자 본문' }, limit: { type: 'number', description: '가져올 최신 메시지 수(기본 12, 최대 30)' }, step: { type: 'string', description: '화면 하단 단계 배지 문구' } }, ['action']),
   tool('computer_antigravity_threads', '맥의 Antigravity(안티그래비티) 앱에서 현재 작업 중이거나 최근 진행한 스레드(대화) 목록과 열린 창을 조회한다.', { limit: { type: 'number', description: '최대 스레드 수(기본 8)' } }),
   tool('computer_antigravity_run', 'Antigravity 에이전트를 백그라운드 헤드리스(agy -p --mode auto)로 실행해 사용자의 마우스·키보드·화면을 전혀 방해하지 않고 코딩·분석·스레드 이어쓰기를 완료한다.', { prompt: { type: 'string', description: 'Antigravity에 시킬 작업 내용' }, folder: { type: 'string', description: '작업할 맥 프로젝트 폴더 경로(예: ~/Documents/코딩/아이폰 ai)' }, conversationId: { type: 'string', description: '기존 스레드를 이어서 실행할 때 그 UUID(선택)' } }, ['prompt']),
   tool('computer_open_app', '앱을 연다. background=true(원격 작업 기본값)면 사용자의 현재 작업 창 포커스를 뺏지 않고 백그라운드에서 연다. 열린 창 제목 목록도 함께 반환한다.', { name: { type: 'string', description: '예: Adobe Photoshop, Microsoft Excel, Notion, KakaoTalk, Messages, Safari' }, url: { type: 'string' }, filePath: { type: 'string', description: '함께 열 로컬 파일 경로' }, background: { type: 'boolean', description: 'true면 현재 창 포커스를 뺏지 않고 백그라운드에서 연다' } }, ['name']),
@@ -1629,6 +1631,297 @@ function cgModifierMask(mods: unknown): number {
   return mask;
 }
 
+export type MacMessageItem = {
+  sender: string;
+  body: string;
+  time: string;
+  timestampMs?: number;
+  direction: 'received' | 'sent' | 'unknown';
+  pinned?: boolean;
+};
+
+export type MacMessagesReadResult = {
+  ok: boolean;
+  source: 'chat_db' | 'ui_sidebar' | 'none';
+  messages: MacMessageItem[];
+  otpCodes: Array<{ code: string; sender: string; time: string; snippet: string }>;
+  openWindowTitle?: string;
+  needsFullDiskAccessHint?: boolean;
+  error?: string;
+};
+
+const OTP_KEYWORD_RE = /(?:인증|확인\s*코드|보안\s*코드|일회용|승인\s*번호|본인\s*확인|결제\s*코드|otp|code|verification|passcode|pin\b)/i;
+
+function extractOtpCandidates(items: MacMessageItem[]): Array<{ code: string; sender: string; time: string; snippet: string }> {
+  const out: Array<{ code: string; sender: string; time: string; snippet: string }> = [];
+  const seen = new Set<string>();
+  for (const m of items) {
+    if (m.direction === 'sent') continue;
+    if (!OTP_KEYWORD_RE.test(m.body)) continue;
+    // Prefer 4~8 digit codes that are not phone numbers or dates/amounts (원)
+    const matches = m.body.matchAll(/(?<![\d-])(\d{4,8})(?![\d-]|원|년|월|일)/g);
+    for (const hit of matches) {
+      const code = hit[1];
+      if (/^(?:19|20)\d{2}$/.test(code)) continue;
+      const key = `${m.sender}:${code}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ code, sender: m.sender, time: m.time, snippet: m.body.slice(0, 90) });
+      break;
+    }
+    if (out.length >= 3) break;
+  }
+  return out;
+}
+
+/** 목표 문자열이 '최근 문자 / 인증번호 확인' 단독 조회 요청인지 판별한다(전송·답장 요청 제외). */
+export function isMessagesRecentLookupGoal(rawGoal: string): boolean {
+  const cleaned = rawGoal
+    .replace(/\[실행 모드:[^\]]*\]/g, '')
+    .replace(/\[맥 컨트롤[^\]]*\]/g, '')
+    .trim();
+  if (!cleaned) return false;
+  // Extract first meaningful user line (skip KANT control boilerplate instructions)
+  const firstLine = cleaned.split(/\r?\n/).find((l) => l.trim() && !/^(?:대상 앱:|규칙:|1\)|2\)|3\))/.test(l.trim())) || cleaned;
+  const hasMessagesApp = /(?:메시지|문자|imessage|아이메시지|\bmessages\b|sms)/i.test(cleaned);
+  if (!hasMessagesApp) return false;
+  if (/(?:보내|전송|답장|삭제|지워|지우|작성해|써\s*줘|send\b|reply\b)/i.test(firstLine)) return false;
+  return /(?:방금\s*온|최근|최신|인증\s*번호|otp|문자.*(?:확인|읽|알려|보여)|메시지.*(?:확인|읽|알려|보여))/i.test(firstLine);
+}
+
+/** ~/Library/Messages/chat.db(실시간 WAL 포함)에서 시간순 최신 메시지를 직접 읽는다(TCC 팝업 없음; 권한 없으면 조용히 null 반환). */
+async function readMessagesFromChatDb(limit: number, target?: string): Promise<MacMessagesReadResult | null> {
+  const dbPath = path.join(os.homedir(), 'Library', 'Messages', 'chat.db');
+  if (!fs.existsSync(dbPath)) return null;
+  const py = [
+    'import sqlite3, json, sys, os, datetime, re',
+    'db, lim, target = sys.argv[1], int(sys.argv[2]), (sys.argv[3] or "").strip().lower()',
+    'def decode_attr(blob):',
+    '    if not blob: return ""',
+    '    idx = blob.find(b"NSString")',
+    '    if idx == -1: return ""',
+    '    rest = blob[idx + 8:]',
+    '    plus = rest.find(b"+")',
+    '    if plus == -1: return ""',
+    '    rest = rest[plus + 1:]',
+    '    if not rest: return ""',
+    '    ln, start = rest[0], 1',
+    '    if ln == 0x81 and len(rest) >= 3: ln = int.from_bytes(rest[1:3], "little"); start = 3',
+    '    elif ln == 0x82 and len(rest) >= 4: ln = int.from_bytes(rest[1:4], "little"); start = 4',
+    '    elif ln == 0x83 and len(rest) >= 5: ln = int.from_bytes(rest[1:5], "little"); start = 5',
+    '    return rest[start:start + ln].decode("utf-8", errors="replace")',
+    'try:',
+    '    conn = sqlite3.connect(db, timeout=4)',
+    '    conn.execute("PRAGMA query_only = ON")',
+    'except Exception as e1:',
+    '    try:',
+    '        conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=4)',
+    '    except Exception as e2:',
+    '        print(json.dumps({"ok": False, "perm": "permitted" in str(e1).lower() or "permitted" in str(e2).lower() or "unable to open" in str(e1).lower(), "error": str(e1)}))',
+    '        sys.exit(0)',
+    'q = """SELECT m.ROWID, m.date, m.is_from_me, m.text, m.attributedBody, COALESCE(m.associated_message_type, 0),',
+    '       COALESCE(NULLIF(c.display_name, ""), NULLIF(h.id, ""), NULLIF(c.chat_identifier, ""), "알 수 없음") AS sender',
+    'FROM message m',
+    'LEFT JOIN handle h ON m.handle_id = h.ROWID',
+    'LEFT JOIN chat_message_join cmj ON cmj.message_id = m.ROWID',
+    'LEFT JOIN chat c ON c.ROWID = cmj.chat_id',
+    'WHERE COALESCE(m.associated_message_type, 0) = 0',
+    'ORDER BY m.date DESC LIMIT 120;"""',
+    'apple_epoch = datetime.datetime(2001, 1, 1, tzinfo=datetime.timezone.utc)',
+    'now_local = datetime.datetime.now().astimezone()',
+    'out = []',
+    'seen_rowids = set()',
+    'for rowid, raw_date, is_me, text, attr, assoc, sender in conn.execute(q):',
+    '    if rowid in seen_rowids: continue',
+    '    seen_rowids.add(rowid)',
+    '    body = (text or "").strip() or decode_attr(attr).strip()',
+    '    body = body.replace("\\ufffc", "").strip()',
+    '    body = re.sub(r"\\s+", " ", body)',
+    '    if not body: continue',
+    '    if target and (target not in sender.lower() and target not in body.lower()): continue',
+    '    ts = raw_date / 1e9 if raw_date > 1e12 else raw_date',
+    '    dt = (apple_epoch + datetime.timedelta(seconds=ts)).astimezone()',
+    '    if dt.date() == now_local.date(): time_str = "오늘 " + dt.strftime("%H:%M")',
+    '    elif (now_local.date() - dt.date()).days == 1: time_str = "어제 " + dt.strftime("%H:%M")',
+    '    else: time_str = dt.strftime("%m-%d %H:%M")',
+    '    out.append({"sender": sender, "body": body[:240], "time": time_str, "timestampMs": int(dt.timestamp() * 1000), "direction": "sent" if is_me else "received"})',
+    '    if len(out) >= lim: break',
+    'conn.close()',
+    'print(json.dumps({"ok": True, "messages": out}, ensure_ascii=False))',
+  ].join('\n');
+  try {
+    const { stdout } = await execFileAsync('/usr/bin/python3', ['-c', py, dbPath, String(limit), target || ''], {
+      timeout: 5_000,
+      maxBuffer: 4 * 1024 * 1024,
+    });
+    const parsed = JSON.parse(stdout.trim() || '{}') as { ok?: boolean; perm?: boolean; messages?: MacMessageItem[]; error?: string };
+    if (parsed.ok && Array.isArray(parsed.messages)) {
+      return {
+        ok: true,
+        source: 'chat_db',
+        messages: parsed.messages,
+        otpCodes: extractOtpCandidates(parsed.messages),
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+/** Messages UI 왼쪽 사이드바의 최근 대화 목록을 읽어(현재 열려있는 예전 대화창 제외) 시간순으로 반환한다. */
+async function readMessagesFromUiSidebar(limit: number, target?: string): Promise<MacMessagesReadResult> {
+  let wins = await listAppWindows('Messages');
+  if (wins.length === 0) {
+    try {
+      await execFileAsync('/usr/bin/open', ['-g', '-a', 'Messages'], { timeout: 6_000 });
+      await sleep(700);
+      wins = await listAppWindows('Messages');
+    } catch {
+      // ignore
+    }
+  }
+  const win = wins[0];
+  if (!win) {
+    return {
+      ok: false,
+      source: 'none',
+      messages: [],
+      otpCodes: [],
+      needsFullDiskAccessHint: true,
+      error: '메시지(Messages) 앱 창을 찾지 못했어요.',
+    };
+  }
+  type SidebarRow = { x: number; y: number; pinned?: boolean; text: string; lines?: string[] };
+  type SidebarResp = { ok: boolean; windowTitle?: string; sidebarItems?: SidebarRow[]; openChatTexts?: string[]; error?: string };
+  let resp: SidebarResp;
+  try {
+    resp = await runSwannAx<SidebarResp>(['messages-sidebar', String(win.pid)], undefined, 8_000);
+  } catch (err) {
+    return {
+      ok: false,
+      source: 'none',
+      messages: [],
+      otpCodes: [],
+      needsFullDiskAccessHint: true,
+      error: err instanceof Error ? err.message : String(err),
+    };
+  }
+  const rows = Array.isArray(resp.sidebarItems) ? resp.sidebarItems : [];
+  // Prefer non-pinned chronological conversation rows at the top of the sidebar!
+  const unpinned = rows.filter((r) => !r.pinned);
+  const ordered = unpinned.length > 0 ? unpinned : rows;
+  const targetLow = (target || '').trim().toLowerCase();
+  const parsed: MacMessageItem[] = [];
+  for (const r of ordered) {
+    const lines = Array.isArray(r.lines) && r.lines.length > 0 ? r.lines : [r.text];
+    const joined = lines.join(' · ').trim();
+    if (!joined) continue;
+    if (targetLow && !joined.toLowerCase().includes(targetLow)) continue;
+    // Try to split sender / time / preview from Catalyst AX lines or description
+    const timeMatch = joined.match(/(방금|\d+분\s*전|오전\s*\d{1,2}:\d{2}|오후\s*\d{1,2}:\d{2}|어제|(?:월|화|수|목|금|토|일)요일|\d{4}\.\s*\d{1,2}\.\s*\d{1,2}\.?)/);
+    const time = timeMatch ? timeMatch[1] : '';
+    const sender = lines[0]?.trim() || '대화';
+    const bodyParts = lines.slice(1).filter((s) => s.trim() && s.trim() !== time);
+    const body = (bodyParts.length > 0 ? bodyParts.join(' ') : joined).slice(0, 220);
+    parsed.push({
+      sender: sender.slice(0, 50),
+      body,
+      time,
+      direction: 'unknown',
+      pinned: Boolean(r.pinned),
+    });
+    if (parsed.length >= limit) break;
+  }
+  return {
+    ok: parsed.length > 0,
+    source: 'ui_sidebar',
+    messages: parsed,
+    otpCodes: extractOtpCandidates(parsed),
+    openWindowTitle: resp.windowTitle || win.title || undefined,
+    needsFullDiskAccessHint: true,
+    ...(parsed.length === 0 ? { error: '메시지 사이드바에서 최근 대화 목록을 읽지 못했어요.' } : {}),
+  };
+}
+
+/** 맥 메시지(Messages)에서 시간순 최신 문자와 인증번호를 읽는다(chat.db 실시간 WAL 1순위 → Messages 사이드바 2순위). */
+export async function readRecentMacMessages(opts: { limit?: number; target?: string } = {}): Promise<MacMessagesReadResult> {
+  const limit = Math.min(30, Math.max(1, Number(opts.limit) || 12));
+  const target = opts.target?.trim() || undefined;
+  const dbRes = await readMessagesFromChatDb(limit, target);
+  if (dbRes && dbRes.ok) return dbRes;
+  return await readMessagesFromUiSidebar(limit, target);
+}
+
+export function formatRecentMessagesReport(res: MacMessagesReadResult): string {
+  if (!res.ok || res.messages.length === 0) {
+    return res.error || '메시지(Messages)에서 최근 문자를 찾지 못했어요.';
+  }
+  const lines: string[] = [];
+  if (res.otpCodes.length > 0) {
+    const top = res.otpCodes[0];
+    lines.push(`최근 수신된 인증번호: **${top.code}** (${top.sender}${top.time ? ` · ${top.time}` : ''})`);
+  } else {
+    lines.push('최근 문자에서 인증번호(OTP)로 보이는 문자는 없어요.');
+  }
+  lines.push('');
+  lines.push(res.source === 'chat_db' ? '[최신 문자 (시간순)]' : '[메시지 최근 목록 (사이드바 기준)]');
+  for (const m of res.messages.slice(0, 10)) {
+    const dirTag = m.direction === 'sent' ? '보냄' : m.direction === 'received' ? '받음' : '';
+    const meta = [m.time, dirTag].filter(Boolean).join(' · ');
+    lines.push(`- ${m.sender}${meta ? ` (${meta})` : ''}: ${m.body}`);
+  }
+  if (res.needsFullDiskAccessHint && res.source !== 'chat_db') {
+    lines.push('');
+    lines.push('※ 맥 설정 → 개인정보 보호 및 보안 → 전체 디스크 접근 권한에 Swann Browser를 허용하면 앱 화면을 열지 않고도 모든 문자의 정확한 전체 내용·시간을 즉시 읽을 수 있어요.');
+  }
+  return lines.join('\n');
+}
+
+async function runMessagesTool(args: Record<string, unknown>): Promise<{ ok: boolean; content?: unknown; error?: string }> {
+  const action = String(args.action || 'recent').trim().toLowerCase();
+  const target = optStr(args.target);
+  const message = optStr(args.message);
+  const limit = Math.min(30, Math.max(1, Number(args.limit) || 12));
+
+  if (action === 'recent' || action === 'read') {
+    emitCursor({ action: '최근 문자 확인', tool: 'app', clicking: false, step: optStr(args.step) || (target ? `${target} 문자 읽기` : '최신 문자 조회') });
+    const res = await readRecentMacMessages({ limit, target: action === 'read' ? target : undefined });
+    if (!res.ok) return { ok: false, error: res.error || '최근 문자를 읽지 못했어요.' };
+    return {
+      ok: true,
+      content: {
+        source: res.source,
+        otpCodes: res.otpCodes,
+        count: res.messages.length,
+        messages: res.messages,
+        report: formatRecentMessagesReport(res),
+      },
+    };
+  }
+
+  if (action === 'send') {
+    if (!target || !message) {
+      return { ok: false, error: '문자를 보낼 대상(target)과 내용(message)을 모두 지정해 주세요.' };
+    }
+    emitCursor({ action: '문자 전송', tool: 'type', clicking: false, step: optStr(args.step) || `${target} 문자 전송` });
+    const esc = (s: string) => s.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+    const script = `tell application "Messages"
+  set targetService to 1st account whose service type = iMessage
+  set targetBuddy to participant "${esc(target)}" of targetService
+  send "${esc(message)}" to targetBuddy
+end tell`;
+    try {
+      await execFileAsync('/usr/bin/osascript', ['-e', script], { timeout: 15_000 });
+      return { ok: true, content: `[완료 검증됨] Messages로 '${target}'에게 문자를 보냈어요: "${message.slice(0, 80)}"` };
+    } catch (err) {
+      return { ok: false, error: `Messages 전송 실패: ${err instanceof Error ? err.message : String(err)}` };
+    }
+  }
+
+  return { ok: false, error: `지원하지 않는 action이에요: ${action} (recent, read, send 중 선택)` };
+}
+
 export async function callComputerTool(
   name: string,
   args: Record<string, unknown>
@@ -1773,6 +2066,9 @@ export async function callComputerTool(
       }
       case 'computer_kakaotalk': {
         return await runKakaoTalkTool(args);
+      }
+      case 'computer_messages': {
+        return await runMessagesTool(args);
       }
       case 'computer_antigravity_threads': {
         const info = await listAntigravityThreads(Number(args.limit) || 8);

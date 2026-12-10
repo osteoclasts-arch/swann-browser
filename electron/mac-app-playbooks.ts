@@ -59,7 +59,7 @@ export const MAC_APP_PLAYBOOKS: MacAppPlaybook[] = [
     canonicalApp: 'Messages',
     tier: 'applescript',
     patterns: [/\bmessages\b|imessage|아이메시지|메시지\s*앱|문자\s*(?:보내|전송|확인|읽)/i],
-    guidance: `1순위: 전송은 computer_run_script(language:"applescript")로 tell application "Messages" to send "내용" to participant "연락처" of (1st service whose service type = iMessage) 또는 computer_app_act(fill_and_submit)를 써라. 대화 읽기는 computer_app_act(app:"Messages", action:"read_text").`,
+    guidance: `1순위: 최근 문자·인증번호·특정 상대 대화 읽기는 반드시 computer_messages(action:"recent" 또는 action:"read", target:"...")를 바로 써라(절대 computer_app_act read_text로 현재 열려 있는 예전 대화창만 읽지 마라!). 전송은 computer_messages(action:"send", target:"연락처", message:"내용").`,
   },
   {
     id: 'mail',

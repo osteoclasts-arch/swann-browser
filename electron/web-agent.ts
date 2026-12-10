@@ -1075,7 +1075,7 @@ async function runLoop(
       opts?.history ? `이전 대화:\n${opts.history}` : '',
       `목표: ${effectiveGoal}`,
       isMacControlGoal
-        ? `[중요 — 맥 컨트롤 모드] 이 작업은 웹 브라우저(Google 등)에서 검색하거나 navigate/click/type하지 마세요. 반드시 action="mcpTool", serverId="emergent-computer"로 computer_kakaotalk(카카오톡 전용), computer_app_menu(모든 앱 메뉴·단축키 조회/실행), computer_app_act(시맨틱 클릭·입력·텍스트 읽기), computer_app_windows(모든 열린 창), computer_antigravity_threads/computer_antigravity_run, computer_shell, computer_run_script, computer_open_app 등을 호출해 맥북의 앱·화면·파일을 가장 짧은 경로로 직접 다루세요.\n\n${macPreflight?.briefing || ''}`
+        ? `[중요 — 맥 컨트롤 모드] 이 작업은 웹 브라우저(Google 등)에서 검색하거나 navigate/click/type하지 마세요. 반드시 action="mcpTool", serverId="emergent-computer"로 computer_kakaotalk(카카오톡 전용), computer_messages(메시지·문자·인증번호 전용), computer_app_menu(모든 앱 메뉴·단축키 조회/실행), computer_app_act(시맨틱 클릭·입력·텍스트 읽기), computer_app_windows(모든 열린 창), computer_antigravity_threads/computer_antigravity_run, computer_shell, computer_run_script, computer_open_app 등을 호출해 맥북의 앱·화면·파일을 가장 짧은 경로로 직접 다루세요.\n\n${macPreflight?.briefing || ''}`
         : isSwannBrowserTarget
           ? `[Swann Browser 내부 제어] 지금 당신이 바로 Swann Browser 내부 에이전트입니다! OS 마우스로 Swann 주소창을 클릭하지 말고 즉시 siteTool(GitHub PR은 gh_my_prs / pr_list 우선) 또는 navigate / newTab / DOM click / type으로 웹 작업을 완료하세요.`
           : '',
@@ -1311,7 +1311,8 @@ async function runLoop(
       ((SAFE_COMPUTER_READONLY.has(computerTool) &&
         !(computerTool === 'computer_list' && isSensitiveComputerPath(plan.args?.path)) &&
         !(computerTool === 'computer_find' && plan.args?.dir && isSensitiveComputerPath(plan.args.dir))) ||
-        (computerTool === 'computer_read' && !isSensitiveComputerPath(plan.args?.path)));
+        (computerTool === 'computer_read' && !isSensitiveComputerPath(plan.args?.path)) ||
+        (computerTool === 'computer_messages' && String(plan.args?.action || 'recent') !== 'send'));
     const safeLocalBuiltin =
       plan.action === 'mcpTool' &&
       plan.serverId === 'emergent-local' &&
@@ -1348,6 +1349,7 @@ async function runLoop(
         'computer_app_menu',
         'computer_app_act',
         'computer_kakaotalk',
+        'computer_messages',
         'computer_open_app',
         'computer_send_file',
         'computer_antigravity_run',
@@ -1525,6 +1527,7 @@ async function runLoop(
           'computer_app_menu',
           'computer_app_windows',
           'computer_kakaotalk',
+        'computer_messages',
         ]);
         const batchSteps = plan.steps.slice(0, 5);
         for (let bi = 0; bi < batchSteps.length; bi++) {

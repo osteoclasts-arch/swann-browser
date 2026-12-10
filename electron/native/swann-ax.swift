@@ -559,27 +559,158 @@ func cmdReadText(_ a: Args) {
     var seen = Set<String>()
     var visited = 0
 
+    func pushText(_ raw: String) {
+        let txt = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+        if !txt.isEmpty && txt.count <= 320 && !seen.contains(txt) {
+            seen.insert(txt)
+            out.append(txt)
+        }
+    }
+
     func walk(_ el: AXUIElement, depth: Int) {
-        if visited > 900 || out.count >= 80 || depth > 10 { return }
+        if visited > 1800 || out.count >= 100 || depth > 15 { return }
         visited += 1
         let role = axRole(el)
         if role.contains("StaticText") || role.contains("TextArea") || role.contains("TextField") || role.contains("Heading") || role.contains("Link") {
             let v = axValueStr(el).trimmingCharacters(in: .whitespacesAndNewlines)
             let t = axTitle(el).trimmingCharacters(in: .whitespacesAndNewlines)
             let d = axDesc(el).trimmingCharacters(in: .whitespacesAndNewlines)
-            let txt = (!v.isEmpty ? v : (!t.isEmpty ? t : d)).replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
-            if !txt.isEmpty && txt.count <= 300 && !seen.contains(txt) {
-                seen.insert(txt)
-                out.append(txt)
-            }
+            pushText(!v.isEmpty ? v : (!t.isEmpty ? t : d))
+        } else if role == "AXCell" || role == "AXRow" || role == "AXGroup" || role == "AXButton" {
+            let d = axDesc(el).trimmingCharacters(in: .whitespacesAndNewlines)
+            if d.count >= 4 { pushText(d) }
         }
         for c in axVisibleChildren(el, role: role) {
-            if out.count >= 80 || visited > 900 { break }
+            if out.count >= 100 || visited > 1800 { break }
             walk(c, depth: depth + 1)
         }
     }
     walk(rw, depth: 0)
     outJSON(["ok": true, "windowTitle": axTitle(rw), "texts": out])
+}
+
+/// Extracts macOS Messages.app LEFT sidebar recent conversation rows separately from the right open chat pane,
+/// so an old currently-selected conversation is NEVER mistaken for the latest incoming message.
+func cmdMessagesSidebar(_ a: Args) {
+    guard let pid = a.int(0) else { failJSON("pid required") }
+    let appEl = AXUIElementCreateApplication(pid)
+    guard let rw = findTargetWindow(appEl, wantTitle: a.flags["window"], wantX: a.flagDouble("x"), wantY: a.flagDouble("y")) else {
+        failJSON("Messages 창을 찾지 못했어요.")
+    }
+    guard let winFrame = axFrame(rw) else { failJSON("Messages 창 크기를 읽지 못했어요.") }
+    let splitX = winFrame.minX + winFrame.width * 0.44
+
+    struct SideRow {
+        let y: CGFloat
+        let x: CGFloat
+        let h: CGFloat
+        let w: CGFloat
+        let pinned: Bool
+        let text: String
+        let lines: [String]
+    }
+    var sidebarRows: [SideRow] = []
+    var seenSideText = Set<String>()
+    var openChatTexts: [String] = []
+    var seenChat = Set<String>()
+    var visited = 0
+
+    func gatherLeafTexts(_ el: AXUIElement, depth: Int, acc: inout [String], seen: inout Set<String>) {
+        if depth > 6 || acc.count >= 8 { return }
+        let role = axRole(el)
+        let v = axValueStr(el).trimmingCharacters(in: .whitespacesAndNewlines)
+        let t = axTitle(el).trimmingCharacters(in: .whitespacesAndNewlines)
+        let d = axDesc(el).trimmingCharacters(in: .whitespacesAndNewlines)
+        for cand in [v, t, d] {
+            let clean = cand.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            if !clean.isEmpty && clean.count <= 260 && !seen.contains(clean) {
+                seen.insert(clean)
+                acc.append(clean)
+            }
+        }
+        if role == "AXStaticText" { return }
+        for c in axVisibleChildren(el, role: role) {
+            if acc.count >= 8 { break }
+            gatherLeafTexts(c, depth: depth + 1, acc: &acc, seen: &seen)
+        }
+    }
+
+    func walk(_ el: AXUIElement, depth: Int) {
+        if visited > 3000 || depth > 18 { return }
+        visited += 1
+        let role = axRole(el)
+        let f = axFrame(el)
+
+        if let f = f {
+            let inWindow = f.midY >= winFrame.minY + 32 && f.midY <= winFrame.maxY && f.midX >= winFrame.minX && f.midX <= winFrame.maxX
+            if inWindow && f.midX < splitX {
+                let isRowCandidate = (role == "AXCell" || role == "AXRow" || role == "AXGroup" || role == "AXButton")
+                    && f.height >= 34 && f.height <= 190 && f.width >= 55 && f.width <= winFrame.width * 0.45
+                if isRowCandidate {
+                    var lines: [String] = []
+                    var localSeen = Set<String>()
+                    gatherLeafTexts(el, depth: 0, acc: &lines, seen: &localSeen)
+                    let joined = lines.joined(separator: " | ")
+                    if joined.count >= 2 && !seenSideText.contains(joined) {
+                        let isPinned = f.width < (winFrame.width * 0.20) && f.minY < (winFrame.minY + 230)
+                        // Skip toolbar buttons / search bar labels
+                        if !["검색", "Search", "새 메시지", "Compose", "필터", "Filter"].contains(joined) {
+                            seenSideText.insert(joined)
+                            sidebarRows.append(SideRow(y: f.midY, x: f.midX, h: f.height, w: f.width, pinned: isPinned, text: joined, lines: lines))
+                            if role == "AXCell" || role == "AXRow" { return }
+                        }
+                    }
+                }
+            } else if inWindow && f.midX >= splitX {
+                if openChatTexts.count < 40 && (role.contains("StaticText") || role.contains("TextArea") || role == "AXGroup") {
+                    let v = axValueStr(el).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let t = axTitle(el).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let d = axDesc(el).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let txt = (!v.isEmpty ? v : (!t.isEmpty ? t : d)).replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+                    if !txt.isEmpty && txt.count <= 320 && !seenChat.contains(txt) {
+                        seenChat.insert(txt)
+                        openChatTexts.append(txt)
+                    }
+                }
+            }
+        }
+
+        for c in axVisibleChildren(el, role: role) {
+            if visited > 3000 { break }
+            walk(c, depth: depth + 1)
+        }
+    }
+    walk(rw, depth: 0)
+
+    // Deduplicate overlapping nested groups at the same vertical slot (keep richest text per ~28px band)
+    let sorted = sidebarRows.sorted { $0.y < $1.y }
+    var deduped: [SideRow] = []
+    for row in sorted {
+        if let last = deduped.last, !row.pinned && !last.pinned && abs(row.y - last.y) < 26 {
+            if row.text.count > last.text.count {
+                deduped[deduped.count - 1] = row
+            }
+        } else {
+            deduped.append(row)
+        }
+    }
+
+    let items: [[String: Any]] = deduped.prefix(20).map { r in
+        [
+            "x": Int(r.x),
+            "y": Int(r.y),
+            "pinned": r.pinned,
+            "text": r.text,
+            "lines": r.lines,
+        ]
+    }
+    outJSON([
+        "ok": true,
+        "windowTitle": axTitle(rw),
+        "sidebarItems": items,
+        "openChatTexts": Array(openChatTexts.suffix(15)),
+    ])
 }
 
 func cmdFocusWindow(_ a: Args) {
@@ -1061,6 +1192,7 @@ case "ax-tree": cmdAxTree(args)
 case "menu-list": cmdMenuList(args)
 case "menu-click": cmdMenuClick(args)
 case "read-text": cmdReadText(args)
+case "messages-sidebar": cmdMessagesSidebar(args)
 case "focus-window": cmdFocusWindow(args)
 case "click-element": cmdClickElement(args)
 case "fill": cmdFill(args)

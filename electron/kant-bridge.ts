@@ -18,12 +18,15 @@ import { isHumanCheckPage } from './web-agent';
 import {
   collectMacAppCatalog,
   formatAntigravityThreadsReport,
+  formatRecentMessagesReport,
   hasAccessibilityPermission,
   hasScreenRecordingPermission,
   isComputerMode,
+  isMessagesRecentLookupGoal,
   jobContext,
   listAntigravityThreads,
   openMacPermissionSettings,
+  readRecentMacMessages,
   runAntigravityHeadless,
   setComputerMode,
   type JobInputFile,
@@ -809,6 +812,10 @@ async function handle(job: Job): Promise<void> {
       live.progress = 'Antigravity 스레드 확인 중…';
       const info = await listAntigravityThreads(8);
       out = { ok: true, result: formatAntigravityThreadsReport(info) };
+    } else if (job.kind !== 'research' && isMessagesRecentLookupGoal(trimmedGoal)) {
+      live.progress = '최근 문자·인증번호 확인 중…';
+      const msgRes = await readRecentMacMessages({ limit: 12 });
+      out = { ok: msgRes.ok, result: formatRecentMessagesReport(msgRes) };
     } else if (job.kind !== 'research' && (trimmedGoal.startsWith('[안티그래비티 새 작업]') || trimmedGoal.startsWith('[안티그래비티 이어쓰기]'))) {
       const folderMatch = /^folder:\s*(.+)$/m.exec(trimmedGoal);
       const convMatch = /^conversationId:\s*([0-9a-f-]{36})$/im.exec(trimmedGoal);
