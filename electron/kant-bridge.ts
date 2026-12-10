@@ -24,6 +24,7 @@ import {
   jobContext,
   listAntigravityThreads,
   openMacPermissionSettings,
+  runAntigravityHeadless,
   setComputerMode,
   type JobInputFile,
   type PhoneAskOpts,
@@ -790,10 +791,26 @@ async function handle(job: Job): Promise<void> {
   };
   void stream(job.id, live, triggerCancel);
   try {
-    if (job.kind !== 'research' && job.goal.trim().startsWith('[안티그래비티 스레드 조회]')) {
+    const trimmedGoal = job.goal.trim();
+    if (job.kind !== 'research' && trimmedGoal.startsWith('[안티그래비티 스레드 조회]')) {
       live.progress = 'Antigravity 스레드 확인 중…';
       const info = await listAntigravityThreads(8);
       out = { ok: true, result: formatAntigravityThreadsReport(info) };
+    } else if (job.kind !== 'research' && (trimmedGoal.startsWith('[안티그래비티 새 작업]') || trimmedGoal.startsWith('[안티그래비티 이어쓰기]'))) {
+      const folderMatch = /^folder:\s*(.+)$/m.exec(trimmedGoal);
+      const convMatch = /^conversationId:\s*([0-9a-f-]{36})$/im.exec(trimmedGoal);
+      const taskMatch = /^task:\s*([\s\S]+)$/m.exec(trimmedGoal);
+      const folder = folderMatch?.[1]?.trim();
+      const conversationId = convMatch?.[1]?.trim();
+      const prompt = (taskMatch?.[1] || trimmedGoal.replace(/^\[안티그래비티 (?:새 작업|이어쓰기)\]\s*/, '')).trim();
+      live.progress = 'Antigravity 백그라운드 작업 시작 중…';
+      const res = await runAntigravityHeadless({
+        prompt,
+        folder,
+        conversationId,
+        onProgress: (p) => { live.progress = p; },
+      });
+      out = { ok: res.ok, result: res.output };
     } else {
       const downloaded = await downloadInputFiles(job.id, job.inputFiles);
       const goalWithFiles = downloaded.files.length

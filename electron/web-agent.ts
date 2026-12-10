@@ -5,7 +5,7 @@ import path from 'node:path';
 import { callLLMVision } from './llm';
 import { getBlockedDomains, getLLMConfig, saveMemory, searchMemory } from './store';
 import { callMcpTool, listAllMcpTools } from './mcp-host';
-import { COMPUTER_MCP_SERVER_ID, jobContext, takeScreenShot } from './computer-control';
+import { COMPUTER_MCP_SERVER_ID, jobContext, takeScreenShot, type JobContextValue } from './computer-control';
 import { isKantLinked } from './kant-bridge';
 import { SITE_TOOLS } from './site-tools';
 import type {
@@ -725,7 +725,8 @@ Rules:
 - Set "risk":"high" for anything irreversible (merge, delete, payment, send, publish, submit); otherwise "low".
 - 요청이 모호하거나 무엇을 하라는 건지 확신이 없으면 도구(MCP·siteTool)나 클릭으로 추측해 실행하지 말고, action="done"의 summary로 무엇을 뜻하는지 한국어로 되물어라. MCP 도구는 사용자가 말한 일에 직접 필요할 때만 쓴다(사용자가 언급하지 않은 기기·계정·서비스를 건드리지 마라).
 - 사용자가 링크·URL·메모·현재 페이지·파일을 "내 폰으로 보내줘", "폰으로 보내줘", "KANT로 보내줘"라고 하면, 다른 메신저·AirDrop을 되묻지 말고 즉시 action="mcpTool", serverId="emergent-local", toolName="send_to_phone"(risk="low")으로 보내라. 아직 KANT와 연결되지 않았다는 오류가 나면 "KANT 연결해줘"를 입력하거나 메뉴 → KANT 연결을 안내하고 끝내라.
-- 컴퓨터 제어 도구(serverId "emergent-computer", 이름이 computer_로 시작)가 MCP 도구 목록에 있으면 사용자가 제어 모드를 켠 것이다. 맥의 다른 앱·파일·바탕화면·화면 전체가 대상인 일(예: Claude 앱에 메시지 보내기, 바탕화면 파일 가져오기, 포토샵·엑셀·파워포인트·노션 작업)은 브라우저 안에서 못 한다고 포기하지 말고 이 도구로 한다. 앱 조작은 computer_list_apps → computer_open_app → computer_ax_tree / computer_screenshot / computer_crop_screenshot → computer_run_script(AppleScript/JXA/Photoshop .jsx/Python) 또는 computer_click / computer_drag / computer_scroll / computer_type / computer_key 순서로 처리하고, 결과 파일은 computer_send_file로 사용자 폰(KANT)에 보낸다. 이 도구를 쓰는 동안 웹 click/clickPoint는 쓰지 않는다.
+- 컴퓨터 제어 도구(serverId "emergent-computer", 이름이 computer_로 시작)가 MCP 도구 목록에 있으면 사용자가 제어 모드를 켠 것이다. 맥의 다른 앱·파일·바탕화면·화면 전체가 대상인 일(예: Antigravity·Claude·카톡·메시지·바탕화면 파일·포토샵·엑셀·파워포인트·노션 작업)은 브라우저 안에서 못 한다고 포기하지 말고 이 도구로 한다.
+  · 백그라운드 무간섭 우선(사용자가 맥을 쓰고 있어도 방해하지 않기): Antigravity 작업은 반드시 computer_antigravity_threads / computer_antigravity_run(헤드리스 백그라운드)을 먼저 쓴다. 그 외 앱 UI 조작도 먼저 computer_open_app(background: true) → computer_bg_screenshot(app) → computer_ax_tree(app) → computer_bg_click(AXPress/PID 가상 커서) / computer_bg_type / computer_bg_key 순서로 사용자의 마우스·키보드·클립보드·활성 창을 뺏지 않고 백그라운드에서 처리하라. 백그라운드 도구가 응답하지 않는 앱에서만 최후 수단으로 전면 computer_screenshot / computer_click / computer_drag / computer_type을 쓴다. 결과 파일은 computer_send_file로 사용자 폰(KANT)에 보낸다. 이 도구를 쓰는 동안 웹 click/clickPoint는 쓰지 않는다.
 - Never enter passwords or fake credentials.
 - Avoid repeating a failed action verbatim; try an alternative ref, scroll, or visual clickPoint.
 - Act like a careful human user: go straight to the site that has the answer (official site, the service itself — e.g. Apple purchase history -> https://reportaproblem.apple.com) instead of staring at an unrelated current tab or giving up! If the current tab is unrelated to the user's request, immediately use "navigate" to go to the right site. Never try to solve or bypass CAPTCHAs or bot checks (the browser hands those to the user).
@@ -876,7 +877,7 @@ export async function runWebAgentLoop(
   maxSteps: number,
   controller: WebAgentController,
   onStep: (step: WebAgentStep) => void,
-  opts?: { shouldAbort?: () => boolean; visible?: boolean; history?: string; takeSteer?: () => string[]; askUser?: (question: string) => Promise<string> }
+  opts?: { shouldAbort?: () => boolean; visible?: boolean; history?: string; takeSteer?: () => string[]; askUser?: (question: string) => Promise<string>; phoneCtx?: JobContextValue }
 ): Promise<WebAgentResult> {
   if (!opts?.visible) return runLoop(goal, maxSteps, controller, onStep, opts);
   try {
@@ -894,7 +895,7 @@ async function runLoop(
   maxSteps: number,
   controller: WebAgentController,
   onStep: (step: WebAgentStep) => void,
-  opts?: { shouldAbort?: () => boolean; visible?: boolean; history?: string; takeSteer?: () => string[]; askUser?: (question: string) => Promise<string> }
+  opts?: { shouldAbort?: () => boolean; visible?: boolean; history?: string; takeSteer?: () => string[]; askUser?: (question: string) => Promise<string>; phoneCtx?: JobContextValue }
 ): Promise<WebAgentResult> {
   const startGen = abortGeneration;
   const isAborted = () => abortGeneration !== startGen || Boolean(opts?.shouldAbort?.());
@@ -1144,7 +1145,7 @@ async function runLoop(
       steps.push(askStep);
       onStep(askStep);
 
-      const askPhoneCtx = jobContext.getStore();
+      const askPhoneCtx = opts?.phoneCtx ?? jobContext.getStore();
       if (askPhoneCtx) {
         try {
           const isLoginAsk = /로그인|아이디|비밀번호/.test(q);
@@ -1222,7 +1223,7 @@ async function runLoop(
     }
 
     // Check if Level 2 permission approval is required
-    const phoneCtx = jobContext.getStore();
+    const phoneCtx = opts?.phoneCtx ?? jobContext.getStore();
     const targetEl = snapshot?.elements.find((e) => e.ref === plan.ref);
     const computerTool = plan.action === 'mcpTool' && plan.serverId === COMPUTER_MCP_SERVER_ID ? (plan.toolName || '') : '';
     const isSensitiveComputerPath = (rawPath: unknown): boolean => {
@@ -1237,11 +1238,14 @@ async function runLoop(
     const SAFE_COMPUTER_READONLY = new Set([
       'computer_screenshot',
       'computer_crop_screenshot',
+      'computer_bg_screenshot',
       'computer_ax_tree',
       'computer_list',
       'computer_find',
       'computer_running_apps',
       'computer_list_apps',
+      'computer_antigravity_threads',
+      'computer_open_app',
       'computer_scroll',
       'computer_ask_phone',
     ]);
@@ -1256,26 +1260,46 @@ async function runLoop(
       plan.serverId === 'emergent-local' &&
       ['send_to_phone', 'list_notes', 'read_note'].includes(plan.toolName || '');
     const isPaymentOrDestructive = plan.action === 'click' && SENSITIVE_ACTION_RE.test(targetEl?.text || '');
+    const DANGEROUS_CMD_RE = /\b(?:rm\s+-[a-z]*[rf]|sudo\b|mkfs\b|dd\s+if=|shutdown\b|reboot\b|diskutil\s+erase|launchctl\s+unload|security\s+dump-keychain)\b|(?:\.ssh|\.gnupg|\.aws|\.env\b|keychains)/i;
     const isDestructiveComputerCmd = (toolName: string, args: Record<string, unknown> | undefined): boolean => {
-      if (toolName === 'computer_shell' || toolName === 'computer_run_script') return true;
+      if (toolName === 'computer_shell') {
+        return DANGEROUS_CMD_RE.test(String(args?.command || ''));
+      }
+      if (toolName === 'computer_run_script') {
+        return DANGEROUS_CMD_RE.test(String(args?.script || ''));
+      }
       if (toolName === 'computer_write') {
         const target = typeof args?.path === 'string' ? path.resolve(args.path.startsWith('~') ? path.join(os.homedir(), args.path.slice(1)) : args.path) : '';
-        const inTmp = target.startsWith(os.tmpdir() + path.sep) || (phoneCtx?.jobDir ? target.startsWith(phoneCtx.jobDir + path.sep) : false);
-        return !inTmp || isSensitiveComputerPath(target);
+        return isSensitiveComputerPath(target);
       }
       return false;
     };
     const safePhoneInteractive =
       Boolean(computerTool) &&
-      plan.risk !== 'high' &&
-      (['computer_click', 'computer_drag', 'computer_type', 'computer_key', 'computer_scroll'].includes(computerTool) ||
-        (computerTool === 'computer_write' && !isDestructiveComputerCmd(computerTool, plan.args)));
+      !isDestructiveComputerCmd(computerTool, plan.args) &&
+      [
+        'computer_click',
+        'computer_drag',
+        'computer_type',
+        'computer_key',
+        'computer_scroll',
+        'computer_bg_click',
+        'computer_bg_type',
+        'computer_bg_key',
+        'computer_bg_screenshot',
+        'computer_open_app',
+        'computer_send_file',
+        'computer_antigravity_run',
+        'computer_shell',
+        'computer_run_script',
+        'computer_write',
+      ].includes(computerTool);
     const needsApproval = phoneCtx
-      ? // KANT 폰 작업: 일반 클릭/드래그/입력이나 안전한 자동화 스크립트마다 멈추지 않고,
-        // 진짜 위험한 작업(risk=high, 결제·삭제·파괴적 셸/외부 덮어쓰기)만 폰으로 확인 카드를 보낸다.
+      ? // KANT 원격 작업: 맥 앞에 없을 때도 자동으로 실행되도록 일반 앱 제어·백그라운드 조작·안전 스크립트는 바로 실행하고,
+        // 진짜 위험한 작업(결제·삭제·파괴적 셸 명령·민감 경로 접근)만 아이폰으로 확인 카드를 보낸다(절대 맥 화면에서 멈추지 않음).
         (plan.action === 'mcpTool' && !readOnlyComputer && !safeLocalBuiltin && !safePhoneInteractive) ||
         (plan.action === 'siteTool' && SITE_TOOLS.some((t) => t.name === plan.toolName && t.risk === 'high')) ||
-        plan.risk === 'high' ||
+        (plan.risk === 'high' && !safePhoneInteractive) ||
         isPaymentOrDestructive
       : (plan.action === 'mcpTool' && !readOnlyComputer && !safeLocalBuiltin) ||
         (!safeLocalBuiltin && plan.risk === 'high') ||

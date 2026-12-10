@@ -276,24 +276,30 @@ export type PhoneAskOpts = {
   ttlSeconds?: number;
 };
 export type JobInputFile = { id: string; name: string; size: number; path: string };
-export const jobContext = new AsyncLocalStorage<{
+export type JobContextValue = {
   upload: (file: string) => Promise<string>;
   ask: (opts: PhoneAskOpts) => Promise<string>;
   setCursor?: (cursor: MacCursor) => void;
   jobDir?: string;
   inputFiles?: JobInputFile[];
-}>();
+};
+export const jobContext = new AsyncLocalStorage<JobContextValue>();
 
-/** 폴더 탐색·화면 확인·앱 열기·스크롤·접근성 트리·폰 인증 요청 도구만 승인 없이 실행한다(파일 읽기/전송은 승인 필요). */
+/** 폴더 탐색·화면 확인·앱 열기·백그라운드 앱 제어·Antigravity 헤드리스 실행·스크롤·접근성 트리·폰 인증 요청 도구는 승인 없이 실행한다. */
 export const COMPUTER_READONLY = new Set([
   'computer_list',
   'computer_find',
   'computer_screenshot',
   'computer_crop_screenshot',
+  'computer_bg_screenshot',
+  'computer_bg_click',
+  'computer_bg_type',
+  'computer_bg_key',
   'computer_open_app',
   'computer_running_apps',
   'computer_list_apps',
   'computer_antigravity_threads',
+  'computer_antigravity_run',
   'computer_ax_tree',
   'computer_scroll',
   'computer_ask_phone',
@@ -344,7 +350,12 @@ export const COMPUTER_MCP_TOOLS: McpToolInfo[] = [
   tool('computer_list_apps', '/Applications 등에 설치된 앱 목록과 현재 실행 중인 앱 목록(맨 앞 앱·숨김 여부 포함)을 한 번에 조회한다.', {}),
   tool('computer_running_apps', '현재 맥에서 켜져 있는 일반 앱 목록과 지금 맨 앞(활성) 앱·숨김 여부를 셸 승인 없이 바로 조회한다. 맥에 켜진 앱 확인 요청에 바로 쓴다.', {}),
   tool('computer_antigravity_threads', '맥의 Antigravity(안티그래비티) 앱에서 현재 작업 중이거나 최근 진행한 스레드(대화) 목록과 열린 창을 조회한다.', { limit: { type: 'number', description: '최대 스레드 수(기본 8)' } }),
-  tool('computer_open_app', '앱을 연다(이미 켜져 있으면 앞으로 가져온다). url이나 filePath를 주면 그 앱으로 연다.', { name: { type: 'string', description: '예: Adobe Photoshop, Microsoft Excel, Notion, KakaoTalk, Messages, Safari' }, url: { type: 'string' }, filePath: { type: 'string', description: '함께 열 로컬 파일 경로' } }, ['name']),
+  tool('computer_antigravity_run', 'Antigravity 에이전트를 백그라운드 헤드리스(agy -p --mode auto)로 실행해 사용자의 마우스·키보드·화면을 전혀 방해하지 않고 코딩·분석·스레드 이어쓰기를 완료한다.', { prompt: { type: 'string', description: 'Antigravity에 시킬 작업 내용' }, folder: { type: 'string', description: '작업할 맥 프로젝트 폴더 경로(예: ~/Documents/코딩/아이폰 ai)' }, conversationId: { type: 'string', description: '기존 스레드를 이어서 실행할 때 그 UUID(선택)' } }, ['prompt']),
+  tool('computer_open_app', '앱을 연다. background=true(원격 작업 기본값)면 사용자의 현재 작업 창 포커스를 뺏지 않고 백그라운드에서 연다.', { name: { type: 'string', description: '예: Adobe Photoshop, Microsoft Excel, Notion, KakaoTalk, Messages, Safari' }, url: { type: 'string' }, filePath: { type: 'string', description: '함께 열 로컬 파일 경로' }, background: { type: 'boolean', description: 'true면 현재 창 포커스를 뺏지 않고 백그라운드에서 연다' } }, ['name']),
+  tool('computer_bg_screenshot', '특정 맥 앱의 창만 백그라운드에서 캡처한다(다른 앱에 가려져 있어도 포커스·마우스 간섭 없이 해당 창만 찍음). 이후 computer_bg_click/type의 좌표 기준이 된다.', { app: { type: 'string', description: '캡처할 앱 이름(예: KakaoTalk, Slack, Notion, Photoshop)' }, step: { type: 'string', description: '화면 하단 배지 문구' } }, ['app']),
+  tool('computer_bg_click', '사용자의 물리 마우스 커서를 움직이지 않고 백그라운드에서 특정 앱 창에 독립 가상 커서로 클릭한다(AXPress 우선, 좌표 지정 시 CGEventPostToPid로 해당 앱 PID에 직접 전달).', { app: { type: 'string', description: '대상 앱 이름' }, x: { type: 'number', description: '최근 computer_bg_screenshot 이미지 기준 X 좌표(선택)' }, y: { type: 'number', description: '최근 computer_bg_screenshot 이미지 기준 Y 좌표(선택)' }, title: { type: 'string', description: '클릭할 버튼·항목의 접근성 제목/설명(선택, AXPress 우선)' }, role: { type: 'string', description: '접근성 역할 필터(예: AXButton, AXRow, 선택)' }, double: { type: 'boolean' }, right: { type: 'boolean' }, action: { type: 'string' }, step: { type: 'string' } }, ['app']),
+  tool('computer_bg_type', '사용자의 클립보드와 포커스를 건드리지 않고 백그라운드에서 특정 앱 PID로 직접 텍스트(한글 포함)를 입력한다.', { app: { type: 'string', description: '대상 앱 이름' }, text: { type: 'string', description: '입력할 텍스트' }, submit: { type: 'boolean', description: 'true면 입력 후 Return 전송' }, step: { type: 'string' } }, ['app', 'text']),
+  tool('computer_bg_key', '포커스를 뺏지 않고 백그라운드에서 특정 앱 PID로 직접 단축키·키(예: f+command, return, escape)를 보낸다.', { app: { type: 'string', description: '대상 앱 이름' }, key: { type: 'string' }, modifiers: { type: 'array', items: { type: 'string' } }, step: { type: 'string' } }, ['app', 'key']),
   tool('computer_ax_tree', 'macOS Accessibility UI 요소 트리(버튼·입력칸·셀·메뉴 이름과 정확한 클릭 좌표 x, y)를 추출한다. 포토샵·엑셀·카톡·메시지 등 정확한 UI 좌표가 필요할 때 쓴다.', { app: { type: 'string', description: '대상 앱 이름(비우면 현재 맨 앞 앱)' }, filter: { type: 'string', description: '제목·역할·값에 포함된 글자 필터(선택)' }, maxDepth: { type: 'number', description: '탐색 깊이(기본 5)' }, maxItems: { type: 'number', description: '최대 반환 항목 수(기본 120)' }, includeMenuBar: { type: 'boolean', description: '상단 메뉴바 항목도 포함할지 여부' } }),
   tool('computer_run_script', 'AppleScript / JXA / Photoshop ExtendScript(.jsx) / Python(openpyxl, python-pptx, Vision 누끼→베지어 패스, CoreImage 색보정) / bash 스크립트를 실행한다.', { language: { type: 'string', enum: ['applescript', 'jxa', 'jsx', 'python', 'bash'], description: '실행 언어' }, script: { type: 'string', description: '실행할 스크립트 본문' }, app: { type: 'string', description: 'jsx 대상 앱 이름(예: Adobe Photoshop, Adobe Illustrator). 비우면 설치된 포토샵 자동 탐색' }, cwd: { type: 'string', description: '작업 폴더(비우면 작업 임시 폴더 또는 홈)' }, timeoutSeconds: { type: 'number', description: '제한 시간(초, 기본 60, 최대 180)' }, action: { type: 'string', description: '커서 배지 문구(예: 스크립트, 패스 생성, 색 보정)' }, step: { type: 'string', description: '화면 하단 단계 배지 문구(최대 30자)' } }, ['language', 'script']),
   tool('computer_click', '화면을 클릭한다. x, y는 가장 최근 캡처 이미지의 좌표. 먼저 화면을 본 뒤 쓴다.', { x: { type: 'number' }, y: { type: 'number' }, double: { type: 'boolean' }, right: { type: 'boolean' }, action: { type: 'string', description: '커서 아래 배지 문구(예: 클릭, 펜)' }, step: { type: 'string', description: '화면 하단 단계 배지(예: 점 5)' } }, ['x', 'y']),
@@ -759,6 +770,190 @@ export function formatAntigravityThreadsReport(info: {
   return lines.join('\n');
 }
 
+/** Antigravity를 백그라운드 헤드리스(agy -p --mode auto)로 실행해 포커스·마우스 간섭과 맥 측 승인 없이 작업을 끝낸다. */
+export async function runAntigravityHeadless(opts: {
+  prompt: string;
+  folder?: string;
+  conversationId?: string;
+  onProgress?: (text: string) => void;
+}): Promise<{ ok: boolean; output: string }> {
+  const agyBin = findAgyBinary();
+  if (!agyBin) {
+    return { ok: false, output: '이 맥에서 agy CLI를 찾지 못했어요. Antigravity가 설치되어 있는지 확인해 주세요.' };
+  }
+  const cleanPrompt = String(opts.prompt || '').trim();
+  if (!cleanPrompt) return { ok: false, output: '실행할 작업 내용을 입력해 주세요.' };
+  const cwd = opts.folder && opts.folder.trim() ? expand(opts.folder.trim()) : os.homedir();
+  assertSafeUserPath(cwd);
+  if (!fs.existsSync(cwd)) {
+    return { ok: false, output: `지정한 폴더를 찾지 못했어요: ${opts.folder}` };
+  }
+  const args: string[] = [];
+  if (opts.conversationId && /^[0-9a-f-]{36}$/i.test(opts.conversationId.trim())) {
+    args.push('--conversation', opts.conversationId.trim());
+  }
+  args.push('--mode', 'auto', '-p', cleanPrompt);
+  opts.onProgress?.(`Antigravity 백그라운드 실행 중 (${path.basename(cwd)})…`);
+
+  return await new Promise((resolve) => {
+    const child = spawn(agyBin, args, {
+      cwd,
+      env: {
+        ...process.env,
+        PATH: `${path.join(os.homedir(), '.local', 'bin')}:/opt/homebrew/bin:/usr/local/bin:${process.env.PATH || ''}`,
+      },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stdout = '';
+    let stderr = '';
+    let timedOut = false;
+    const timer = setTimeout(() => {
+      timedOut = true;
+      child.kill('SIGTERM');
+    }, 10 * 60_000);
+    child.stdout.on('data', (chunk) => {
+      const s = chunk.toString('utf8');
+      if (stdout.length < 180_000) stdout += s;
+      const lastLine = s.trim().split(/\r?\n/).pop()?.trim();
+      if (lastLine && lastLine.length <= 120) opts.onProgress?.(lastLine);
+    });
+    child.stderr.on('data', (chunk) => {
+      if (stderr.length < 32_000) stderr += chunk.toString('utf8');
+    });
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      resolve({ ok: false, output: `Antigravity 실행 실패: ${err.message}` });
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      if (timedOut) {
+        return resolve({ ok: false, output: 'Antigravity 백그라운드 작업이 제한 시간(10분)을 초과했어요.' });
+      }
+      const combined = (stdout.trim() || stderr.trim() || '작업을 완료했어요.').slice(0, 6000);
+      resolve({ ok: code === 0, output: combined });
+    });
+  });
+}
+
+type AppWindowInfo = {
+  pid: number;
+  wid: number;
+  owner: string;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+};
+
+/** 영어/한글 이름·번들 ID 모두 매칭해 대상 앱의 PID와 메인 창(가려져 있어도 포함)을 찾는다. */
+async function findAppWindow(appQuery: string): Promise<AppWindowInfo | null> {
+  const q = appQuery.trim().toLowerCase();
+  if (!q) return null;
+  const aliasMap: Record<string, string[]> = {
+    kakaotalk: ['kakaotalk', '카카오톡', '카톡', 'com.kakao.kakaotalkmac'],
+    messages: ['messages', '메시지', 'com.apple.mobilesms'],
+    finder: ['finder', '파인더', 'com.apple.finder'],
+    notes: ['notes', '메모', 'com.apple.notes'],
+    safari: ['safari', '사파리', 'com.apple.safari'],
+    photoshop: ['photoshop', 'adobe photoshop', '포토샵', 'com.adobe.photoshop'],
+    excel: ['excel', 'microsoft excel', '엑셀', 'com.microsoft.excel'],
+    powerpoint: ['powerpoint', 'microsoft powerpoint', '파워포인트', 'com.microsoft.powerpoint'],
+    antigravity: ['antigravity', '안티그래비티'],
+  };
+  const needles = new Set<string>([q]);
+  for (const [, list] of Object.entries(aliasMap)) {
+    if (list.some((a) => q.includes(a) || a.includes(q))) {
+      for (const a of list) needles.add(a);
+    }
+  }
+  const jxa = `
+    ObjC.import('AppKit');
+    ObjC.import('CoreGraphics');
+    ObjC.import('Foundation');
+    const needles = ${JSON.stringify(Array.from(needles))};
+    const ws = $.NSWorkspace.sharedWorkspace;
+    const apps = ws.runningApplications;
+    const matchedPids = {};
+    for (let i = 0; i < apps.count; i++) {
+      const a = apps.objectAtIndex(i);
+      const lname = (ObjC.unwrap(a.localizedName) || '').toLowerCase();
+      const bid = (ObjC.unwrap(a.bundleIdentifier) || '').toLowerCase();
+      const burl = a.bundleURL ? (ObjC.unwrap(a.bundleURL.path) || '').toLowerCase() : '';
+      const hay = lname + ' ' + bid + ' ' + burl;
+      if (needles.some((n) => hay.includes(n))) {
+        matchedPids[Number(a.processIdentifier)] = ObjC.unwrap(a.localizedName) || '';
+      }
+    }
+    const list = ObjC.castRefToObject($.CGWindowListCopyWindowInfo($.kCGWindowListOptionAll | $.kCGWindowListExcludeDesktopElements, $.kCGNullWindowID));
+    let best = null;
+    for (let i = 0; i < list.count; i++) {
+      const w = list.objectAtIndex(i);
+      const layer = Number(ObjC.unwrap(w.objectForKey('kCGWindowLayer')) || 0);
+      if (layer !== 0) continue;
+      const pid = Number(ObjC.unwrap(w.objectForKey('kCGWindowOwnerPID')) || 0);
+      const owner = ObjC.unwrap(w.objectForKey('kCGWindowOwnerName')) || '';
+      if (!matchedPids[pid] && !needles.some((n) => owner.toLowerCase().includes(n))) continue;
+      const b = w.objectForKey('kCGWindowBounds');
+      const width = Number(ObjC.unwrap(b.objectForKey('Width')) || 0);
+      const height = Number(ObjC.unwrap(b.objectForKey('Height')) || 0);
+      if (width < 120 || height < 120) continue;
+      const cand = {
+        pid,
+        wid: Number(ObjC.unwrap(w.objectForKey('kCGWindowNumber')) || 0),
+        owner,
+        x: Number(ObjC.unwrap(b.objectForKey('X')) || 0),
+        y: Number(ObjC.unwrap(b.objectForKey('Y')) || 0),
+        width,
+        height
+      };
+      if (!best || (cand.width * cand.height > best.width * best.height)) best = cand;
+    }
+    JSON.stringify(best);
+  `;
+  const { stdout } = await execFileAsync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', jxa], { timeout: 6_000 });
+  const parsed = JSON.parse(stdout.trim() || 'null') as AppWindowInfo | null;
+  return parsed && parsed.wid > 0 ? parsed : null;
+}
+
+/** 특정 앱의 창 하나만 백그라운드에서 캡처한다(가려져 있어도 OK, 포커스 변경 없음). */
+async function snapWindow(win: AppWindowInfo): Promise<ScreenShot> {
+  if (!hasScreenRecordingPermission()) {
+    notifyMacSetupNeeded();
+    throw new Error('화면 기록 권한이 없어요. 시스템 설정 → 개인정보 보호 및 보안 → 화면 및 시스템 오디오 녹음에서 Swann Browser를 켜고 다시 열어 주세요.');
+  }
+  const full = path.join(os.tmpdir(), `swann-win-${win.wid}-${Date.now()}.jpg`);
+  try {
+    await execFileAsync('/usr/sbin/screencapture', ['-x', '-o', '-l', String(win.wid), '-t', 'jpg', full], { timeout: 10_000 });
+    const img = nativeImage.createFromPath(full);
+    if (img.isEmpty()) {
+      throw new Error(`'${win.owner}' 백그라운드 창 캡처에 실패했어요(창이 최소화되어 있으면 일반 화면으로 확인해 주세요).`);
+    }
+    const maxW = 1024;
+    const small = img.getSize().width > maxW ? img.resize({ width: maxW, quality: 'good' }) : img;
+    const { width, height } = small.getSize();
+    const b64 = small.toJPEG(74).toString('base64');
+    const shot: ScreenShot = {
+      base64: b64,
+      width,
+      height,
+      region: { x: win.x, y: win.y, width: win.width, height: win.height },
+    };
+    setScreenOverride(shot);
+    lastScreenBase64 = b64;
+    return shot;
+  } finally {
+    try { fs.unlinkSync(full); } catch { /* ignore */ }
+  }
+}
+
+/** 백그라운드 앱 창 이미지 좌표를 해당 창 내 정규화(0~1) 커서로 변환한다. */
+function toWindowNormalized(pt: { x: number; y: number }, region: ScreenRegion): { x: number; y: number } {
+  return {
+    x: Math.min(1, Math.max(0, (pt.x - region.x) / Math.max(1, region.width))),
+    y: Math.min(1, Math.max(0, (pt.y - region.y) / Math.max(1, region.height))),
+  };
+}
+
 function cgModifierMask(mods: unknown): number {
   const arr = Array.isArray(mods) ? mods.map((m) => String(m).toLowerCase()) : [];
   let mask = 0;
@@ -887,6 +1082,173 @@ export async function callComputerTool(
         const info = await listAntigravityThreads(Number(args.limit) || 8);
         return { ok: true, content: { ...info, report: formatAntigravityThreadsReport(info) } };
       }
+      case 'computer_antigravity_run': {
+        const prompt = String(args.prompt || '').trim();
+        const folder = optStr(args.folder);
+        const conversationId = optStr(args.conversationId);
+        emitCursor({ action: '백그라운드 실행', tool: 'script', clicking: false, step: 'Antigravity 헤드리스' });
+        const res = await runAntigravityHeadless({ prompt, folder, conversationId });
+        return res.ok ? { ok: true, content: res.output } : { ok: false, error: res.output };
+      }
+      case 'computer_bg_screenshot': {
+        const appName = String(args.app || '').trim();
+        if (!appName) return { ok: false, error: '캡처할 앱 이름을 지정해 주세요.' };
+        const win = await findAppWindow(appName);
+        if (!win) {
+          return { ok: false, error: `'${appName}'의 열린 창을 찾지 못했어요. computer_open_app(name: "${appName}", background: true)로 먼저 열어 주세요.` };
+        }
+        const shot = await snapWindow(win);
+        emitCursor({ x: 0.5, y: 0.5, action: '백그라운드 확인', tool: 'screenshot', clicking: false, step: optStr(args.step) || win.owner });
+        return {
+          ok: true,
+          content: `'${win.owner}' 창(PID ${win.pid})을 백그라운드에서 캡처했어요(이미지 ${shot.width}x${shot.height}, 포커스 변경 없음). 이후 computer_bg_click/type 좌표는 이 이미지 기준입니다.`,
+        };
+      }
+      case 'computer_bg_click': {
+        needAccessibility();
+        const appName = String(args.app || '').trim();
+        if (!appName) return { ok: false, error: '대상 앱 이름을 지정해 주세요.' };
+        const win = await findAppWindow(appName);
+        if (!win) return { ok: false, error: `'${appName}'의 실행 중인 창을 찾지 못했어요.` };
+        const titleFilter = optStr(args.title) || '';
+        const roleFilter = optStr(args.role) || '';
+        const actionLabel = optStr(args.action) || '백그라운드 클릭';
+        const stepTag = optStr(args.step) || win.owner;
+
+        if (titleFilter) {
+          const axJs = `
+            const se = Application('System Events');
+            const procs = se.applicationProcesses.whose({ unixId: ${win.pid} })();
+            const proc = procs[0];
+            let hit = null;
+            if (proc && proc.exists()) {
+              const target = ${JSON.stringify(titleFilter.toLowerCase())};
+              const wantRole = ${JSON.stringify(roleFilter.toLowerCase())};
+              let visited = 0;
+              const walk = (el, depth) => {
+                if (hit || visited > 220 || depth > 7) return;
+                visited++;
+                let r = '', t = '', n = '', d = '';
+                try { r = String(el.role() || ''); } catch (e) {}
+                try { t = String(el.title() || ''); } catch (e) {}
+                try { n = String(el.name() || ''); } catch (e) {}
+                try { d = String(el.description() || ''); } catch (e) {}
+                const hay = (t + ' ' + n + ' ' + d).toLowerCase();
+                if ((!wantRole || r.toLowerCase().includes(wantRole)) && hay.includes(target)) {
+                  let pos = null, sz = null;
+                  try { pos = el.position(); } catch (e) {}
+                  try { sz = el.size(); } catch (e) {}
+                  try { el.actions.byName('AXPress').perform(); hit = { via: 'AXPress', pos, sz, label: t || n || d }; return; } catch (e) {}
+                  try { el.click(); hit = { via: 'AXClick', pos, sz, label: t || n || d }; return; } catch (e) {}
+                }
+                let kids = [];
+                try { kids = el.uiElements(); } catch (e) {}
+                for (let i = 0; i < kids.length && !hit; i++) walk(kids[i], depth + 1);
+              };
+              const ws = proc.windows();
+              for (let i = 0; i < ws.length && !hit; i++) walk(ws[i], 0);
+            }
+            JSON.stringify(hit);
+          `;
+          try {
+            const { stdout } = await execFileAsync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', axJs], { timeout: 10_000 });
+            const hit = JSON.parse(stdout.trim() || 'null') as { via?: string; pos?: [number, number]; sz?: [number, number]; label?: string } | null;
+            if (hit) {
+              const norm = hit.pos && hit.sz
+                ? toWindowNormalized({ x: hit.pos[0] + hit.sz[0] / 2, y: hit.pos[1] + hit.sz[1] / 2 }, { x: win.x, y: win.y, width: win.width, height: win.height })
+                : { x: 0.5, y: 0.5 };
+              emitCursor({ x: norm.x, y: norm.y, action: actionLabel, tool: 'click', clicking: true, step: stepTag });
+              await sleep(500);
+              if (args._noSnap !== true) await snapWindow(win).catch(() => {});
+              return { ok: true, content: `'${win.owner}'의 '${hit.label || titleFilter}' 요소를 백그라운드(${hit.via})로 클릭했어요(마우스/포커스 간섭 없음).` };
+            }
+          } catch {
+            // Fall through to PID-targeted coordinate click if x, y provided
+          }
+        }
+
+        if (typeof args.x === 'number' && typeof args.y === 'number') {
+          const cur = getScreenOverride() || (await snapWindow(win));
+          const pt = toPoint(Number(args.x), Number(args.y), cur);
+          const norm = toWindowNormalized(pt, cur.region);
+          const isRight = Boolean(args.right);
+          const downT = isRight ? '$.kCGEventRightMouseDown' : '$.kCGEventLeftMouseDown';
+          const upT = isRight ? '$.kCGEventRightMouseUp' : '$.kCGEventLeftMouseUp';
+          const btn = isRight ? '1' : '0';
+          emitCursor({ x: norm.x, y: norm.y, action: actionLabel, tool: 'click', clicking: true, step: stepTag });
+          const js = `ObjC.import('CoreGraphics');
+            const p = { x: ${pt.x}, y: ${pt.y} };
+            const post = (t, n) => {
+              const e = $.CGEventCreateMouseEvent(null, t, p, ${btn});
+              $.CGEventSetIntegerValueField(e, $.kCGMouseEventClickState, n);
+              $.CGEventPostToPid(${win.pid}, e);
+            };
+            for (let n = 1; n <= ${args.double ? 2 : 1}; n++) { post(${downT}, n); delay(0.03); post(${upT}, n); }`;
+          await execFileAsync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', js], { timeout: 10_000 });
+          await sleep(550);
+          if (args._noSnap !== true) await snapWindow(win).catch(() => {});
+          return { ok: true, content: `'${win.owner}'(PID ${win.pid})의 (${args.x}, ${args.y})에 백그라운드 가상 커서 클릭을 전달했어요(물리 마우스 이동 없음).` };
+        }
+        return { ok: false, error: `'${titleFilter}' 요소를 찾지 못했고 좌표(x, y)도 지정되지 않았어요.` };
+      }
+      case 'computer_bg_type': {
+        needAccessibility();
+        const appName = String(args.app || '').trim();
+        const text = String(args.text ?? '');
+        if (!appName || !text) return { ok: false, error: '앱 이름과 입력할 텍스트가 필요해요.' };
+        const win = await findAppWindow(appName);
+        if (!win) return { ok: false, error: `'${appName}'의 실행 중인 창을 찾지 못했어요.` };
+        emitCursor({ action: '백그라운드 입력', tool: 'type', clicking: false, step: optStr(args.step) || win.owner });
+        const js = `ObjC.import('CoreGraphics');
+          const text = ${JSON.stringify(text)};
+          const pid = ${win.pid};
+          for (let i = 0; i < text.length; i++) {
+            const ch = text.charCodeAt(i);
+            const down = $.CGEventCreateKeyboardEvent(null, 0, true);
+            const up = $.CGEventCreateKeyboardEvent(null, 0, false);
+            $.CGEventKeyboardSetUnicodeString(down, 1, [ch]);
+            $.CGEventKeyboardSetUnicodeString(up, 1, [ch]);
+            $.CGEventPostToPid(pid, down);
+            $.CGEventPostToPid(pid, up);
+          }
+          if (${args.submit ? 'true' : 'false'}) {
+            delay(0.08);
+            $.CGEventPostToPid(pid, $.CGEventCreateKeyboardEvent(null, 36, true));
+            $.CGEventPostToPid(pid, $.CGEventCreateKeyboardEvent(null, 36, false));
+          }`;
+        await execFileAsync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', js], { timeout: 12_000 });
+        await sleep(450);
+        if (args._noSnap !== true) await snapWindow(win).catch(() => {});
+        return { ok: true, content: `'${win.owner}'(PID ${win.pid})에 백그라운드로 입력했어요(클립보드·포커스 간섭 없음).` };
+      }
+      case 'computer_bg_key': {
+        needAccessibility();
+        const appName = String(args.app || '').trim();
+        const key = String(args.key || '').toLowerCase();
+        if (!appName || !key) return { ok: false, error: '앱 이름과 키가 필요해요.' };
+        const win = await findAppWindow(appName);
+        if (!win) return { ok: false, error: `'${appName}'의 실행 중인 창을 찾지 못했어요.` };
+        const mods = (Array.isArray(args.modifiers) ? args.modifiers : []).map((m) => String(m).toLowerCase()).filter((m) => MODS.has(m));
+        const flagMask = cgModifierMask(mods);
+        const charKeyCodes: Record<string, number> = {
+          a: 0, s: 1, d: 2, f: 3, h: 4, g: 5, z: 6, x: 7, c: 8, v: 9, b: 11, q: 12, w: 13, e: 14, r: 15,
+          y: 16, t: 17, o: 31, u: 32, i: 34, p: 35, l: 37, j: 38, k: 40, n: 45, m: 46,
+        };
+        const code = KEY_CODES[key] ?? charKeyCodes[key];
+        if (code === undefined) return { ok: false, error: `백그라운드 키 매핑이 없는 키예요: ${key}` };
+        emitCursor({ action: '백그라운드 단축키', tool: 'key', clicking: false, step: optStr(args.step) || [...mods, key].join('+') });
+        const js = `ObjC.import('CoreGraphics');
+          const down = $.CGEventCreateKeyboardEvent(null, ${code}, true);
+          const up = $.CGEventCreateKeyboardEvent(null, ${code}, false);
+          if (${flagMask}) { $.CGEventSetFlags(down, ${flagMask}); $.CGEventSetFlags(up, ${flagMask}); }
+          $.CGEventPostToPid(${win.pid}, down);
+          delay(0.03);
+          $.CGEventPostToPid(${win.pid}, up);`;
+        await execFileAsync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', js], { timeout: 10_000 });
+        await sleep(450);
+        if (args._noSnap !== true) await snapWindow(win).catch(() => {});
+        return { ok: true, content: `'${win.owner}'(PID ${win.pid})에 백그라운드 키(${[...mods, key].join('+')})를 보냈어요.` };
+      }
       case 'computer_open_app': {
         const appName = String(args.name || '').trim();
         if (!appName || appName.startsWith('-')) {
@@ -911,11 +1273,22 @@ export async function callComputerTool(
           }
           targets.push(parsedUrl.toString());
         }
-        emitCursor({ action: '앱 열기', tool: 'app', clicking: false, step: optStr(args.step) || appName });
-        const openArgs = targets.length > 0 ? ['-a', appName, '--', ...targets] : ['-a', appName];
+        const inBackground = args.background !== false && Boolean(jobContext.getStore());
+        emitCursor({ action: inBackground ? '백그라운드 열기' : '앱 열기', tool: 'app', clicking: false, step: optStr(args.step) || appName });
+        const baseFlags = inBackground ? ['-g', '-a', appName] : ['-a', appName];
+        const openArgs = targets.length > 0 ? [...baseFlags, '--', ...targets] : baseFlags;
         await execFileAsync('/usr/bin/open', openArgs, { timeout: 15_000 });
-        await sleep(650);
-        if (args._noSnap !== true) await snap();
+        await sleep(750);
+        if (args._noSnap !== true) {
+          if (inBackground) {
+            const win = await findAppWindow(appName).catch(() => null);
+            if (win) {
+              await snapWindow(win).catch(() => {});
+              return { ok: true, content: `${appName} 을(를) 백그라운드에서 열고 해당 창만 캡처했어요(현재 작업 화면 방해 없음).` };
+            }
+          }
+          await snap();
+        }
         return { ok: true, content: `${appName} 을(를) 열었어요. 화면이 다음 단계에 첨부돼요.` };
       }
       case 'computer_ax_tree': {

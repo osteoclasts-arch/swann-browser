@@ -71,9 +71,11 @@ import {
   hasAccessibilityPermission,
   hasScreenRecordingPermission,
   isComputerMode,
+  jobContext,
   openMacPermissionSettings,
   setComputerMode,
   setSetupGuideHandler,
+  type JobContextValue,
 } from './computer-control';
 import { assessGoal, consensusPlan, emergentPlan } from './plan-engine';
 import { extractAttachment } from './attachments';
@@ -3160,7 +3162,7 @@ function registerIpcHandlers() {
     });
   };
 
-  const makeSessionRequestPermission = (jobId: string) => (req: {
+  const makeSessionRequestPermission = (jobId: string, phoneCtx?: JobContextValue) => async (req: {
     riskLevel: 1 | 2;
     category: 'mcp' | 'web-action' | 'gene-import' | 'local-file';
     title: string;
@@ -3169,6 +3171,20 @@ function registerIpcHandlers() {
     details: string;
     scopeKey: string;
   }): Promise<'allow-once' | 'allow-always' | 'deny'> => {
+    const activePhone = phoneCtx ?? jobContext.getStore();
+    if (activePhone) {
+      try {
+        const ans = await activePhone.ask({
+          title: req.title,
+          prompt: `${req.description}\n계속 진행할까요?`,
+          options: ['허용', '거부'],
+          ttlSeconds: 180,
+        });
+        return ans.includes('허용') ? 'allow-once' : 'deny';
+      } catch {
+        return 'deny';
+      }
+    }
     const entry = backgroundJobs.get(jobId);
     if (!entry) return requestUserPermission(req);
     entry.job.status = 'waiting_approval';
@@ -3398,6 +3414,7 @@ function registerIpcHandlers() {
     threadId?: string
   ): { job: BackgroundAgentJob; done: Promise<WebAgentResult> } => {
     const id = `bg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+    const capturedPhoneCtx = jobContext.getStore();
     const isMacControl = /^\[맥 (?:컨트롤|앱|파일)/.test(goal);
     const active = tabs.get(activeTabId);
     const inferredStart = isMacControl ? null : inferStartUrlFromGoal(goal);
@@ -3472,13 +3489,13 @@ function registerIpcHandlers() {
     const wcAlive = () => !bgView.webContents.isDestroyed();
 
     const done = (async (): Promise<WebAgentResult> => {
-      try {
+      const executeLoop = async (): Promise<WebAgentResult> => {
         if (!isMacControl) {
           await bgView.webContents.loadURL(normalizeUrl(resolvedStart)).catch(() => {});
           await new Promise((r) => setTimeout(r, 150));
         }
 
-        const res = await runWebAgentLoop(
+        return await runWebAgentLoop(
           goal,
           maxSteps,
           {
@@ -3503,7 +3520,7 @@ function registerIpcHandlers() {
               return { id, url: normalizeUrl(url), title: url, loading: false, canGoBack: false, canGoForward: false };
             },
             activateTab: async () => {},
-            requestPermission: makeSessionRequestPermission(id),
+            requestPermission: makeSessionRequestPermission(id, capturedPhoneCtx),
             showHumanCheck: async (url: string) => {
               const prevActive = activeTabId;
               const helper = createTab(url);
@@ -3539,8 +3556,14 @@ function registerIpcHandlers() {
               return [...fromGlobal, ...fromEntry];
             },
             askUser: makeSessionAskUser(id),
+            phoneCtx: capturedPhoneCtx,
           }
         );
+      };
+      try {
+        const res = capturedPhoneCtx
+          ? await jobContext.run(capturedPhoneCtx, executeLoop)
+          : await executeLoop();
 
         if (wcAlive()) job.currentUrl = bgView.webContents.getURL();
         if (!entry.cancelled) {
