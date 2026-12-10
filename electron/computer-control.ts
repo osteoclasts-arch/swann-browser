@@ -101,6 +101,8 @@ function setScreenOverride(shot: ScreenShot | null): void {
   else globalScreenOverride = shot;
 }
 
+let lastWindowPreview: { base64: string; at: number } | null = null;
+
 export function takeScreenShot(): ScreenShot | null {
   const s = getScreenOverride();
   setScreenOverride(null);
@@ -111,6 +113,14 @@ export function getLastScreenBase64(): string | null {
 }
 export function clearLastScreenBase64(): void {
   lastScreenBase64 = null;
+  lastWindowPreview = null;
+}
+/** 백그라운드 앱 창 캡처가 최근 20초 내에 있으면 그 창 화면을, 아니면 전체 데스크톱을 반환한다. */
+export async function getLivePreviewBase64(): Promise<string> {
+  if (lastWindowPreview && Date.now() - lastWindowPreview.at < 20_000) {
+    return lastWindowPreview.base64;
+  }
+  return await captureDesktopPreviewBase64();
 }
 
 let previewInFlight: Promise<string> | null = null;
@@ -940,6 +950,7 @@ async function snapWindow(win: AppWindowInfo): Promise<ScreenShot> {
     };
     setScreenOverride(shot);
     lastScreenBase64 = b64;
+    lastWindowPreview = { base64: b64, at: Date.now() };
     return shot;
   } finally {
     try { fs.unlinkSync(full); } catch { /* ignore */ }
@@ -1169,6 +1180,7 @@ export async function callComputerTool(
 
         if (typeof args.x === 'number' && typeof args.y === 'number') {
           const cur = getScreenOverride() || (await snapWindow(win));
+          const beforeB64 = cur.base64;
           const pt = toPoint(Number(args.x), Number(args.y), cur);
           const norm = toWindowNormalized(pt, cur.region);
           const isRight = Boolean(args.right);
@@ -1186,7 +1198,13 @@ export async function callComputerTool(
             for (let n = 1; n <= ${args.double ? 2 : 1}; n++) { post(${downT}, n); delay(0.03); post(${upT}, n); }`;
           await execFileAsync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', js], { timeout: 10_000 });
           await sleep(550);
-          if (args._noSnap !== true) await snapWindow(win).catch(() => {});
+          const afterShot = args._noSnap !== true ? await snapWindow(win).catch(() => null) : null;
+          if (afterShot && afterShot.base64 === beforeB64) {
+            return {
+              ok: false,
+              error: `'${win.owner}' 창이 백그라운드 클릭(CGEventPostToPid)에 반응하지 않았어요(화면 변화 없음). 같은 백그라운드 클릭을 반복하지 마세요! 목록 행 열기는 double: true 또는 전면 클릭이 필요하며, 비활성 창 클릭을 무시하는 macOS 앱(카카오톡 등)은 computer_open_app(name: "${win.owner}", background: false) 후 computer_click으로 처리하거나 사용자에게 '화면 위에서' 모드를 안내하세요.`,
+            };
+          }
           return { ok: true, content: `'${win.owner}'(PID ${win.pid})의 (${args.x}, ${args.y})에 백그라운드 가상 커서 클릭을 전달했어요(물리 마우스 이동 없음).` };
         }
         return { ok: false, error: `'${titleFilter}' 요소를 찾지 못했고 좌표(x, y)도 지정되지 않았어요.` };
@@ -1273,7 +1291,8 @@ export async function callComputerTool(
           }
           targets.push(parsedUrl.toString());
         }
-        const inBackground = args.background !== false && Boolean(jobContext.getStore());
+        const inBackground = args.background === true;
+        if (!inBackground) lastWindowPreview = null;
         emitCursor({ action: inBackground ? '백그라운드 열기' : '앱 열기', tool: 'app', clicking: false, step: optStr(args.step) || appName });
         const baseFlags = inBackground ? ['-g', '-a', appName] : ['-a', appName];
         const openArgs = targets.length > 0 ? [...baseFlags, '--', ...targets] : baseFlags;

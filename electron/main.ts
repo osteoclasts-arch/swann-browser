@@ -68,6 +68,7 @@ import { draftAsMe, teach, editLine, personaStatus } from './persona';
 import {
   captureDesktopPreviewBase64,
   clearLastScreenBase64,
+  getLivePreviewBase64,
   hasAccessibilityPermission,
   hasScreenRecordingPermission,
   isComputerMode,
@@ -3690,7 +3691,7 @@ function registerIpcHandlers() {
       onCancel(() => cancelBackgroundJob(job.id));
       onCapture(async () => {
         if (isMacControl) {
-          return await captureDesktopPreviewBase64();
+          return await getLivePreviewBase64();
         }
         const v = backgroundJobs.get(job.id)?.view;
         if (!v || v.webContents.isDestroyed()) return '';
