@@ -522,24 +522,64 @@ function toTildePath(absPath: string): string {
   return absPath;
 }
 
-/** Antigravity DB에서 최근 작업 워크스페이스 폴더를 TCC 폴더 접근 없이 안전하게 읽는다. */
-async function listAntigravityWorkspaceFolders(limit = 16): Promise<MacCatalogFolder[]> {
+/**
+ * Antigravity SQLite DB(`conversation_summaries.db`)를 WAL 모드에서도 에러(SQLITE_CANTOPEN 14) 없이
+ * 안전하게 읽기 전용으로 조회한다.
+ * - `-readonly` 플래그는 WAL 모드에서 `-shm` 파일이 없을 때 exit 14로 실패하므로 사용하지 않고,
+ *   `.timeout 3000` + `PRAGMA query_only = ON;`으로 쓰기를 원천 차단한 채 읽는다.
+ * - `sqlite3` CLI가 실패하면 `python3` `mode=ro&immutable=1` URI로 2차 조회한다.
+ */
+async function queryAntigravitySummariesDb<T>(sql: string): Promise<T[]> {
   const dbPath = path.join(os.homedir(), '.gemini', 'antigravity', 'conversation_summaries.db');
   if (!fs.existsSync(dbPath)) return [];
+  try {
+    const { stdout } = await execFileAsync(
+      '/usr/bin/sqlite3',
+      ['-cmd', '.timeout 3000', '-json', dbPath, `PRAGMA query_only = ON; ${sql}`],
+      { timeout: 5_000, maxBuffer: 4 * 1024 * 1024 },
+    );
+    const parsed = JSON.parse(stdout.trim() || '[]');
+    if (Array.isArray(parsed)) return parsed as T[];
+  } catch (err) {
+    try { fs.appendFileSync(logFile(), `${new Date().toISOString()} [ERR] antigravity_db_sqlite3: ${err instanceof Error ? err.message : String(err)}\n`); } catch { /* ignore */ }
+  }
+  try {
+    const py = [
+      'import sqlite3, json, sys',
+      'db, q = sys.argv[1], sys.argv[2]',
+      'conn = sqlite3.connect(f"file:{db}?mode=ro&immutable=1", uri=True, timeout=5)',
+      'conn.row_factory = sqlite3.Row',
+      'rows = [dict(r) for r in conn.execute(q).fetchall()]',
+      'conn.close()',
+      'print(json.dumps(rows, ensure_ascii=False))',
+    ].join('\n');
+    const { stdout } = await execFileAsync(
+      '/usr/bin/python3',
+      ['-c', py, dbPath, sql],
+      { timeout: 5_000, maxBuffer: 4 * 1024 * 1024 },
+    );
+    const parsed = JSON.parse(stdout.trim() || '[]');
+    if (Array.isArray(parsed)) return parsed as T[];
+  } catch (err) {
+    try { fs.appendFileSync(logFile(), `${new Date().toISOString()} [ERR] antigravity_db_python: ${err instanceof Error ? err.message : String(err)}\n`); } catch { /* ignore */ }
+  }
+  return [];
+}
+
+/** Antigravity DB에서 최근 작업 워크스페이스 폴더를 TCC 폴더 접근 없이 안전하게 읽는다. */
+async function listAntigravityWorkspaceFolders(limit = 16): Promise<MacCatalogFolder[]> {
   const sql = `SELECT workspace_uris, last_modified_time
 FROM conversation_summaries
 WHERE parent_conversation_id = ''
   AND killed = 0
+  AND source != 'CORTEX_TRAJECTORY_SOURCE_CLI'
+  AND project_id != 'default-cli-project'
   AND workspace_uris != ''
 ORDER BY last_modified_time DESC
 LIMIT 60;`;
   try {
-    const { stdout } = await execFileAsync('/usr/bin/sqlite3', ['-json', '-readonly', dbPath, sql], {
-      timeout: 4_000,
-      maxBuffer: 2 * 1024 * 1024,
-    });
-    const rows = JSON.parse(stdout.trim() || '[]') as Array<{ workspace_uris?: string; last_modified_time?: string }>;
-    if (!Array.isArray(rows)) return [];
+    const rows = await queryAntigravitySummariesDb<{ workspace_uris?: string; last_modified_time?: string }>(sql);
+    if (!Array.isArray(rows) || rows.length === 0) return [];
     const out: MacCatalogFolder[] = [];
     const seen = new Set<string>();
     for (const row of rows) {
@@ -744,21 +784,33 @@ type AntigravitySummaryRow = {
 };
 
 async function listAntigravityThreadsFromSummariesDb(maxItems: number): Promise<AntigravityThreadInfo[]> {
-  const dbPath = path.join(os.homedir(), '.gemini', 'antigravity', 'conversation_summaries.db');
-  if (!fs.existsSync(dbPath)) return [];
-  const sql = `SELECT conversation_id, title, preview, status, not_fully_idle, workspace_uris, last_modified_time, source, step_count
+  const sqlWithFts = `SELECT cs.conversation_id, cs.title, cs.preview, cs.status, cs.not_fully_idle,
+       cs.workspace_uris, cs.last_modified_time, cs.source, cs.step_count
+FROM conversation_summaries cs
+WHERE cs.parent_conversation_id = ''
+  AND cs.killed = 0
+  AND cs.source != 'CORTEX_TRAJECTORY_SOURCE_CLI'
+  AND cs.project_id != 'default-cli-project'
+  AND COALESCE((SELECT MAX(f.archived) FROM conversations_fts f WHERE f.conversation_id = cs.conversation_id), 0) = 0
+ORDER BY CASE WHEN UPPER(cs.status) LIKE '%RUNNING%' THEN 0 ELSE 1 END,
+         cs.last_modified_time DESC
+LIMIT 60;`;
+  const sqlPlain = `SELECT conversation_id, title, preview, status, not_fully_idle,
+       workspace_uris, last_modified_time, source, step_count
 FROM conversation_summaries
 WHERE parent_conversation_id = ''
   AND killed = 0
-ORDER BY last_modified_time DESC
-LIMIT 80;`;
+  AND source != 'CORTEX_TRAJECTORY_SOURCE_CLI'
+  AND project_id != 'default-cli-project'
+ORDER BY CASE WHEN UPPER(status) LIKE '%RUNNING%' THEN 0 ELSE 1 END,
+         last_modified_time DESC
+LIMIT 60;`;
   try {
-    const { stdout } = await execFileAsync('/usr/bin/sqlite3', ['-json', '-readonly', dbPath, sql], {
-      timeout: 5_000,
-      maxBuffer: 4 * 1024 * 1024,
-    });
-    const rows = JSON.parse(stdout.trim() || '[]') as AntigravitySummaryRow[];
-    if (!Array.isArray(rows)) return [];
+    let rows = await queryAntigravitySummariesDb<AntigravitySummaryRow>(sqlWithFts);
+    if (rows.length === 0) {
+      rows = await queryAntigravitySummariesDb<AntigravitySummaryRow>(sqlPlain);
+    }
+    if (!Array.isArray(rows) || rows.length === 0) return [];
     const parsed: AntigravityThreadInfo[] = [];
     const seen = new Set<string>();
     for (const row of rows) {
@@ -768,18 +820,14 @@ LIMIT 80;`;
       const rawPreview = String(row.preview || '').trim();
       const title = (rawTitle || rawPreview).replace(/\s+/g, ' ').trim();
       if (!title || AGY_NOISE_RE.test(title)) continue;
-      const isCliOneShot =
-        String(row.source || '') === 'CORTEX_TRAJECTORY_SOURCE_CLI' &&
-        !rawTitle &&
-        (Number(row.step_count || 0) <= 4 || /\/(?:private\/)?(?:var\/folders|tmp)\b/i.test(String(row.workspace_uris || '')));
-      if (isCliOneShot) continue;
       seen.add(id);
       const rawModified = String(row.last_modified_time || '');
       const parsedMs = Date.parse(rawModified.trim().replace(' ', 'T').replace(/(\.\d{3})\d+/, '$1'));
-      const isRecent = !Number.isNaN(parsedMs) && Date.now() - parsedMs < 30 * 60_000;
+      const isRecent24h = !Number.isNaN(parsedMs) && Date.now() - parsedMs < 24 * 60 * 60_000;
+      const isRecent30m = !Number.isNaN(parsedMs) && Date.now() - parsedMs < 30 * 60_000;
       const isRunning =
-        String(row.status || '').toUpperCase().includes('RUNNING') ||
-        (Number(row.not_fully_idle || 0) === 1 && isRecent);
+        (String(row.status || '').toUpperCase().includes('RUNNING') && isRecent24h) ||
+        (Number(row.not_fully_idle || 0) === 1 && isRecent30m);
       const folder = extractWorkspaceFolderName(row.workspace_uris);
       const modified = formatLocalTimestamp(rawModified);
       parsed.push({
@@ -858,41 +906,17 @@ export async function listAntigravityThreads(limit = 8): Promise<{
   }
 
   const threads: AntigravityThreadInfo[] = [];
+  const dbPath = path.join(os.homedir(), '.gemini', 'antigravity', 'conversation_summaries.db');
+  const dbExists = fs.existsSync(dbPath);
   const dbThreads = await listAntigravityThreadsFromSummariesDb(maxItems);
   if (dbThreads.length > 0) {
     threads.push(...dbThreads);
   }
 
-  const agyBin = threads.length === 0 ? findAgyBinary() : null;
-  if (agyBin) {
-    try {
-      const { stdout } = await execFileAsync(agyBin, ['conversations', 'list', '--limit', '0', '--sort', 'age'], {
-        timeout: 8_000,
-        maxBuffer: 4 * 1024 * 1024,
-        env: { ...process.env, PATH: `${path.join(os.homedir(), '.local', 'bin')}:/opt/homebrew/bin:/usr/local/bin:${process.env.PATH || ''}` },
-      });
-      const parsed: AntigravityThreadInfo[] = [];
-      for (const rawLine of stdout.split(/\r?\n/)) {
-        const m = /^([0-9a-f-]{36})\s+\S+\s+\S+\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s+(\S+)\s+(.+)$/.exec(rawLine.trim());
-        if (!m) continue;
-        const [, id, modified, status, rawTitle] = m;
-        const title = rawTitle.trim();
-        if (AGY_NOISE_RE.test(title)) continue;
-        parsed.push({ id, title, status: status.toLowerCase(), modified });
-      }
-      parsed.sort((a, b) => {
-        const aRun = a.status === 'running' ? 1 : 0;
-        const bRun = b.status === 'running' ? 1 : 0;
-        if (aRun !== bRun) return bRun - aRun;
-        return b.modified.localeCompare(a.modified);
-      });
-      threads.push(...parsed.slice(0, maxItems));
-    } catch {
-      // fall back to brain directory inspection below
-    }
-  }
-
-  if (threads.length === 0) {
+  // NOTE: Do NOT fall back to `agy conversations list`! That CLI command only lists
+  // headless `CORTEX_TRAJECTORY_SOURCE_CLI` (`default-cli-project`) one-shot runs,
+  // which do NOT exist in the Antigravity Desktop app and caused phantom threads.
+  if (threads.length === 0 && !dbExists) {
     const brainRoot = path.join(os.homedir(), '.gemini', 'antigravity', 'brain');
     try {
       const dirs = fs.readdirSync(brainRoot, { withFileTypes: true })

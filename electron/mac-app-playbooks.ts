@@ -31,7 +31,7 @@ export const MAC_APP_PLAYBOOKS: MacAppPlaybook[] = [
     canonicalApp: 'Antigravity',
     tier: 'dedicated',
     patterns: [/안티그래비티|antigravity/i],
-    guidance: `1순위: 스레드 조회는 computer_antigravity_threads, 새 작업/이어서 지시는 computer_antigravity_run(prompt, folder, conversationId)으로 백그라운드 헤드리스 실행하라(화면 클릭 금지).`,
+    guidance: `1순위: 스레드 조회는 computer_antigravity_threads, 새 작업/이어서 지시는 computer_antigravity_run(prompt, folder, conversationId)으로 백그라운드 헤드리스 실행하라. 단, 사용자가 특정 스레드 '화면 보기'를 요청했을 때만 computer_open_app(name:"Antigravity") 후 왼쪽 사이드바에서 해당 스레드 제목을 computer_app_act(app:"Antigravity", action:"click", title:"...")로 클릭해 열어라.`,
   },
   {
     id: 'safari',
