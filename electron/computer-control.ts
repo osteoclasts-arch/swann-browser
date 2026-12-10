@@ -525,7 +525,7 @@ export function listRecentFolders(limit = 20): MacCatalogFolder[] {
     const key = full.toLowerCase();
     if (seen.has(key)) return;
     seen.add(key);
-    entries.push({ name: path.basename(full), path: toTildePath(full), mtimeMs });
+    entries.push({ name: path.basename(full).normalize('NFC'), path: toTildePath(full).normalize('NFC'), mtimeMs });
   };
 
   for (const root of scanRoots) {
@@ -556,13 +556,10 @@ export function listRecentFolders(limit = 20): MacCatalogFolder[] {
 
   for (const base of [path.join(home, 'Desktop'), path.join(home, 'Downloads')]) {
     const tilde = toTildePath(base);
-    if (!out.some((f) => f.path.toLowerCase() === tilde.toLowerCase()) && fs.existsSync(base)) {
-      try {
-        const st = fs.statSync(base);
-        out.push({ name: path.basename(base), path: tilde, updatedAt: new Date(st.mtimeMs).toISOString() });
-      } catch {
-        out.push({ name: path.basename(base), path: tilde });
-      }
+    if (!out.some((f) => f.path.toLowerCase() === tilde.toLowerCase())) {
+      // Do not call fs.existsSync/statSync on Desktop/Downloads during background catalog sync
+      // so macOS TCC does not pop up unsolicited folder access prompts while idle.
+      out.push({ name: path.basename(base), path: tilde });
     }
   }
 
@@ -628,7 +625,110 @@ export type AntigravityThreadInfo = {
   folder?: string;
 };
 
-const AGY_NOISE_RE = /^(?:\[SYSTEM INSTRUCTIONS\]|Follow the SYSTEM INSTRUCTIONS|Reply ONLY with JSON|Reply with exactly:|\(untitled\)|-|\s*)$/i;
+const AGY_NOISE_RE = /^(?:\[SYSTEM INSTRUCTIONS\]|Follow the SYSTEM INSTRUCTIONS|Reply ONLY with JSON|Reply with exactly:|Return JSON\b|\[질문\]$|\[지시\]$|아래 글에서 다음 문제만 고치세요|초안의 알맹이|\(untitled\)$|-$|\s*$)/i;
+
+function formatLocalTimestamp(raw: string | number | Date): string {
+  let dt: Date;
+  if (raw instanceof Date) {
+    dt = raw;
+  } else if (typeof raw === 'number') {
+    dt = new Date(raw);
+  } else {
+    const iso = String(raw || '').trim().replace(' ', 'T').replace(/(\.\d{3})\d+/, '$1');
+    dt = new Date(iso);
+  }
+  if (Number.isNaN(dt.getTime())) return String(raw || '').slice(0, 16);
+  return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')} ${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+}
+
+function extractWorkspaceFolderName(workspaceUrisRaw?: string): string | undefined {
+  if (!workspaceUrisRaw) return undefined;
+  try {
+    const arr = JSON.parse(workspaceUrisRaw);
+    if (!Array.isArray(arr) || arr.length === 0) return undefined;
+    for (const item of arr) {
+      if (typeof item !== 'string' || !item.trim()) continue;
+      const decoded = decodeURIComponent(item.replace(/^file:\/\//i, '')).normalize('NFC').replace(/\/+$/, '');
+      if (!decoded || /^\/(?:private\/)?(?:var\/folders|tmp)\b/i.test(decoded)) continue;
+      const base = path.basename(decoded);
+      if (base) return base;
+    }
+  } catch {
+    // ignore malformed workspace_uris
+  }
+  return undefined;
+}
+
+type AntigravitySummaryRow = {
+  conversation_id?: string;
+  title?: string;
+  preview?: string;
+  status?: string;
+  not_fully_idle?: number | boolean;
+  workspace_uris?: string;
+  last_modified_time?: string;
+  source?: string;
+  step_count?: number;
+};
+
+async function listAntigravityThreadsFromSummariesDb(maxItems: number): Promise<AntigravityThreadInfo[]> {
+  const dbPath = path.join(os.homedir(), '.gemini', 'antigravity', 'conversation_summaries.db');
+  if (!fs.existsSync(dbPath)) return [];
+  const sql = `SELECT conversation_id, title, preview, status, not_fully_idle, workspace_uris, last_modified_time, source, step_count
+FROM conversation_summaries
+WHERE parent_conversation_id = ''
+  AND killed = 0
+ORDER BY last_modified_time DESC
+LIMIT 80;`;
+  try {
+    const { stdout } = await execFileAsync('/usr/bin/sqlite3', ['-json', '-readonly', dbPath, sql], {
+      timeout: 5_000,
+      maxBuffer: 4 * 1024 * 1024,
+    });
+    const rows = JSON.parse(stdout.trim() || '[]') as AntigravitySummaryRow[];
+    if (!Array.isArray(rows)) return [];
+    const parsed: AntigravityThreadInfo[] = [];
+    const seen = new Set<string>();
+    for (const row of rows) {
+      const id = String(row.conversation_id || '').trim();
+      if (!id || seen.has(id)) continue;
+      const rawTitle = String(row.title || '').trim();
+      const rawPreview = String(row.preview || '').trim();
+      const title = (rawTitle || rawPreview).replace(/\s+/g, ' ').trim();
+      if (!title || AGY_NOISE_RE.test(title)) continue;
+      const isCliOneShot =
+        String(row.source || '') === 'CORTEX_TRAJECTORY_SOURCE_CLI' &&
+        !rawTitle &&
+        (Number(row.step_count || 0) <= 4 || /\/(?:private\/)?(?:var\/folders|tmp)\b/i.test(String(row.workspace_uris || '')));
+      if (isCliOneShot) continue;
+      seen.add(id);
+      const rawModified = String(row.last_modified_time || '');
+      const parsedMs = Date.parse(rawModified.trim().replace(' ', 'T').replace(/(\.\d{3})\d+/, '$1'));
+      const isRecent = !Number.isNaN(parsedMs) && Date.now() - parsedMs < 30 * 60_000;
+      const isRunning =
+        String(row.status || '').toUpperCase().includes('RUNNING') ||
+        (Number(row.not_fully_idle || 0) === 1 && isRecent);
+      const folder = extractWorkspaceFolderName(row.workspace_uris);
+      const modified = formatLocalTimestamp(rawModified);
+      parsed.push({
+        id,
+        title,
+        status: isRunning ? 'running' : 'idle',
+        modified,
+        ...(folder ? { folder } : {}),
+      });
+    }
+    parsed.sort((a, b) => {
+      const aRun = a.status === 'running' ? 1 : 0;
+      const bRun = b.status === 'running' ? 1 : 0;
+      if (aRun !== bRun) return bRun - aRun;
+      return b.modified.localeCompare(a.modified);
+    });
+    return parsed.slice(0, maxItems);
+  } catch {
+    return [];
+  }
+}
 
 function findAgyBinary(): string | null {
   const candidates = [
@@ -675,12 +775,17 @@ export async function listAntigravityThreads(limit = 8): Promise<{
         if (Array.isArray(parsed)) windows = parsed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).slice(0, 8);
       }
     } catch {
-      // Accessibility may not be granted yet; CLI/brain listing still works
+      // Accessibility may not be granted yet; DB/CLI/brain listing still works
     }
   }
 
   const threads: AntigravityThreadInfo[] = [];
-  const agyBin = findAgyBinary();
+  const dbThreads = await listAntigravityThreadsFromSummariesDb(maxItems);
+  if (dbThreads.length > 0) {
+    threads.push(...dbThreads);
+  }
+
+  const agyBin = threads.length === 0 ? findAgyBinary() : null;
   if (agyBin) {
     try {
       const { stdout } = await execFileAsync(agyBin, ['conversations', 'list', '--limit', '0', '--sort', 'age'], {
@@ -734,8 +839,7 @@ export async function listAntigravityThreads(limit = 8): Promise<{
         } catch {
           // keep short id
         }
-        const dt = new Date(d.mtimeMs);
-        const modified = `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')} ${String(dt.getHours()).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')}`;
+        const modified = formatLocalTimestamp(d.mtimeMs);
         threads.push({ id: d.id, title, status: 'idle', modified });
       }
     } catch {
@@ -774,7 +878,8 @@ export function formatAntigravityThreadsReport(info: {
     for (const t of info.threads) {
       const statusKo = t.status === 'running' ? '작업 중' : '대기';
       const safeTitle = t.title.replace(/\|/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 60);
-      lines.push(`- ${safeTitle} | ${statusKo} | ${t.modified} | ${t.id}`);
+      const safeMeta = t.folder ? `${t.folder.replace(/\|/g, ' ')} · ${t.modified}` : t.modified;
+      lines.push(`- ${safeTitle} | ${statusKo} | ${safeMeta} | ${t.id}`);
     }
   }
   return lines.join('\n');
