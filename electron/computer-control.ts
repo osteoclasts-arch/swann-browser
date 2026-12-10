@@ -71,7 +71,8 @@ export function setComputerMode(on: boolean): void {
   if (on && process.platform === 'darwin') {
     const hasAx = hasAccessibilityPermission();
     const hasScreen = hasScreenRecordingPermission();
-    if (!hasAx) systemPreferences.isTrustedAccessibilityClient(true);
+    // Never pop up modal macOS Accessibility dialogs automatically in the background;
+    // the user can grant permissions once via Swann's permission settings button.
     if (!hasAx || !hasScreen) {
       lastSetupNotifyAt = 0;
       notifyMacSetupNeeded();
@@ -508,25 +509,84 @@ function toTildePath(absPath: string): string {
   return absPath;
 }
 
-/** 맥의 최근 프로젝트·작업 폴더(~/Documents/코딩, ~/Documents, ~/Projects, ~/Desktop 등)를 최신 수정순으로 모은다. */
-export function listRecentFolders(limit = 20): MacCatalogFolder[] {
+/** Antigravity DB에서 최근 작업 워크스페이스 폴더를 TCC 폴더 접근 없이 안전하게 읽는다. */
+async function listAntigravityWorkspaceFolders(limit = 16): Promise<MacCatalogFolder[]> {
+  const dbPath = path.join(os.homedir(), '.gemini', 'antigravity', 'conversation_summaries.db');
+  if (!fs.existsSync(dbPath)) return [];
+  const sql = `SELECT workspace_uris, last_modified_time
+FROM conversation_summaries
+WHERE parent_conversation_id = ''
+  AND killed = 0
+  AND workspace_uris != ''
+ORDER BY last_modified_time DESC
+LIMIT 60;`;
+  try {
+    const { stdout } = await execFileAsync('/usr/bin/sqlite3', ['-json', '-readonly', dbPath, sql], {
+      timeout: 4_000,
+      maxBuffer: 2 * 1024 * 1024,
+    });
+    const rows = JSON.parse(stdout.trim() || '[]') as Array<{ workspace_uris?: string; last_modified_time?: string }>;
+    if (!Array.isArray(rows)) return [];
+    const out: MacCatalogFolder[] = [];
+    const seen = new Set<string>();
+    for (const row of rows) {
+      let arr: unknown = [];
+      try {
+        arr = JSON.parse(String(row.workspace_uris || '[]'));
+      } catch {
+        continue;
+      }
+      if (!Array.isArray(arr)) continue;
+      for (const item of arr) {
+        if (typeof item !== 'string' || !item.trim()) continue;
+        const decoded = decodeURIComponent(item.replace(/^file:\/\//i, '')).normalize('NFC').replace(/\/+$/, '');
+        if (!decoded || /^\/(?:private\/)?(?:var\/folders|tmp)\b/i.test(decoded)) continue;
+        const tilde = toTildePath(decoded).normalize('NFC');
+        const key = tilde.toLowerCase();
+        if (seen.has(key)) continue;
+        seen.add(key);
+        const name = path.basename(decoded).normalize('NFC');
+        if (!name) continue;
+        const rawMod = String(row.last_modified_time || '').trim().replace(' ', 'T').replace(/(\.\d{3})\d+/, '$1');
+        const parsedMs = Date.parse(rawMod);
+        out.push({
+          name,
+          path: tilde,
+          ...(!Number.isNaN(parsedMs) ? { updatedAt: new Date(parsedMs).toISOString() } : {}),
+        });
+        if (out.length >= limit) return out;
+      }
+    }
+    return out;
+  } catch {
+    return [];
+  }
+}
+
+/** 맥의 최근 프로젝트·작업 폴더를 TCC 보호 폴더(Documents/Desktop/Downloads) 직접 스캔 없이 안전하게 모은다. */
+export function listRecentFolders(limit = 20, seededFolders: MacCatalogFolder[] = []): MacCatalogFolder[] {
   const home = os.homedir();
+  // Only scan non-TCC-protected developer roots during background catalog sync
+  // so macOS never pops up unsolicited Documents/Desktop/Downloads permission prompts.
   const scanRoots = [
-    path.join(home, 'Documents', '코딩'),
     path.join(home, 'Projects'),
     path.join(home, 'Developer'),
-    path.join(home, 'Documents'),
   ];
   const ignore = new Set(['node_modules', 'DerivedData', '.git', 'build', 'dist', 'Library', 'Caches', 'venv', '.venv', '__pycache__']);
-  const entries: Array<{ name: string; path: string; mtimeMs: number }> = [];
+  const entries: Array<{ name: string; path: string; mtimeMs: number; updatedAt?: string }> = [];
   const seen = new Set<string>();
 
-  const addDir = (full: string, mtimeMs: number) => {
-    const key = full.toLowerCase();
+  const addEntry = (name: string, tildePath: string, mtimeMs: number, updatedAt?: string) => {
+    const key = tildePath.normalize('NFC').toLowerCase();
     if (seen.has(key)) return;
     seen.add(key);
-    entries.push({ name: path.basename(full).normalize('NFC'), path: toTildePath(full).normalize('NFC'), mtimeMs });
+    entries.push({ name: name.normalize('NFC'), path: tildePath.normalize('NFC'), mtimeMs, updatedAt });
   };
+
+  for (const f of seededFolders) {
+    const ms = f.updatedAt ? Date.parse(f.updatedAt) : 0;
+    addEntry(f.name, f.path, Number.isNaN(ms) ? 0 : ms, f.updatedAt);
+  }
 
   for (const root of scanRoots) {
     let items: fs.Dirent[];
@@ -540,7 +600,7 @@ export function listRecentFolders(limit = 20): MacCatalogFolder[] {
       const full = path.join(root, d.name);
       try {
         const st = fs.statSync(full);
-        addDir(full, st.mtimeMs);
+        addEntry(path.basename(full), toTildePath(full), st.mtimeMs, new Date(st.mtimeMs).toISOString());
       } catch {
         // skip unreadable dir
       }
@@ -548,17 +608,15 @@ export function listRecentFolders(limit = 20): MacCatalogFolder[] {
   }
 
   entries.sort((a, b) => b.mtimeMs - a.mtimeMs);
-  const out: MacCatalogFolder[] = entries.slice(0, Math.max(1, limit - 2)).map((e) => ({
+  const out: MacCatalogFolder[] = entries.slice(0, Math.max(1, limit - 3)).map((e) => ({
     name: e.name,
     path: e.path,
-    updatedAt: new Date(e.mtimeMs).toISOString(),
+    ...(e.updatedAt ? { updatedAt: e.updatedAt } : {}),
   }));
 
-  for (const base of [path.join(home, 'Desktop'), path.join(home, 'Downloads')]) {
+  for (const base of [path.join(home, 'Documents'), path.join(home, 'Desktop'), path.join(home, 'Downloads')]) {
     const tilde = toTildePath(base);
     if (!out.some((f) => f.path.toLowerCase() === tilde.toLowerCase())) {
-      // Do not call fs.existsSync/statSync on Desktop/Downloads during background catalog sync
-      // so macOS TCC does not pop up unsolicited folder access prompts while idle.
       out.push({ name: path.basename(base), path: tilde });
     }
   }
@@ -608,7 +666,8 @@ export async function collectMacAppCatalog(): Promise<MacAppCatalogSnapshot> {
     if (apps.length >= 120) break;
   }
 
-  const folders = listRecentFolders(20);
+  const seededFolders = await listAntigravityWorkspaceFolders(18);
+  const folders = listRecentFolders(20, seededFolders);
   return {
     ...(frontmost ? { frontmost } : {}),
     apps,
@@ -758,18 +817,24 @@ export async function listAntigravityThreads(limit = 8): Promise<{
       const ag = info.apps.find((a) => /antigravity/i.test(a.name) || /antigravity/i.test(a.bundleId || ''));
       running = Boolean(ag);
       if (running && ag) {
-        const jxa = `
-          const se = Application('System Events');
-          const p = se.applicationProcesses.byName(${JSON.stringify(ag.name)});
+        // Use CGWindowListCopyWindowInfo instead of System Events so checking Antigravity windows
+        // NEVER triggers a macOS Accessibility or Automation permission popup.
+        const jxa = `ObjC.import('CoreGraphics'); ObjC.import('Foundation');
+          const target = ${JSON.stringify(ag.name.toLowerCase())};
+          const list = ObjC.castRefToObject($.CGWindowListCopyWindowInfo($.kCGWindowListOptionAll | $.kCGWindowListExcludeDesktopElements, $.kCGNullWindowID));
           const out = [];
-          if (p.exists()) {
-            const ws = p.windows();
-            for (let i = 0; i < ws.length; i++) {
-              try { const n = ws[i].name(); if (n) out.push(String(n)); } catch (e) {}
-            }
+          const seen = {};
+          const count = list ? list.count : 0;
+          for (let i = 0; i < count; i++) {
+            const w = list.objectAtIndex(i);
+            const owner = String(ObjC.unwrap(w.objectForKey('kCGWindowOwnerName')) || '');
+            if (!owner.toLowerCase().includes(target)) continue;
+            const layer = Number(ObjC.unwrap(w.objectForKey('kCGWindowLayer')) || 0);
+            if (layer !== 0) continue;
+            const name = String(ObjC.unwrap(w.objectForKey('kCGWindowName')) || '').trim();
+            if (name && !seen[name]) { seen[name] = true; out.push(name); }
           }
-          JSON.stringify(out);
-        `;
+          JSON.stringify(out);`;
         const { stdout } = await execFileAsync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', jxa], { timeout: 4_000 });
         const parsed = JSON.parse(stdout.trim() || '[]');
         if (Array.isArray(parsed)) windows = parsed.filter((x): x is string => typeof x === 'string' && x.trim().length > 0).slice(0, 8);
