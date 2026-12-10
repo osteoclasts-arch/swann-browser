@@ -9,6 +9,7 @@
   "main": "dist-electron/main.cjs",
   "scripts": {
     "build:electron": "esbuild electron/main.ts electron/preload.ts electron/web-preload.ts --bundle --platform=node --format=cjs --external:electron --external:esbuild --external:react --external:react-dom --outdir=dist-electron --out-extension:.js=.cjs",
+    "build:ax": "swiftc -O -framework Cocoa -framework ApplicationServices -framework CoreGraphics electron/native/swann-ax.swift -o build/swann-ax",
     "build:sandbox": "esbuild electron/sandbox-bootstrap.ts --bundle --platform=browser --format=iife --minify --outfile=public/sandbox-runtime.js",
     "build:renderer": "vite build",
     "build": "npm run build:electron && npm run build:sandbox && npm run build:renderer",
@@ -44,6 +45,12 @@
     "mac": {
       "category": "public.app-category.productivity",
       "icon": "build/icon.icns",
+      "extraResources": [
+        {
+          "from": "build/swann-ax",
+          "to": "swann-ax"
+        }
+      ],
       "hardenedRuntime": false,
       "gatekeeperAssess": false,
       "entitlements": "build/entitlements.mac.plist",

@@ -4,3 +4,4 @@ dist-electron
 release
 public/sandbox-runtime.js
 .DS_Store
+build/swann-ax
