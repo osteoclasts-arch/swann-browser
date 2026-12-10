@@ -31,22 +31,45 @@ export function validMethod(v: unknown): string {
 
 function gh(args: string[]): Promise<string> {
   return new Promise((resolve, reject) => {
-    execFile('gh', args, { timeout: 30_000, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
-      const out = `${stdout || ''}${stderr || ''}`.trim();
-      if (err) {
-        const e = err as NodeJS.ErrnoException;
-        if (e.code === 'ENOENT') return reject(new Error(`gh CLI가 설치되어 있지 않습니다. ${FALLBACK}.`));
-        if (/auth login|not logged|authentication|GH_TOKEN/i.test(out)) {
-          return reject(new Error(`gh에 로그인되어 있지 않습니다. ${FALLBACK}.`));
+    execFile(
+      'gh',
+      args,
+      {
+        timeout: 30_000,
+        maxBuffer: 4 * 1024 * 1024,
+        env: { ...process.env, PATH: `/opt/homebrew/bin:/usr/local/bin:${process.env.PATH || ''}` },
+      },
+      (err, stdout, stderr) => {
+        const out = `${stdout || ''}${stderr || ''}`.trim();
+        if (err) {
+          const e = err as NodeJS.ErrnoException;
+          if (e.code === 'ENOENT') return reject(new Error(`gh CLI가 설치되어 있지 않습니다. ${FALLBACK}.`));
+          if (/auth login|not logged|authentication|GH_TOKEN/i.test(out)) {
+            return reject(new Error(`gh에 로그인되어 있지 않습니다. ${FALLBACK}.`));
+          }
+          return reject(new Error(out.slice(0, 500) || e.message));
         }
-        return reject(new Error(out.slice(0, 500) || e.message));
+        resolve(out.length > 4000 ? `${out.slice(0, 4000)}\n…(잘림)` : out);
       }
-      resolve(out.length > 4000 ? `${out.slice(0, 4000)}\n…(잘림)` : out);
-    });
+    );
   });
 }
 
 export const SITE_TOOLS: SiteTool[] = [
+  {
+    name: 'gh_my_prs',
+    description: '내가 만든 열린 GitHub PR과 리뷰 요청받은 PR 목록을 저장소 이름 없이 바로 조회',
+    args: {},
+    risk: 'low',
+    run: async () => {
+      const authored = await gh(['search', 'prs', '--author=@me', '--state=open', '--limit', '20']).catch(() => '');
+      const review = await gh(['search', 'prs', '--review-requested=@me', '--state=open', '--limit', '20']).catch(() => '');
+      const sections: string[] = [];
+      sections.push(`[내가 만든 열린 PR]\n${authored || '(없음)'}`);
+      sections.push(`[리뷰 요청받은 PR]\n${review || '(없음)'}`);
+      return sections.join('\n\n');
+    },
+  },
   {
     name: 'pr_list',
     description: 'GitHub 저장소의 열린 PR 목록',

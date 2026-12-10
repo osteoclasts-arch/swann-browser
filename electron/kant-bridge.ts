@@ -316,7 +316,16 @@ export async function callKantRelayVision(opts: {
 }): Promise<string | null> {
   const key = readKey();
   if (!key) return null;
-  const model = opts.model || 'claude-haiku-5-5';
+  const primary = opts.model || 'claude-opus-5-5';
+  const candidates = Array.from(
+    new Set(
+      primary === 'claude-opus-5-5'
+        ? ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']
+        : primary === 'claude-sonnet-5-5'
+          ? ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5']
+          : [primary, 'claude-haiku-5-5']
+    )
+  );
   const content: Array<Record<string, unknown>> = [];
   if (opts.imageBase64) {
     content.push({
@@ -329,34 +338,38 @@ export async function callKantRelayVision(opts: {
     });
   }
   content.push({ type: 'text', text: opts.userPrompt });
-  try {
-    const res = await fetch(`${RELAY}/mac/engine`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-mac-key': key },
-      body: JSON.stringify({
-        provider: 'anthropic',
-        body: {
-          model,
-          max_tokens: model.includes('opus') ? 2400 : 1800,
-          system: opts.systemPrompt.slice(0, 48_000),
-          thinking: { type: 'disabled' },
-          cache_control: { type: 'ephemeral' },
-          messages: [{ role: 'user', content }],
-        },
-      }),
-      signal: AbortSignal.timeout(45_000),
-    });
-    if (!res.ok) return null;
-    const data = (await res.json()) as { content?: Array<{ type?: string; text?: string }> };
-    const text = (data.content || [])
-      .filter((b) => b.type === 'text' && typeof b.text === 'string')
-      .map((b) => b.text || '')
-      .join('')
-      .trim();
-    return text || null;
-  } catch {
-    return null;
+
+  for (const model of candidates) {
+    try {
+      const res = await fetch(`${RELAY}/mac/engine`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'x-mac-key': key },
+        body: JSON.stringify({
+          provider: 'anthropic',
+          body: {
+            model,
+            max_tokens: model.includes('opus') || model.includes('sonnet') ? 2400 : 1800,
+            system: opts.systemPrompt.slice(0, 48_000),
+            thinking: { type: 'disabled' },
+            cache_control: { type: 'ephemeral' },
+            messages: [{ role: 'user', content }],
+          },
+        }),
+        signal: AbortSignal.timeout(45_000),
+      });
+      if (!res.ok) continue;
+      const data = (await res.json()) as { content?: Array<{ type?: string; text?: string }> };
+      const text = (data.content || [])
+        .filter((b) => b.type === 'text' && typeof b.text === 'string')
+        .map((b) => b.text || '')
+        .join('')
+        .trim();
+      if (text) return text;
+    } catch {
+      // try next fallback model
+    }
   }
+  return null;
 }
 
 let started = false;

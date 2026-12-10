@@ -5,7 +5,7 @@ import path from 'node:path';
 import { callLLMVision } from './llm';
 import { getBlockedDomains, getLLMConfig, saveMemory, searchMemory } from './store';
 import { callMcpTool, listAllMcpTools } from './mcp-host';
-import { COMPUTER_MCP_SERVER_ID, jobContext, takeScreenShot, type JobContextValue } from './computer-control';
+import { COMPUTER_MCP_SERVER_ID, jobContext, prepareMacAppContext, takeScreenShot, type JobContextValue } from './computer-control';
 import { isKantLinked } from './kant-bridge';
 import { SITE_TOOLS } from './site-tools';
 import type {
@@ -727,9 +727,10 @@ Rules:
 - 사용자가 링크·URL·메모·현재 페이지·파일을 "내 폰으로 보내줘", "폰으로 보내줘", "KANT로 보내줘"라고 하면, 다른 메신저·AirDrop을 되묻지 말고 즉시 action="mcpTool", serverId="emergent-local", toolName="send_to_phone"(risk="low")으로 보내라. 아직 KANT와 연결되지 않았다는 오류가 나면 "KANT 연결해줘"를 입력하거나 메뉴 → KANT 연결을 안내하고 끝내라.
 - 컴퓨터 제어 도구(serverId "emergent-computer", 이름이 computer_로 시작)가 MCP 도구 목록에 있으면 사용자가 제어 모드를 켠 것이다. 맥의 다른 앱·파일·바탕화면·화면 전체가 대상인 일(예: Antigravity·Claude·카톡·메시지·바탕화면 파일·포토샵·엑셀·파워포인트·노션 작업)은 브라우저 안에서 못 한다고 포기하지 말고 이 도구로 한다.
   · 실행 모드 준수:
-    1) 목표에 '[실행 모드: 화면 위에서]'가 있으면 백그라운드 클릭을 쓰지 말고 즉시 computer_open_app(name, background: false) → computer_screenshot → computer_click(카카오톡 채팅 목록에서 방 열기는 반드시 double: true!) / computer_type / computer_key로 빠르고 정확하게 처리하라.
-    2) 목표에 '[실행 모드: 백그라운드]'가 있으면 Antigravity는 computer_antigravity_threads / computer_antigravity_run(헤드리스)을, 스크립트·파일 작업은 computer_run_script/computer_list/computer_read를, 일반 앱은 computer_open_app(background: true) → computer_bg_screenshot(app) → computer_bg_click(AXPress title 우선) / computer_bg_type / computer_bg_key를 시도하라.
-    3) 루프 방지(필수): computer_bg_click이 "화면 변화 없음" 오류를 반환하면 절대 같은 좌표 백그라운드 클릭을 반복하지 마라! 즉시 (a) computer_bg_click(title: ..., double: true) 또는 computer_bg_key(Cmd+F 등)를 1회 시도하거나, (b) 카카오톡처럼 비활성 창 클릭을 무시하는 앱이면 사용자에게 "이 앱은 백그라운드 클릭을 지원하지 않아 '화면 위에서' 모드로 전환해 진행해 주세요"라고 안내하거나(백그라운드 전용일 때) 전면 computer_open_app(background: false) + computer_click(double: true)으로 전환해 끝내라.
+    1) 카카오톡(KakaoTalk) 작업은 백그라운드/화면 위에서 모드 모두 반드시 computer_kakaotalk 도구를 1순위로 사용하라(action: "send" | "list_windows" | "open_room" | "read", 백그라운드 모드면 background: true). 이미 열려 있는 채팅방 창을 자동 감지하고, 닫혀 있으면 검색해서 열어 전송까지 1턴에 검증한다. 절대로 카카오톡에 computer_bg_click/computer_ax_tree를 반복하지 마라!
+    2) 목표에 '[실행 모드: 화면 위에서]'가 있으면 백그라운드 클릭을 쓰지 말고 즉시 computer_open_app(name, background: false) → computer_screenshot / computer_ax_tree → computer_click / computer_type / computer_key로 빠르고 정확하게 처리하라.
+    3) 목표에 '[실행 모드: 백그라운드]'가 있으면 Antigravity는 computer_antigravity_threads / computer_antigravity_run(헤드리스)을, 카카오톡은 computer_kakaotalk(background: true)을, 파일·시스템 조회·Apple 앱은 computer_shell/computer_run_script/computer_list/computer_read를, 일반 앱은 computer_app_windows(app)로 모든 열린 창을 먼저 확인한 뒤 computer_bg_screenshot(app, windowTitle) → computer_bg_click(AXPress title 우선) / computer_bg_type / computer_bg_key를 시도하라.
+    4) 루프 방지(필수): 화면/UI 읽기(screenshot, ax_tree)만 2번 이상 연속 반복하지 말고 즉시 실행 도구를 호출하라! computer_bg_click이 "화면 변화 없음" 오류를 반환하면 절대 같은 클릭을 반복하지 말고 즉시 전면 computer_open_app(background: false) + computer_click 또는 전용 도구/스크립트로 전환해 끝내라.
   · 결과 파일은 computer_send_file로 사용자 폰(KANT)에 보낸다. 이 도구를 쓰는 동안 웹 click/clickPoint는 쓰지 않는다.
 - Never enter passwords or fake credentials.
 - Avoid repeating a failed action verbatim; try an alternative ref, scroll, or visual clickPoint.
@@ -933,14 +934,26 @@ async function runLoop(
   }
 
   const historyLog: string[] = [];
+  let lastToolResult = '';
   let lastPromptUrl = '';
   let lastActionSig = '';
   let consecutiveRepeats = 0;
+  let consecutiveReadOnlySteps = 0;
   let lastStepFailed = false;
   const steerNotes: string[] = [];
   const limit = Math.min(Math.max(maxSteps || 25, 1), 40);
-  const isMacControlGoal = /^\[맥 (?:컨트롤|앱|파일)/.test(goal);
+  const isSwannBrowserTarget = /^\[맥 (?:컨트롤|앱)[^\n]*['"]?(?:Swann Browser|Swann|스완 브라우저)['"]?/i.test(goal);
+  const effectiveGoal = isSwannBrowserTarget
+    ? goal
+        .replace(/^\[맥 (?:컨트롤 전용|앱 작업|앱 실행)\][^:\n]*:\s*/i, '')
+        .replace(/\n\[실행 모드:[^\]]+\]/g, '')
+        .replace(/\n\n\[범용 맥 컨트롤 규칙\][\s\S]*$/i, '')
+        .trim() || goal
+    : goal;
+  const isMacControlGoal = /^\[맥 (?:컨트롤|앱|파일)/.test(goal) && !isSwannBrowserTarget;
   const hasFastRelayVision = cfg.provider === 'antigravity' && isKantLinked();
+  const macPreflight = isMacControlGoal ? await prepareMacAppContext(effectiveGoal).catch(() => null) : null;
+  const executedToolsTrace: string[] = [];
 
   for (let stepNum = 1; stepNum <= limit; stepNum++) {
     if (isAborted()) {
@@ -1040,20 +1053,36 @@ async function runLoop(
         return undefined;
       }
     })();
-    const memHits = searchMemory(goal, activeDomain, 4);
+    const memHits = searchMemory(effectiveGoal, activeDomain, 8);
 
     const steerNow = opts?.takeSteer?.() ?? [];
-    if (steerNow.length > 0) steerNotes.push(...steerNow);
+    if (steerNow.length > 0) {
+      steerNotes.push(...steerNow);
+      for (const note of steerNow) {
+        const cleanNote = note.trim();
+        if (cleanNote.length >= 3 && !/^(다시|계속|진행|확인|취소|중지)$/.test(cleanNote)) {
+          saveMemory({
+            kind: 'preference',
+            title: `사용자 추가 지시: ${effectiveGoal.slice(0, 48)}`,
+            content: cleanNote,
+            domain: activeDomain,
+            tags: ['user-steer', isMacControlGoal ? 'mac-control' : 'web-agent'],
+          });
+        }
+      }
+    }
     const userPrompt = [
       opts?.history ? `이전 대화:\n${opts.history}` : '',
-      `목표: ${goal}`,
+      `목표: ${effectiveGoal}`,
       isMacControlGoal
-        ? `[중요 — 맥 컨트롤 모드] 이 작업은 웹 브라우저(Google 등)에서 검색하거나 navigate/click/type하지 마세요. 반드시 action="mcpTool", serverId="emergent-computer"로 computer_list_apps(설치·실행 앱), computer_open_app, computer_ax_tree(정확한 UI 좌표), computer_screenshot / computer_crop_screenshot(고해상도 확대), computer_run_script(AppleScript/JXA/Photoshop .jsx/Python), computer_click, computer_drag, computer_scroll, computer_type, computer_key, computer_list, computer_find, computer_read, computer_send_file 도구를 호출해 맥북의 앱·화면·파일을 직접 다루세요.`
-        : '',
+        ? `[중요 — 맥 컨트롤 모드] 이 작업은 웹 브라우저(Google 등)에서 검색하거나 navigate/click/type하지 마세요. 반드시 action="mcpTool", serverId="emergent-computer"로 computer_kakaotalk(카카오톡 전용), computer_app_menu(모든 앱 메뉴·단축키 조회/실행), computer_app_act(시맨틱 클릭·입력·텍스트 읽기), computer_app_windows(모든 열린 창), computer_antigravity_threads/computer_antigravity_run, computer_shell, computer_run_script, computer_open_app 등을 호출해 맥북의 앱·화면·파일을 가장 짧은 경로로 직접 다루세요.\n\n${macPreflight?.briefing || ''}`
+        : isSwannBrowserTarget
+          ? `[Swann Browser 내부 제어] 지금 당신이 바로 Swann Browser 내부 에이전트입니다! OS 마우스로 Swann 주소창을 클릭하지 말고 즉시 siteTool(GitHub PR은 gh_my_prs / pr_list 우선) 또는 navigate / newTab / DOM click / type으로 웹 작업을 완료하세요.`
+          : '',
       steerNotes.length > 0 ? `사용자 추가 지시(실행 중 사용자가 덧붙임, 목표보다 우선):\n${steerNotes.map((t) => `- ${t}`).join('\n')}` : '',
       `현재 단계: ${stepNum}/${limit}`,
       memHits.length > 0
-        ? `장기 메모리(사용자 선호·과거 리서치):\n${memHits.map((m) => `- [${m.kind}] ${m.title}: ${m.content.slice(0, 220)}`).join('\n')}`
+        ? `장기 메모리(사용자 선호·별명·과거 사실 — 반드시 참고):\n${memHits.map((m) => `- [${m.kind}] ${m.title}: ${m.content.slice(0, 260)}`).join('\n')}`
         : '',
       screenShot ? `[맥 화면 전체 스크린샷 첨부됨: 이미지 ${screenShot.width}x${screenShot.height}. computer_click 좌표는 이 이미지 기준. 웹 페이지가 아니라 맥의 화면이다]` : '',
       isMacControlGoal ? '' : `열려 있는 탭 목록: ${JSON.stringify(allTabs.map((t) => ({ id: t.id, title: t.title, url: t.url })))}`,
@@ -1079,6 +1108,7 @@ async function runLoop(
           )}`
         : '',
       historyLog.length > 0 ? `이전 실행 기록${historyLog.length > 8 ? `(최근 8개, 앞선 ${historyLog.length - 8}개 생략)` : ''}:\n${historyLog.slice(-8).join('\n')}` : '',
+      lastToolResult ? `직전 도구 상세 결과:\n${lastToolResult}` : '',
     ]
       .filter(Boolean)
       .join('\n\n');
@@ -1086,12 +1116,12 @@ async function runLoop(
 
     let plan!: PlannedAgentAction;
     let parseErr = '';
-    const escalateRelayModel =
-      hasFastRelayVision && (consecutiveRepeats >= 1 || lastStepFailed || (stepNum === 1 && isMacControlGoal));
+    const useOpusForStep =
+      hasFastRelayVision && (isMacControlGoal || consecutiveRepeats >= 1 || consecutiveReadOnlySteps >= 2 || lastStepFailed);
     for (let attempt = 0; attempt < 3; attempt++) {
       try {
         const chosenModel = hasFastRelayVision
-          ? (escalateRelayModel || attempt > 0 ? 'claude-opus-5-5' : 'claude-haiku-5-5')
+          ? (useOpusForStep || attempt > 0 ? 'claude-opus-5-5' : 'claude-sonnet-5-5')
           : (cfg.stepModel || cfg.roleModels?.agent);
         const raw = await callLLMVision(
           WEB_AGENT_SYSTEM_PROMPT,
@@ -1168,6 +1198,16 @@ async function runLoop(
           askStep.answer = answer;
           askStep.status = 'done';
           onStep({ ...askStep });
+          const cleanAnswer = answer.trim();
+          if (cleanAnswer.length >= 2 && !/^(완료했어요|확인했어|확인|예|응|네|ok|yes)$/i.test(cleanAnswer) && !/비밀번호|password|otp|인증번호/i.test(q)) {
+            saveMemory({
+              kind: 'preference',
+              title: `사용자 확인(${effectiveGoal.slice(0, 48)})`,
+              content: `질문: ${q.slice(0, 120)} / 사용자 답변: ${cleanAnswer}`,
+              domain: activeDomain,
+              tags: ['user-fact', isMacControlGoal ? 'mac-control' : 'web-agent'],
+            });
+          }
           historyLog.push(`Step ${stepNum}: asked phone user "${q}" -> user replied "${answer}"`);
           continue;
         } catch (err) {
@@ -1206,11 +1246,19 @@ async function runLoop(
       if (summary) {
         saveMemory({
           kind: 'research',
-          title: goal.slice(0, 80),
+          title: effectiveGoal.slice(0, 80),
           content: summary.slice(0, 1000),
           domain: activeDomain,
-          tags: ['web-agent', ...(activeDomain ? [activeDomain] : [])],
+          tags: ['web-agent', ...(activeDomain ? [activeDomain] : []), ...(macPreflight?.targetApp ? [macPreflight.targetApp.toLowerCase()] : [])],
         });
+        if (isMacControlGoal && macPreflight?.targetApp && executedToolsTrace.length > 0 && executedToolsTrace.length <= 6) {
+          saveMemory({
+            kind: 'preference',
+            title: `앱 성공 경로(${macPreflight.targetApp})`,
+            content: `목표: ${effectiveGoal.slice(0, 80)} → 최적 경로: ${executedToolsTrace.join(' → ')}`,
+            tags: ['app-recipe', macPreflight.targetApp.toLowerCase()],
+          });
+        }
       }
       const doneStep: WebAgentStep = {
         step: stepNum,
@@ -1243,6 +1291,7 @@ async function runLoop(
       'computer_screenshot',
       'computer_crop_screenshot',
       'computer_bg_screenshot',
+      'computer_app_windows',
       'computer_ax_tree',
       'computer_list',
       'computer_find',
@@ -1291,6 +1340,10 @@ async function runLoop(
         'computer_bg_type',
         'computer_bg_key',
         'computer_bg_screenshot',
+        'computer_app_windows',
+        'computer_app_menu',
+        'computer_app_act',
+        'computer_kakaotalk',
         'computer_open_app',
         'computer_send_file',
         'computer_antigravity_run',
@@ -1386,6 +1439,7 @@ async function runLoop(
 
     // Execute the planned action
     let detail = '';
+    let richResult = '';
     const stepBadge = (typeof plan.step === 'string' && plan.step.trim() ? plan.step.trim() : plan.thought || '').slice(0, 30);
     const emitWebCursor = (x: number, y: number, actionLabel: string, tool: string, clicking = false) => {
       phoneCtx?.setCursor?.({
@@ -1424,7 +1478,9 @@ async function runLoop(
           detail = `siteTool 오류: 알 수 없는 도구 ${plan.toolName}`;
         } else {
           try {
-            detail = `siteTool ${tool.name} 결과: ${await tool.run(plan.args || {})}`;
+            const rawOut = await tool.run(plan.args || {});
+            richResult = `[siteTool ${tool.name}]\n${rawOut.slice(0, 4500)}`;
+            detail = `siteTool ${tool.name} 결과: ${rawOut.slice(0, 240)}`;
           } catch (e) {
             detail = `siteTool 오류: ${e instanceof Error ? e.message : String(e)}`;
           }
@@ -1435,9 +1491,21 @@ async function runLoop(
             ? { ...(plan.args || {}), step: stepBadge }
             : plan.args || {};
         const res = await callMcpTool(plan.serverId, plan.toolName, toolArgs);
-        detail = res.ok
-          ? `MCP ${plan.toolName} 성공: ${JSON.stringify(res.content).slice(0, 180)}`
-          : `MCP 오류: ${res.error}`;
+        if (res.ok) {
+          const argHint =
+            plan.toolName === 'computer_app_act' || plan.toolName === 'computer_kakaotalk'
+              ? `(${String(toolArgs.action || '')})`
+              : plan.toolName === 'computer_app_menu'
+                ? `(${Array.isArray(toolArgs.menuPath) ? toolArgs.menuPath.join('>') : String(toolArgs.item || 'list')})`
+                : '';
+          executedToolsTrace.push(`${plan.toolName}${argHint}`);
+          const fullText = typeof res.content === 'string' ? res.content : JSON.stringify(res.content);
+          richResult = `[MCP ${plan.toolName}]\n${fullText.slice(0, 4500)}`;
+          detail = `MCP ${plan.toolName} 성공: ${fullText.slice(0, 240)}`;
+        } else {
+          richResult = `[MCP ${plan.toolName} 오류]\n${String(res.error || '').slice(0, 1500)}`;
+          detail = `MCP 오류: ${res.error}`;
+        }
       } else if (plan.action === 'batch' && Array.isArray(plan.steps) && plan.steps.length > 0) {
         const wc = active?.wc ?? null;
         const ran: string[] = [];
@@ -1773,7 +1841,22 @@ async function runLoop(
         lastActionSig = actionSig;
         consecutiveRepeats = 0;
       }
+      const READ_ONLY_UI_TOOLS = new Set([
+        'computer_screenshot',
+        'computer_crop_screenshot',
+        'computer_bg_screenshot',
+        'computer_ax_tree',
+        'computer_app_windows',
+        'computer_running_apps',
+        'computer_list_apps',
+      ]);
+      if (plan.action === 'mcpTool' && plan.toolName && READ_ONLY_UI_TOOLS.has(plan.toolName)) {
+        consecutiveReadOnlySteps += 1;
+      } else {
+        consecutiveReadOnlySteps = 0;
+      }
       lastStepFailed = /오류|실패/.test(detail);
+      lastToolResult = richResult;
 
       const doneStep: WebAgentStep = {
         step: stepNum,
@@ -1788,6 +1871,8 @@ async function runLoop(
       historyLog.push(`Step ${stepNum}: ${plan.action} -> ${detail}${urlDelta}`);
       if (consecutiveRepeats >= 1) {
         historyLog.push(`[경고] 방금 직전과 동일한 행동(${plan.toolName || plan.action})을 반복했습니다. 절대 같은 행동을 반복하지 말고 스크린샷을 확인해 다른 도구·단축키·좌표 또는 ask로 전환하세요.`);
+      } else if (consecutiveReadOnlySteps >= 2) {
+        historyLog.push(`[경고] 화면/UI 읽기(${plan.toolName})만 ${consecutiveReadOnlySteps}회 연속 반복했습니다. 더 이상 캡처나 AX 트리 조회만 하지 말고 지금 확보한 정보로 즉시 실행 도구(computer_kakaotalk, computer_shell, computer_run_script, computer_click, computer_type, computer_key 등)를 호출하거나 완료됐으면 done을 반환하세요.`);
       }
     } catch (err) {
       lastStepFailed = true;

@@ -10,6 +10,11 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import { app, clipboard, nativeImage, screen, shell, systemPreferences } from 'electron';
 import type { MacCursor, McpToolInfo } from '../shared/types';
 import { sendToPhone } from './kant-bridge';
+import {
+  buildUniversalMacStrategy,
+  extractTargetAppFromGoal,
+  probeAppCapabilities,
+} from './mac-app-playbooks';
 
 const execFileAsync = promisify(execFile);
 
@@ -306,6 +311,10 @@ export const COMPUTER_READONLY = new Set([
   'computer_bg_click',
   'computer_bg_type',
   'computer_bg_key',
+  'computer_app_windows',
+  'computer_app_menu',
+  'computer_app_act',
+  'computer_kakaotalk',
   'computer_open_app',
   'computer_running_apps',
   'computer_list_apps',
@@ -360,14 +369,18 @@ export const COMPUTER_MCP_TOOLS: McpToolInfo[] = [
   tool('computer_crop_screenshot', '특정 영역을 고해상도로 확대 캡처한다(포토샵 정밀 패스, 작은 버튼·셀·수치 확인용). x, y, width, height는 가장 최근 computer_screenshot 이미지 좌표.', { x: { type: 'number' }, y: { type: 'number' }, width: { type: 'number' }, height: { type: 'number' }, step: { type: 'string', description: '화면 하단 배지 문구(예: 패스 확대 확인)' } }, ['x', 'y', 'width', 'height']),
   tool('computer_list_apps', '/Applications 등에 설치된 앱 목록과 현재 실행 중인 앱 목록(맨 앞 앱·숨김 여부 포함)을 한 번에 조회한다.', {}),
   tool('computer_running_apps', '현재 맥에서 켜져 있는 일반 앱 목록과 지금 맨 앞(활성) 앱·숨김 여부를 셸 승인 없이 바로 조회한다. 맥에 켜진 앱 확인 요청에 바로 쓴다.', {}),
+  tool('computer_app_windows', '특정 앱(또는 전체 맥)의 열려 있는 모든 창 목록(창 제목·wid·위치·크기)을 즉시 조회한다. 카카오톡 열린 채팅방, 브라우저/편집기 여러 창을 놓치지 않고 찾을 때 먼저 쓴다.', { app: { type: 'string', description: '앱 이름(비우면 모든 일반 앱의 열린 창 조회, 예: KakaoTalk, Antigravity, Safari)' } }),
+  tool('computer_app_menu', '모든 macOS 앱의 상단 메뉴바 명령과 단축키를 한 번에 조회하거나, menuPath/item을 지정해 해당 메뉴 항목을 좌표 없이 즉시 실행한다(예: ["파일","내보내기..."] 또는 item:"새 메모").', { app: { type: 'string', description: '대상 앱 이름(예: Notes, Preview, Slack, Notion, Figma)' }, menuPath: { type: 'array', items: { type: 'string' }, description: '실행할 메뉴 경로(예: ["파일", "새 창"] 또는 ["File", "Export..."]). 비우면 전체 메뉴·단축키 목록을 조회한다' }, item: { type: 'string', description: '실행할 메뉴 항목 이름 일부(menuPath 대신 단독 지정 가능)' }, step: { type: 'string' } }, ['app']),
+  tool('computer_app_act', '모든 macOS 앱에서 픽셀 좌표를 추측하지 않고 시맨틱 UI 동작을 1턴에 실행한다: focus_window(특정 창 앞으로), read_text(창 내 모든 텍스트 즉시 추출), click_element(버튼/탭/행 이름 매칭 클릭·더블클릭), fill_and_submit(입력칸 자동 탐색→한글 붙여넣기→검증→선택적 Return). background=true면 완료 직후 사용자가 쓰던 앱으로 복원한다.', { app: { type: 'string', description: '대상 앱 이름' }, action: { type: 'string', enum: ['focus_window', 'read_text', 'click_element', 'fill_and_submit'], description: '실행할 시맨틱 동작' }, windowTitle: { type: 'string', description: '특정 창 제목 일부(여러 창이 열려 있을 때 지정)' }, label: { type: 'string', description: 'click_element/fill_and_submit 대상 요소의 이름·설명·placeholder 일부' }, role: { type: 'string', description: '선택적 접근성 역할 필터(예: AXButton, AXRow, AXTextField, AXTextArea)' }, text: { type: 'string', description: 'fill_and_submit 시 입력할 텍스트(한글 가능)' }, submit: { type: 'boolean', description: 'fill_and_submit 입력 후 Return 전송 여부' }, clearFirst: { type: 'boolean', description: 'fill_and_submit 시 기존 내용 Cmd+A 삭제 후 입력' }, double: { type: 'boolean', description: 'click_element 시 더블클릭 여부(목록 행 열기 등)' }, background: { type: 'boolean', description: 'true면 동작 직후 사용자가 쓰던 이전 앱으로 포커스 복원' }, step: { type: 'string' } }, ['app', 'action']),
+  tool('computer_kakaotalk', 'macOS 카카오톡 전용 고속·정밀 제어 도구. 이미 열려 있는 채팅방 창을 우선 탐지하고, 닫혀 있으면 채팅 검색으로 열어 입력창(AXTextArea)에 한글 메시지를 붙여넣고 전송 완료(입력창 비움)까지 1회 호출로 확실히 검증한다. background=true면 전송 직후 사용자가 쓰던 앱으로 포커스를 복원한다.', { action: { type: 'string', enum: ['list_windows', 'send', 'open_room', 'read'], description: 'list_windows(열린 카톡 창/대화방 목록), send(메시지 전송), open_room(채팅방 열기+캡처), read(채팅방 최근 대화 텍스트+캡처)' }, target: { type: 'string', description: '받는 사람 또는 채팅방 이름(예: 혐수, 조현수, 가족방). list_windows 외에는 필수' }, message: { type: 'string', description: 'action="send"일 때 보낼 메시지 본문' }, aliases: { type: 'array', items: { type: 'string' }, description: '같은 사람의 별명·대체 이름 목록(예: ["조현수", "혐수"])' }, background: { type: 'boolean', description: 'true면 전송 직후 사용자가 쓰던 앱으로 즉시 복원' }, step: { type: 'string', description: '화면 하단 단계 배지 문구' } }, ['action']),
   tool('computer_antigravity_threads', '맥의 Antigravity(안티그래비티) 앱에서 현재 작업 중이거나 최근 진행한 스레드(대화) 목록과 열린 창을 조회한다.', { limit: { type: 'number', description: '최대 스레드 수(기본 8)' } }),
   tool('computer_antigravity_run', 'Antigravity 에이전트를 백그라운드 헤드리스(agy -p --mode auto)로 실행해 사용자의 마우스·키보드·화면을 전혀 방해하지 않고 코딩·분석·스레드 이어쓰기를 완료한다.', { prompt: { type: 'string', description: 'Antigravity에 시킬 작업 내용' }, folder: { type: 'string', description: '작업할 맥 프로젝트 폴더 경로(예: ~/Documents/코딩/아이폰 ai)' }, conversationId: { type: 'string', description: '기존 스레드를 이어서 실행할 때 그 UUID(선택)' } }, ['prompt']),
-  tool('computer_open_app', '앱을 연다. background=true(원격 작업 기본값)면 사용자의 현재 작업 창 포커스를 뺏지 않고 백그라운드에서 연다.', { name: { type: 'string', description: '예: Adobe Photoshop, Microsoft Excel, Notion, KakaoTalk, Messages, Safari' }, url: { type: 'string' }, filePath: { type: 'string', description: '함께 열 로컬 파일 경로' }, background: { type: 'boolean', description: 'true면 현재 창 포커스를 뺏지 않고 백그라운드에서 연다' } }, ['name']),
-  tool('computer_bg_screenshot', '특정 맥 앱의 창만 백그라운드에서 캡처한다(다른 앱에 가려져 있어도 포커스·마우스 간섭 없이 해당 창만 찍음). 이후 computer_bg_click/type의 좌표 기준이 된다.', { app: { type: 'string', description: '캡처할 앱 이름(예: KakaoTalk, Slack, Notion, Photoshop)' }, step: { type: 'string', description: '화면 하단 배지 문구' } }, ['app']),
-  tool('computer_bg_click', '사용자의 물리 마우스 커서를 움직이지 않고 백그라운드에서 특정 앱 창에 독립 가상 커서로 클릭한다(AXPress 우선, 좌표 지정 시 CGEventPostToPid로 해당 앱 PID에 직접 전달).', { app: { type: 'string', description: '대상 앱 이름' }, x: { type: 'number', description: '최근 computer_bg_screenshot 이미지 기준 X 좌표(선택)' }, y: { type: 'number', description: '최근 computer_bg_screenshot 이미지 기준 Y 좌표(선택)' }, title: { type: 'string', description: '클릭할 버튼·항목의 접근성 제목/설명(선택, AXPress 우선)' }, role: { type: 'string', description: '접근성 역할 필터(예: AXButton, AXRow, 선택)' }, double: { type: 'boolean' }, right: { type: 'boolean' }, action: { type: 'string' }, step: { type: 'string' } }, ['app']),
-  tool('computer_bg_type', '사용자의 클립보드와 포커스를 건드리지 않고 백그라운드에서 특정 앱 PID로 직접 텍스트(한글 포함)를 입력한다.', { app: { type: 'string', description: '대상 앱 이름' }, text: { type: 'string', description: '입력할 텍스트' }, submit: { type: 'boolean', description: 'true면 입력 후 Return 전송' }, step: { type: 'string' } }, ['app', 'text']),
-  tool('computer_bg_key', '포커스를 뺏지 않고 백그라운드에서 특정 앱 PID로 직접 단축키·키(예: f+command, return, escape)를 보낸다.', { app: { type: 'string', description: '대상 앱 이름' }, key: { type: 'string' }, modifiers: { type: 'array', items: { type: 'string' } }, step: { type: 'string' } }, ['app', 'key']),
-  tool('computer_ax_tree', 'macOS Accessibility UI 요소 트리(버튼·입력칸·셀·메뉴 이름과 정확한 클릭 좌표 x, y)를 추출한다. 포토샵·엑셀·카톡·메시지 등 정확한 UI 좌표가 필요할 때 쓴다.', { app: { type: 'string', description: '대상 앱 이름(비우면 현재 맨 앞 앱)' }, filter: { type: 'string', description: '제목·역할·값에 포함된 글자 필터(선택)' }, maxDepth: { type: 'number', description: '탐색 깊이(기본 5)' }, maxItems: { type: 'number', description: '최대 반환 항목 수(기본 120)' }, includeMenuBar: { type: 'boolean', description: '상단 메뉴바 항목도 포함할지 여부' } }),
+  tool('computer_open_app', '앱을 연다. background=true(원격 작업 기본값)면 사용자의 현재 작업 창 포커스를 뺏지 않고 백그라운드에서 연다. 열린 창 제목 목록도 함께 반환한다.', { name: { type: 'string', description: '예: Adobe Photoshop, Microsoft Excel, Notion, KakaoTalk, Messages, Safari' }, url: { type: 'string' }, filePath: { type: 'string', description: '함께 열 로컬 파일 경로' }, background: { type: 'boolean', description: 'true면 현재 창 포커스를 뺏지 않고 백그라운드에서 연다' } }, ['name']),
+  tool('computer_bg_screenshot', '특정 맥 앱의 창만 백그라운드에서 캡처한다(다른 앱에 가려져 있어도 포커스·마우스 간섭 없이 해당 창만 찍음). windowTitle을 지정하면 여러 창 중 특정 창(예: 카카오톡 특정 채팅방)만 정확히 캡처한다.', { app: { type: 'string', description: '캡처할 앱 이름(예: KakaoTalk, Slack, Notion, Photoshop)' }, windowTitle: { type: 'string', description: '특정 창 제목 일부(예: 혐수, 선택). 비우면 메인 창을 캡처하고 모든 열린 창 목록을 함께 반환한다' }, step: { type: 'string', description: '화면 하단 배지 문구' } }, ['app']),
+  tool('computer_bg_click', '사용자의 물리 마우스 커서를 움직이지 않고 백그라운드에서 특정 앱 창에 독립 가상 커서로 클릭한다(AXPress 우선, 좌표 지정 시 CGEventPostToPid로 해당 앱 PID에 직접 전달).', { app: { type: 'string', description: '대상 앱 이름' }, windowTitle: { type: 'string', description: '특정 창 제목 일부(선택)' }, x: { type: 'number', description: '최근 computer_bg_screenshot 이미지 기준 X 좌표(선택)' }, y: { type: 'number', description: '최근 computer_bg_screenshot 이미지 기준 Y 좌표(선택)' }, title: { type: 'string', description: '클릭할 버튼·항목의 접근성 제목/설명(선택, AXPress 우선)' }, role: { type: 'string', description: '접근성 역할 필터(예: AXButton, AXRow, 선택)' }, double: { type: 'boolean' }, right: { type: 'boolean' }, action: { type: 'string' }, step: { type: 'string' } }, ['app']),
+  tool('computer_bg_type', '사용자의 클립보드와 포커스를 건드리지 않고 백그라운드에서 특정 앱 PID로 직접 텍스트(한글 포함)를 입력한다.', { app: { type: 'string', description: '대상 앱 이름' }, windowTitle: { type: 'string', description: '특정 창 제목 일부(선택)' }, text: { type: 'string', description: '입력할 텍스트' }, submit: { type: 'boolean', description: 'true면 입력 후 Return 전송' }, step: { type: 'string' } }, ['app', 'text']),
+  tool('computer_bg_key', '포커스를 뺏지 않고 백그라운드에서 특정 앱 PID로 직접 단축키·키(예: f+command, return, escape)를 보낸다.', { app: { type: 'string', description: '대상 앱 이름' }, windowTitle: { type: 'string', description: '특정 창 제목 일부(선택)' }, key: { type: 'string' }, modifiers: { type: 'array', items: { type: 'string' } }, step: { type: 'string' } }, ['app', 'key']),
+  tool('computer_ax_tree', 'macOS Accessibility UI 요소 트리(버튼·입력칸·셀·메뉴 이름과 정확한 클릭 좌표 x, y)를 추출한다. 열린 창 목록과 각 요소의 소속 창 제목도 함께 반환한다.', { app: { type: 'string', description: '대상 앱 이름(비우면 현재 맨 앞 앱)' }, windowTitle: { type: 'string', description: '특정 창 제목만 탐색(선택)' }, filter: { type: 'string', description: '제목·역할·값에 포함된 글자 필터(선택)' }, maxDepth: { type: 'number', description: '탐색 깊이(기본 5)' }, maxItems: { type: 'number', description: '최대 반환 항목 수(기본 120)' }, includeMenuBar: { type: 'boolean', description: '상단 메뉴바 항목도 포함할지 여부' } }),
   tool('computer_run_script', 'AppleScript / JXA / Photoshop ExtendScript(.jsx) / Python(openpyxl, python-pptx, Vision 누끼→베지어 패스, CoreImage 색보정) / bash 스크립트를 실행한다.', { language: { type: 'string', enum: ['applescript', 'jxa', 'jsx', 'python', 'bash'], description: '실행 언어' }, script: { type: 'string', description: '실행할 스크립트 본문' }, app: { type: 'string', description: 'jsx 대상 앱 이름(예: Adobe Photoshop, Adobe Illustrator). 비우면 설치된 포토샵 자동 탐색' }, cwd: { type: 'string', description: '작업 폴더(비우면 작업 임시 폴더 또는 홈)' }, timeoutSeconds: { type: 'number', description: '제한 시간(초, 기본 60, 최대 180)' }, action: { type: 'string', description: '커서 배지 문구(예: 스크립트, 패스 생성, 색 보정)' }, step: { type: 'string', description: '화면 하단 단계 배지 문구(최대 30자)' } }, ['language', 'script']),
   tool('computer_click', '화면을 클릭한다. x, y는 가장 최근 캡처 이미지의 좌표. 먼저 화면을 본 뒤 쓴다.', { x: { type: 'number' }, y: { type: 'number' }, double: { type: 'boolean' }, right: { type: 'boolean' }, action: { type: 'string', description: '커서 아래 배지 문구(예: 클릭, 펜)' }, step: { type: 'string', description: '화면 하단 단계 배지(예: 점 5)' } }, ['x', 'y']),
   tool('computer_drag', '(x1, y1)에서 (x2, y2)까지 드래그한다(포토샵 베지어 핸들·슬라이더·엑셀 셀 범위 선택 등). 좌표는 가장 최근 캡처 이미지 기준.', { x1: { type: 'number' }, y1: { type: 'number' }, x2: { type: 'number' }, y2: { type: 'number' }, steps: { type: 'number', description: '보간 단계 수(기본 12)' }, holdMs: { type: 'number', description: '누른 뒤 대기 ms(기본 60)' }, modifiers: { type: 'array', items: { type: 'string' }, description: 'option, shift, command, control 중 선택(예: 펜 핸들 꺾기 option)' }, action: { type: 'string', description: '커서 배지(기본 드래그)' }, step: { type: 'string', description: '화면 하단 단계 배지' } }, ['x1', 'y1', 'x2', 'y2']),
@@ -1019,80 +1032,1123 @@ type AppWindowInfo = {
   pid: number;
   wid: number;
   owner: string;
+  title: string;
+  onScreen: boolean;
   x: number;
   y: number;
   width: number;
   height: number;
 };
 
-/** 영어/한글 이름·번들 ID 모두 매칭해 대상 앱의 PID와 메인 창(가려져 있어도 포함)을 찾는다. */
-async function findAppWindow(appQuery: string): Promise<AppWindowInfo | null> {
-  const q = appQuery.trim().toLowerCase();
-  if (!q) return null;
-  const aliasMap: Record<string, string[]> = {
-    kakaotalk: ['kakaotalk', '카카오톡', '카톡', 'com.kakao.kakaotalkmac'],
-    messages: ['messages', '메시지', 'com.apple.mobilesms'],
-    finder: ['finder', '파인더', 'com.apple.finder'],
-    notes: ['notes', '메모', 'com.apple.notes'],
-    safari: ['safari', '사파리', 'com.apple.safari'],
-    photoshop: ['photoshop', 'adobe photoshop', '포토샵', 'com.adobe.photoshop'],
-    excel: ['excel', 'microsoft excel', '엑셀', 'com.microsoft.excel'],
-    powerpoint: ['powerpoint', 'microsoft powerpoint', '파워포인트', 'com.microsoft.powerpoint'],
-    antigravity: ['antigravity', '안티그래비티'],
-  };
+const APP_ALIAS_MAP: Record<string, string[]> = {
+  kakaotalk: ['kakaotalk', '카카오톡', '카톡', 'com.kakao.kakaotalkmac'],
+  messages: ['messages', '메시지', 'com.apple.mobilesms'],
+  finder: ['finder', '파인더', 'com.apple.finder'],
+  notes: ['notes', '메모', 'com.apple.notes'],
+  safari: ['safari', '사파리', 'com.apple.safari'],
+  chrome: ['google chrome', 'chrome', '크롬', 'com.google.chrome'],
+  arc: ['arc', 'company.thebrowser.browser'],
+  slack: ['slack', '슬랙', 'com.tinyspeck.slackmacgap'],
+  discord: ['discord', '디스코드', 'com.hnc.discord'],
+  telegram: ['telegram', '텔레그램', 'ru.keepcoder.telegram'],
+  notion: ['notion', '노션', 'notion.id'],
+  photoshop: ['photoshop', 'adobe photoshop', '포토샵', 'com.adobe.photoshop'],
+  excel: ['excel', 'microsoft excel', '엑셀', 'com.microsoft.excel'],
+  powerpoint: ['powerpoint', 'microsoft powerpoint', '파워포인트', 'com.microsoft.powerpoint'],
+  antigravity: ['antigravity', '안티그래비티'],
+  swann: ['swann browser', 'swann', 'dev.swann.browser'],
+  terminal: ['terminal', '터미널', 'com.apple.terminal'],
+  settings: ['system settings', '시스템 설정', 'com.apple.systempreferences'],
+};
+
+function expandAppNeedles(appQuery: string): string[] {
+  const q = appQuery.trim().normalize('NFC').toLowerCase();
+  if (!q) return [];
   const needles = new Set<string>([q]);
-  for (const [, list] of Object.entries(aliasMap)) {
+  for (const list of Object.values(APP_ALIAS_MAP)) {
     if (list.some((a) => q.includes(a) || a.includes(q))) {
       for (const a of list) needles.add(a);
     }
   }
+  return Array.from(needles);
+}
+
+function normalizeMatchText(raw: string): string {
+  return String(raw || '')
+    .normalize('NFC')
+    .toLowerCase()
+    .replace(/[\s\p{P}\p{S}]+/gu, '');
+}
+
+function matchWindowTitle(title: string, query: string): boolean {
+  const tRaw = String(title || '').normalize('NFC').toLowerCase().trim();
+  const qRaw = String(query || '').normalize('NFC').toLowerCase().trim();
+  if (!tRaw || !qRaw) return false;
+  if (tRaw.includes(qRaw)) return true;
+  const tNorm = normalizeMatchText(tRaw);
+  const qNorm = normalizeMatchText(qRaw);
+  return Boolean(qNorm && tNorm && tNorm.includes(qNorm));
+}
+
+/** 영어/한글 이름·번들 ID 모두 매칭해 대상 앱(또는 전체 앱)의 모든 열린 창 목록을 조회한다(TCC 팝업 없음). */
+export async function listAppWindows(appQuery?: string): Promise<AppWindowInfo[]> {
+  const needles = appQuery && appQuery.trim() ? expandAppNeedles(appQuery) : [];
   const jxa = `
     ObjC.import('AppKit');
     ObjC.import('CoreGraphics');
     ObjC.import('Foundation');
-    const needles = ${JSON.stringify(Array.from(needles))};
+    const needles = ${JSON.stringify(needles)};
+    const filterByApp = needles.length > 0;
     const ws = $.NSWorkspace.sharedWorkspace;
     const apps = ws.runningApplications;
     const matchedPids = {};
     for (let i = 0; i < apps.count; i++) {
       const a = apps.objectAtIndex(i);
-      const lname = (ObjC.unwrap(a.localizedName) || '').toLowerCase();
-      const bid = (ObjC.unwrap(a.bundleIdentifier) || '').toLowerCase();
-      const burl = a.bundleURL ? (ObjC.unwrap(a.bundleURL.path) || '').toLowerCase() : '';
+      const pid = Number(a.processIdentifier);
+      if (!filterByApp) {
+        if (Number(a.activationPolicy) === 0) {
+          matchedPids[pid] = String(ObjC.unwrap(a.localizedName) || '');
+        }
+        continue;
+      }
+      const lname = String(ObjC.unwrap(a.localizedName) || '').normalize('NFC').toLowerCase();
+      const bid = String(ObjC.unwrap(a.bundleIdentifier) || '').toLowerCase();
+      const burl = a.bundleURL ? String(ObjC.unwrap(a.bundleURL.path) || '').normalize('NFC').toLowerCase() : '';
       const hay = lname + ' ' + bid + ' ' + burl;
       if (needles.some((n) => hay.includes(n))) {
-        matchedPids[Number(a.processIdentifier)] = ObjC.unwrap(a.localizedName) || '';
+        matchedPids[pid] = String(ObjC.unwrap(a.localizedName) || '');
       }
     }
     const list = ObjC.castRefToObject($.CGWindowListCopyWindowInfo($.kCGWindowListOptionAll | $.kCGWindowListExcludeDesktopElements, $.kCGNullWindowID));
-    let best = null;
-    for (let i = 0; i < list.count; i++) {
+    const out = [];
+    const count = list ? list.count : 0;
+    for (let i = 0; i < count; i++) {
       const w = list.objectAtIndex(i);
       const layer = Number(ObjC.unwrap(w.objectForKey('kCGWindowLayer')) || 0);
       if (layer !== 0) continue;
       const pid = Number(ObjC.unwrap(w.objectForKey('kCGWindowOwnerPID')) || 0);
-      const owner = ObjC.unwrap(w.objectForKey('kCGWindowOwnerName')) || '';
-      if (!matchedPids[pid] && !needles.some((n) => owner.toLowerCase().includes(n))) continue;
+      const owner = String(ObjC.unwrap(w.objectForKey('kCGWindowOwnerName')) || '').normalize('NFC');
+      if (filterByApp) {
+        if (!matchedPids[pid] && !needles.some((n) => owner.toLowerCase().includes(n))) continue;
+      } else {
+        if (!matchedPids[pid]) continue;
+      }
       const b = w.objectForKey('kCGWindowBounds');
       const width = Number(ObjC.unwrap(b.objectForKey('Width')) || 0);
       const height = Number(ObjC.unwrap(b.objectForKey('Height')) || 0);
       if (width < 120 || height < 120) continue;
-      const cand = {
+      out.push({
         pid,
         wid: Number(ObjC.unwrap(w.objectForKey('kCGWindowNumber')) || 0),
         owner,
+        title: String(ObjC.unwrap(w.objectForKey('kCGWindowName')) || '').normalize('NFC').trim(),
+        onScreen: Boolean(ObjC.unwrap(w.objectForKey('kCGWindowIsOnscreen'))),
         x: Number(ObjC.unwrap(b.objectForKey('X')) || 0),
         y: Number(ObjC.unwrap(b.objectForKey('Y')) || 0),
         width,
         height
-      };
-      if (!best || (cand.width * cand.height > best.width * best.height)) best = cand;
+      });
     }
-    JSON.stringify(best);
+    JSON.stringify(out);
   `;
   const { stdout } = await execFileAsync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', jxa], { timeout: 6_000 });
-  const parsed = JSON.parse(stdout.trim() || 'null') as AppWindowInfo | null;
-  return parsed && parsed.wid > 0 ? parsed : null;
+  const parsed = JSON.parse(stdout.trim() || '[]') as AppWindowInfo[];
+  if (!Array.isArray(parsed)) return [];
+  return parsed
+    .filter((w) => w && w.wid > 0)
+    .sort((a, b) => {
+      if (a.onScreen !== b.onScreen) return a.onScreen ? -1 : 1;
+      const aNamed = a.title ? 1 : 0;
+      const bNamed = b.title ? 1 : 0;
+      if (aNamed !== bNamed) return bNamed - aNamed;
+      return b.width * b.height - a.width * a.height;
+    });
+}
+
+function formatWindowListBrief(wins: AppWindowInfo[]): string {
+  if (wins.length === 0) return '없음';
+  return wins
+    .slice(0, 10)
+    .map((w) => `"${w.title || '(제목 없음)'}"(wid:${w.wid}, ${w.width}x${w.height}${w.onScreen ? '' : ', 숨김'})`)
+    .join(', ');
+}
+
+/** 영어/한글 이름·번들 ID·창 제목으로 대상 앱의 창(가려져 있어도 포함)을 찾는다. */
+async function findAppWindow(appQuery: string, windowTitle?: string): Promise<AppWindowInfo | null> {
+  const wins = await listAppWindows(appQuery);
+  if (wins.length === 0) return null;
+  if (windowTitle && windowTitle.trim()) {
+    const q = windowTitle.trim();
+    const byWid = /^\d+$/.test(q) ? wins.find((w) => String(w.wid) === q) : undefined;
+    if (byWid) return byWid;
+    const matched = wins.find((w) => matchWindowTitle(w.title, q));
+    if (matched) return matched;
+  }
+  return wins[0] ?? null;
+}
+
+async function getFrontmostBundleId(): Promise<string> {
+  try {
+    const { stdout } = await execFileAsync(
+      '/usr/bin/osascript',
+      ['-l', 'JavaScript', '-e', "ObjC.import('AppKit'); const a = $.NSWorkspace.sharedWorkspace.frontmostApplication; a ? String(ObjC.unwrap(a.bundleIdentifier) || '') : '';"],
+      { timeout: 3_000 }
+    );
+    return stdout.trim();
+  } catch {
+    return '';
+  }
+}
+
+async function activateBundleId(bundleId: string): Promise<void> {
+  if (!bundleId) return;
+  try {
+    const jxa = `ObjC.import('AppKit');
+      const apps = $.NSRunningApplication.runningApplicationsWithBundleIdentifier(${JSON.stringify(bundleId)});
+      if (apps && apps.count > 0) { apps.objectAtIndex(0).activateWithOptions(3); }`;
+    await execFileAsync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', jxa], { timeout: 3_000 });
+  } catch {
+    // ignore restore error
+  }
+}
+
+async function withPreservedClipboard<T>(textToWrite: string, fn: () => Promise<T>): Promise<T> {
+  const prevItems = await clipboard.read().catch(() => []);
+  const prevText = await clipboard.readText().catch(() => '');
+  await clipboard.writeText(textToWrite);
+  try {
+    return await fn();
+  } finally {
+    try {
+      if (prevItems.length > 0) {
+        try {
+          await clipboard.write(prevItems);
+        } catch {
+          if (prevText) await clipboard.writeText(prevText);
+          else clipboard.clear();
+        }
+      } else if (prevText) {
+        await clipboard.writeText(prevText);
+      } else {
+        clipboard.clear();
+      }
+    } catch {
+      // ignore clipboard restore error
+    }
+  }
+}
+
+function isMainKakaoWindow(w: AppWindowInfo): boolean {
+  const t = w.title.normalize('NFC').trim().toLowerCase();
+  return !t || t === '카카오톡' || t === 'kakaotalk';
+}
+
+async function runKakaoTalkTool(args: Record<string, unknown>): Promise<{ ok: boolean; content?: unknown; error?: string }> {
+  const action = String(args.action || 'list_windows').trim().toLowerCase();
+  const target = optStr(args.target) || '';
+  const message = typeof args.message === 'string' ? args.message : '';
+  const aliases = Array.isArray(args.aliases)
+    ? args.aliases.map((x) => String(x || '').trim()).filter(Boolean)
+    : [];
+  const searchNames = Array.from(new Set([target, ...aliases].filter(Boolean)));
+  const background = args.background === true;
+  const stepLabel = optStr(args.step);
+
+  let wins = await listAppWindows('KakaoTalk');
+  const openRooms = wins.filter((w) => !isMainKakaoWindow(w));
+
+  if (action === 'list_windows') {
+    emitCursor({ action: '카톡 창 확인', tool: 'app', clicking: false, step: stepLabel || '열린 채팅방 확인' });
+    return {
+      ok: true,
+      content: {
+        running: wins.length > 0,
+        openChatrooms: openRooms.map((w) => ({ title: w.title, wid: w.wid, onScreen: w.onScreen, x: w.x, y: w.y, width: w.width, height: w.height })),
+        allWindows: wins.map((w) => ({ title: w.title || '(메인)', wid: w.wid, onScreen: w.onScreen, width: w.width, height: w.height })),
+        summary: openRooms.length > 0
+          ? `열려 있는 카카오톡 채팅방 ${openRooms.length}개: ${openRooms.map((w) => `"${w.title}"`).join(', ')}`
+          : wins.length > 0
+            ? '카카오톡 메인 창은 열려 있지만 별도로 열려 있는 채팅방 창은 없어요.'
+            : '카카오톡이 실행 중이지 않아요.',
+      },
+    };
+  }
+
+  needAccessibility();
+  if (searchNames.length === 0) {
+    return { ok: false, error: '받는 사람 또는 채팅방 이름(target)을 지정해 주세요.' };
+  }
+  if (action === 'send' && !message.trim()) {
+    return { ok: false, error: '보낼 메시지(message)가 비어 있어요.' };
+  }
+
+  const prevBundleId = background ? await getFrontmostBundleId() : '';
+  const restorePrevAppIfNeeded = async () => {
+    if (background && prevBundleId && prevBundleId.toLowerCase() !== 'com.kakao.kakaotalkmac') {
+      await activateBundleId(prevBundleId);
+    }
+  };
+
+  // Ensure KakaoTalk is running
+  if (wins.length === 0) {
+    await execFileAsync('/usr/bin/open', ['-a', 'KakaoTalk'], { timeout: 10_000 });
+    await sleep(1200);
+    wins = await listAppWindows('KakaoTalk');
+    if (wins.length === 0) {
+      return { ok: false, error: '카카오톡 창을 열지 못했어요. 맥에서 카카오톡 로그인 상태를 확인해 주세요.' };
+    }
+  }
+
+  let roomWin = wins.find((w) => !isMainKakaoWindow(w) && searchNames.some((n) => matchWindowTitle(w.title, n))) || null;
+  let openedFromSearch = false;
+
+  // If chatroom window is not already open, open it via KakaoTalk's Chat Search (Cmd+2 -> Cmd+F -> paste -> double-click result)
+  if (!roomWin) {
+    const mainWin = wins.find((w) => isMainKakaoWindow(w)) || wins[0];
+    const beforeWids = new Set(wins.map((w) => w.wid));
+    emitCursor({ action: '카톡 검색', tool: 'app', clicking: false, step: stepLabel || `${searchNames[0]} 방 열기` });
+
+    for (const candidateName of searchNames) {
+      await withPreservedClipboard(candidateName, async () => {
+        const openRoomJxa = `
+          ObjC.import('AppKit');
+          ObjC.import('CoreGraphics');
+          ObjC.import('Foundation');
+          const pid = ${mainWin.pid};
+          const targetName = ${JSON.stringify(candidateName)};
+          const norm = (s) => String(s || '').normalize('NFC').toLowerCase().replace(/[\\s\\p{P}\\p{S}]+/gu, '');
+          const wantNorm = norm(targetName);
+          const wantLow = targetName.normalize('NFC').toLowerCase();
+
+          const appObj = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid);
+          if (appObj) appObj.activateWithOptions(3);
+          delay(0.22);
+
+          const se = Application('System Events');
+          const proc = se.applicationProcesses.whose({ unixId: pid })()[0];
+          if (!proc || !proc.exists()) { throw new Error('카카오톡 프로세스를 찾지 못했어요.'); }
+
+          const ws = proc.windows();
+          let mw = ws.find((w) => {
+            try {
+              const t = String(w.title() || w.name() || '').normalize('NFC').trim().toLowerCase();
+              return !t || t === '카카오톡' || t === 'kakaotalk';
+            } catch (e) { return false; }
+          }) || ws[0];
+          if (!mw) { throw new Error('카카오톡 메인 창을 찾지 못했어요.'); }
+          try { mw.actions.byName('AXRaise').perform(); } catch (e) {}
+          delay(0.15);
+
+          const postKey = (code, flags) => {
+            const d = $.CGEventCreateKeyboardEvent(null, code, true);
+            const u = $.CGEventCreateKeyboardEvent(null, code, false);
+            if (flags) { $.CGEventSetFlags(d, flags); $.CGEventSetFlags(u, flags); }
+            $.CGEventPost($.kCGHIDEventTap, d);
+            delay(0.025);
+            $.CGEventPost($.kCGHIDEventTap, u);
+          };
+          const clickPt = (x, y, clicks) => {
+            const p = { x: Math.round(x), y: Math.round(y) };
+            const mv = $.CGEventCreateMouseEvent(null, $.kCGEventMouseMoved, p, 0);
+            $.CGEventPost($.kCGHIDEventTap, mv);
+            delay(0.02);
+            for (let n = 1; n <= clicks; n++) {
+              const d = $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseDown, p, 0);
+              const u = $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseUp, p, 0);
+              $.CGEventSetIntegerValueField(d, $.kCGMouseEventClickState, n);
+              $.CGEventSetIntegerValueField(u, $.kCGMouseEventClickState, n);
+              $.CGEventPost($.kCGHIDEventTap, d);
+              delay(0.03);
+              $.CGEventPost($.kCGHIDEventTap, u);
+              delay(0.03);
+            }
+          };
+
+          const CMD = 1 << 20;
+          // Cmd+2 (채팅 탭) -> Cmd+F (검색창 열기)
+          postKey(19, CMD);
+          delay(0.18);
+          postKey(3, CMD);
+          delay(0.24);
+
+          // Find search field inside main window if present
+          let searchField = null;
+          const findField = (el, depth) => {
+            if (searchField || depth > 5) return;
+            let r = '';
+            try { r = String(el.role() || ''); } catch (e) {}
+            if (r === 'AXTextField' || r === 'AXSearchField') { searchField = el; return; }
+            let kids = [];
+            try { kids = el.uiElements(); } catch (e) {}
+            for (let i = 0; i < kids.length && !searchField; i++) findField(kids[i], depth + 1);
+          };
+          findField(mw, 0);
+          if (searchField) {
+            try {
+              const p = searchField.position(), s = searchField.size();
+              if (p && s && s[0] > 10 && s[1] > 10) clickPt(p[0] + s[0] / 2, p[1] + s[1] / 2, 1);
+            } catch (e) {}
+            try { searchField.focused = true; } catch (e) {}
+            delay(0.08);
+          }
+
+          // Select all -> Delete -> Paste candidateName
+          postKey(0, CMD);
+          delay(0.05);
+          postKey(51, 0);
+          delay(0.05);
+          postKey(9, CMD);
+          delay(0.55);
+
+          // Scan main window rows/static texts below search bar for a match
+          let mwPos = [0, 0];
+          try { mwPos = mw.position(); } catch (e) {}
+          const minRowY = mwPos[1] + 105;
+          let bestHit = null;
+          let visited = 0;
+          const scan = (el, depth) => {
+            if (visited > 280 || depth > 7) return;
+            visited++;
+            let r = '', t = '', n = '', d = '', v = '', p = null, s = null;
+            try { r = String(el.role() || ''); } catch (e) {}
+            try { t = String(el.title() || ''); } catch (e) {}
+            try { n = String(el.name() || ''); } catch (e) {}
+            try { d = String(el.description() || ''); } catch (e) {}
+            try { const rawV = el.value(); if (rawV !== null && rawV !== undefined && typeof rawV !== 'object') v = String(rawV); } catch (e) {}
+            try { p = el.position(); s = el.size(); } catch (e) {}
+            if (r !== 'AXTextField' && r !== 'AXSearchField' && p && s && s[0] > 10 && s[1] > 8 && p[1] >= minRowY) {
+              const label = (t || n || d || v).normalize('NFC').trim();
+              if (label) {
+                const low = label.toLowerCase();
+                const nl = norm(label);
+                const exact = low === wantLow || (wantNorm && nl === wantNorm);
+                const partial = low.includes(wantLow) || (wantNorm && nl.includes(wantNorm));
+                if (exact || partial) {
+                  const score = (exact ? 100 : 50) + (r === 'AXStaticText' ? 10 : r === 'AXRow' ? 8 : 0) - Math.min(40, label.length);
+                  if (!bestHit || score > bestHit.score) {
+                    bestHit = { score, x: p[0] + s[0] / 2, y: p[1] + s[1] / 2, label };
+                  }
+                }
+              }
+            }
+            let kids = [];
+            try { kids = el.uiElements(); } catch (e) {}
+            for (let i = 0; i < kids.length; i++) scan(kids[i], depth + 1);
+          };
+          scan(mw, 0);
+          if (bestHit) {
+            clickPt(bestHit.x, bestHit.y, 2);
+            delay(0.55);
+          }
+          JSON.stringify({ hit: bestHit });
+        `;
+        await execFileAsync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', openRoomJxa], { timeout: 14_000 }).catch(() => {});
+      });
+
+      await sleep(350);
+      const afterWins = await listAppWindows('KakaoTalk');
+      roomWin =
+        afterWins.find((w) => !isMainKakaoWindow(w) && searchNames.some((n) => matchWindowTitle(w.title, n))) ||
+        afterWins.find((w) => !isMainKakaoWindow(w) && !beforeWids.has(w.wid)) ||
+        null;
+      if (roomWin) {
+        openedFromSearch = true;
+        break;
+      }
+    }
+
+    if (!roomWin) {
+      await snapWindow(mainWin).catch(() => {});
+      await restorePrevAppIfNeeded();
+      const openNames = openRooms.map((w) => `"${w.title}"`).join(', ') || '없음';
+      return {
+        ok: false,
+        error: `카카오톡에서 '${searchNames.join(' / ')}' 채팅방을 찾지 못했어요. 현재 이미 열려 있는 채팅방: ${openNames}. 검색 화면을 캡처했으니 확인하거나, 정확한 채팅방 이름/별명을 computer_ask_phone으로 사용자에게 물어보세요.`,
+      };
+    }
+  }
+
+  // Action: open_room or read
+  if (action === 'open_room' || action === 'read') {
+    let recentTexts: string[] = [];
+    if (action === 'read') {
+      try {
+        const readJxa = `
+          const se = Application('System Events');
+          const proc = se.applicationProcesses.whose({ unixId: ${roomWin.pid} })()[0];
+          const out = [];
+          if (proc && proc.exists()) {
+            const wantTitle = ${JSON.stringify(roomWin.title)};
+            const wantX = ${roomWin.x}, wantY = ${roomWin.y};
+            const ws = proc.windows();
+            const rw = ws.find((w) => {
+              try { return String(w.title() || w.name() || '').normalize('NFC').trim() === wantTitle; } catch (e) { return false; }
+            }) || ws.find((w) => {
+              try { const p = w.position(); return Math.abs(p[0] - wantX) < 25 && Math.abs(p[1] - wantY) < 25; } catch (e) { return false; }
+            });
+            if (rw) {
+              let visited = 0;
+              const walk = (el, depth) => {
+                if (visited > 350 || out.length >= 60 || depth > 8) return;
+                visited++;
+                let r = '', v = '', t = '';
+                try { r = String(el.role() || ''); } catch (e) {}
+                if (r === 'AXStaticText' || r === 'AXTextArea') {
+                  try { const raw = el.value(); if (typeof raw === 'string') v = raw.trim(); } catch (e) {}
+                  try { t = String(el.title() || '').trim(); } catch (e) {}
+                  const txt = (v || t).replace(/\\s+/g, ' ').trim();
+                  if (txt && txt.length <= 300) out.push(txt);
+                }
+                let kids = [];
+                try { kids = el.uiElements(); } catch (e) {}
+                for (let i = 0; i < kids.length && out.length < 60; i++) walk(kids[i], depth + 1);
+              };
+              walk(rw, 0);
+            }
+          }
+          JSON.stringify(out);
+        `;
+        const { stdout } = await execFileAsync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', readJxa], { timeout: 10_000 });
+        const parsed = JSON.parse(stdout.trim() || '[]');
+        if (Array.isArray(parsed)) recentTexts = parsed.slice(-30);
+      } catch {
+        // screenshot still works
+      }
+    }
+    await snapWindow(roomWin).catch(() => {});
+    await restorePrevAppIfNeeded();
+    emitCursor({ x: 0.5, y: 0.5, action: action === 'read' ? '카톡 읽기' : '카톡 방 확인', tool: 'screenshot', clicking: false, step: stepLabel || roomWin.title });
+    return {
+      ok: true,
+      content: {
+        windowTitle: roomWin.title,
+        wid: roomWin.wid,
+        alreadyOpen: !openedFromSearch,
+        ...(action === 'read' ? { texts: recentTexts } : {}),
+        message: `'${roomWin.title}' 채팅방 창(wid:${roomWin.wid})을 캡처했어요.`,
+      },
+    };
+  }
+
+  // Action: send
+  emitCursor({ x: 0.5, y: 0.88, action: '카톡 전송', tool: 'type', clicking: true, step: stepLabel || `${roomWin.title} 전송` });
+  const sendResult = await withPreservedClipboard(message, async () => {
+    const sendJxa = `
+      ObjC.import('AppKit');
+      ObjC.import('CoreGraphics');
+      ObjC.import('Foundation');
+      const pid = ${roomWin.pid};
+      const wantTitle = ${JSON.stringify(roomWin.title)};
+      const wantX = ${roomWin.x}, wantY = ${roomWin.y};
+      const msgText = ${JSON.stringify(message)};
+
+      const appObj = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid);
+      if (appObj) appObj.activateWithOptions(3);
+      delay(0.18);
+
+      const se = Application('System Events');
+      const proc = se.applicationProcesses.whose({ unixId: pid })()[0];
+      if (!proc || !proc.exists()) { throw new Error('카카오톡 프로세스를 찾지 못했어요.'); }
+
+      const ws = proc.windows();
+      let rw = ws.find((w) => {
+        try { return String(w.title() || w.name() || '').normalize('NFC').trim() === wantTitle; } catch (e) { return false; }
+      }) || ws.find((w) => {
+        try { const p = w.position(); return Math.abs(p[0] - wantX) < 25 && Math.abs(p[1] - wantY) < 25; } catch (e) { return false; }
+      });
+      if (!rw) { throw new Error('열려 있는 채팅방 창("' + wantTitle + '")에 접근하지 못했어요.'); }
+
+      try { rw.actions.byName('AXRaise').perform(); } catch (e) {}
+      try { rw.attributes.byName('AXMain').value = true; } catch (e) {}
+      delay(0.14);
+
+      // Find the bottom-most AXTextArea inside THIS exact chatroom window (the message input box)
+      let inputArea = null;
+      let inputBottom = -1;
+      let inputCenter = null;
+      let visited = 0;
+      const findInput = (el, depth) => {
+        if (visited > 280 || depth > 8) return;
+        visited++;
+        let r = '', p = null, s = null;
+        try { r = String(el.role() || ''); } catch (e) {}
+        if (r === 'AXTextArea') {
+          try { p = el.position(); s = el.size(); } catch (e) {}
+          if (p && s && s[0] >= 60 && s[1] >= 18) {
+            const bottom = p[1] + s[1];
+            if (bottom > inputBottom) {
+              inputBottom = bottom;
+              inputArea = el;
+              inputCenter = { x: Math.round(p[0] + s[0] / 2), y: Math.round(p[1] + s[1] / 2) };
+            }
+          }
+        }
+        let kids = [];
+        try { kids = el.uiElements(); } catch (e) {}
+        for (let i = 0; i < kids.length; i++) findInput(kids[i], depth + 1);
+      };
+      findInput(rw, 0);
+
+      // Fallback coordinates (bottom 84% of chatroom window) if AX tree omits AXTextArea
+      if (!inputCenter) {
+        const p = rw.position(), s = rw.size();
+        inputCenter = { x: Math.round(p[0] + s[0] * 0.45), y: Math.round(p[1] + s[1] - 58) };
+      }
+
+      const postKey = (code, flags) => {
+        const d = $.CGEventCreateKeyboardEvent(null, code, true);
+        const u = $.CGEventCreateKeyboardEvent(null, code, false);
+        if (flags) { $.CGEventSetFlags(d, flags); $.CGEventSetFlags(u, flags); }
+        $.CGEventPost($.kCGHIDEventTap, d);
+        delay(0.025);
+        $.CGEventPost($.kCGHIDEventTap, u);
+      };
+      const clickPt = (pt) => {
+        const mv = $.CGEventCreateMouseEvent(null, $.kCGEventMouseMoved, pt, 0);
+        const d = $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseDown, pt, 0);
+        const u = $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseUp, pt, 0);
+        $.CGEventSetIntegerValueField(d, $.kCGMouseEventClickState, 1);
+        $.CGEventSetIntegerValueField(u, $.kCGMouseEventClickState, 1);
+        $.CGEventPost($.kCGHIDEventTap, mv);
+        delay(0.02);
+        $.CGEventPost($.kCGHIDEventTap, d);
+        delay(0.03);
+        $.CGEventPost($.kCGHIDEventTap, u);
+      };
+
+      const CMD = 1 << 20;
+      clickPt(inputCenter);
+      if (inputArea) { try { inputArea.focused = true; } catch (e) {} }
+      delay(0.10);
+
+      // Paste message via Cmd+V
+      postKey(9, CMD);
+      delay(0.16);
+
+      let midVal = '';
+      if (inputArea) {
+        try { midVal = String(inputArea.value() || ''); } catch (e) {}
+        if (!midVal.trim()) {
+          // Fallback: set AXValue directly then click
+          try { inputArea.value = msgText; } catch (e) {}
+          delay(0.08);
+          try { midVal = String(inputArea.value() || ''); } catch (e) {}
+        }
+      }
+
+      // Press Return to send
+      postKey(36, 0);
+      delay(0.28);
+
+      let afterVal = '';
+      if (inputArea) {
+        try { afterVal = String(inputArea.value() || ''); } catch (e) {}
+      }
+
+      JSON.stringify({
+        foundTextArea: Boolean(inputArea),
+        typedOk: !inputArea || midVal.trim().length > 0,
+        clearedAfterEnter: Boolean(inputArea && midVal.trim().length > 0 && afterVal.trim().length === 0),
+        midLen: midVal.length,
+        afterLen: afterVal.length
+      });
+    `;
+    const { stdout } = await execFileAsync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', sendJxa], { timeout: 14_000 });
+    return JSON.parse(stdout.trim() || '{}') as {
+      foundTextArea?: boolean;
+      typedOk?: boolean;
+      clearedAfterEnter?: boolean;
+      midLen?: number;
+      afterLen?: number;
+    };
+  });
+
+  await sleep(220);
+  await snapWindow(roomWin).catch(() => {});
+  await restorePrevAppIfNeeded();
+
+  if (sendResult.foundTextArea && !sendResult.typedOk) {
+    return {
+      ok: false,
+      error: `'${roomWin.title}' 채팅방 입력창에 메시지가 입력되지 않았어요. 첨부된 채팅방 화면을 확인해 주세요.`,
+    };
+  }
+  const verifyNote = sendResult.clearedAfterEnter
+    ? '전송 확인 완료(입력창 비움 검증됨)'
+    : '전송 완료(채팅방 화면 캡처 첨부됨)';
+  return {
+    ok: true,
+    content: `'${roomWin.title}' 채팅방(${openedFromSearch ? '검색으로 열음' : '이미 열려 있던 창'})에 "${message}" 메시지를 보냈어요(${verifyNote}${background && prevBundleId ? ', 이전 작업 앱으로 복원됨' : ''}).`,
+  };
+}
+
+/** 0턴 사전 브리핑: Step 1 시작 전 120ms 내에 대상 앱의 실행 여부, 모든 열린 창, AppleScript/URL 스킴 기능, 최적 플레이북을 자동 분석한다(TCC 팝업 없음). */
+export async function prepareMacAppContext(goal: string): Promise<{ targetApp: string | null; briefing: string }> {
+  const targetApp = extractTargetAppFromGoal(goal);
+  const [wins, probe] = await Promise.all([
+    (targetApp ? listAppWindows(targetApp) : listAppWindows()).catch(() => [] as AppWindowInfo[]),
+    targetApp ? probeAppCapabilities(targetApp).catch(() => null) : Promise.resolve(null),
+  ]);
+
+  const headerLines: string[] = ['[앱 사전 브리핑 — 0턴 자동 분석]'];
+  if (targetApp) {
+    headerLines.push(`· 대상 앱: ${targetApp}${wins.length > 0 ? ` (실행 중, 열린 창 ${wins.length}개)` : ' (현재 열린 창 없음 — 필요 시 computer_open_app 또는 CLI/스크립트 사용)'}`);
+    if (wins.length > 0) {
+      headerLines.push(`· 이미 열려 있는 창: ${formatWindowListBrief(wins)}`);
+    }
+  } else if (wins.length > 0) {
+    const grouped = wins.slice(0, 8).map((w) => `${w.owner}:"${w.title || '(메인)'}"`).join(', ');
+    headerLines.push(`· 현재 맥 열린 주요 창: ${grouped}`);
+  }
+  const strategy = buildUniversalMacStrategy(goal, probe);
+  return {
+    targetApp,
+    briefing: `${headerLines.join('\n')}\n\n${strategy}`,
+  };
+}
+
+/** 모든 macOS 앱의 상단 메뉴바 명령·단축키를 조회하거나 좌표 없이 즉시 실행한다. */
+async function runAppMenuTool(args: Record<string, unknown>): Promise<{ ok: boolean; content?: unknown; error?: string }> {
+  needAccessibility();
+  const appName = optStr(args.app) || '';
+  if (!appName) return { ok: false, error: '대상 앱 이름(app)을 지정해 주세요.' };
+  const win = await findAppWindow(appName);
+  const needles = expandAppNeedles(appName);
+  const menuPath = Array.isArray(args.menuPath)
+    ? args.menuPath.map((x) => String(x || '').trim()).filter(Boolean)
+    : [];
+  const itemQuery = optStr(args.item) || '';
+  const isInvoke = menuPath.length > 0 || Boolean(itemQuery);
+  const stepTag = optStr(args.step) || (isInvoke ? (menuPath.join(' > ') || itemQuery) : `${appName} 메뉴 조회`);
+
+  emitCursor({ action: isInvoke ? '메뉴 실행' : '메뉴 조회', tool: 'app', clicking: isInvoke, step: stepTag });
+
+  const jxa = `
+    const se = Application('System Events');
+    const pid = ${win ? win.pid : 0};
+    const needles = ${JSON.stringify(needles)};
+    let proc = pid ? se.applicationProcesses.whose({ unixId: pid })()[0] : null;
+    if (!proc || !proc.exists()) {
+      const all = se.applicationProcesses();
+      proc = all.find((p) => {
+        const n = String(p.name() || '').normalize('NFC').toLowerCase();
+        return needles.some((k) => n.includes(k) || k.includes(n));
+      });
+    }
+    if (!proc || !proc.exists()) {
+      JSON.stringify({ error: '실행 중인 앱 프로세스를 찾지 못했어요. 먼저 computer_open_app으로 앱을 열어 주세요.' });
+    } else {
+      const norm = (s) => String(s || '').normalize('NFC').toLowerCase().replace(/[\\s.…]+/g, '');
+      const modStr = (m) => {
+        const n = Number(m || 0);
+        let out = '';
+        if (n & 4) out += '⌃';
+        if (n & 2) out += '⌥';
+        if (n & 1) out += '⇧';
+        if (!(n & 8)) out += '⌘';
+        return out;
+      };
+      const bar = proc.menuBars()[0];
+      const barItems = bar ? bar.menuBarItems() : [];
+      const wantPath = ${JSON.stringify(menuPath)};
+      const wantItem = ${JSON.stringify(itemQuery)};
+
+      if (wantPath.length > 0 || wantItem) {
+        let executed = null;
+        const clickMatch = (menu, depth, pathAcc) => {
+          if (executed || depth > 3) return;
+          let items = [];
+          try { items = menu.menuItems(); } catch (e) {}
+          for (let i = 0; i < items.length && !executed; i++) {
+            const it = items[i];
+            let name = '';
+            let enabled = true;
+            try { name = String(it.name() || '').normalize('NFC').trim(); } catch (e) {}
+            try { enabled = Boolean(it.enabled()); } catch (e) {}
+            if (!name || !enabled) continue;
+            const curPath = pathAcc.concat([name]);
+            if (wantPath.length > 0) {
+              const targetIdx = depth + 1;
+              if (targetIdx === wantPath.length - 1 && norm(name).includes(norm(wantPath[targetIdx]))) {
+                try { it.click(); executed = curPath.join(' > '); return; } catch (e) {}
+              } else if (targetIdx < wantPath.length - 1 && norm(name).includes(norm(wantPath[targetIdx]))) {
+                let subs = [];
+                try { subs = it.menus(); } catch (e) {}
+                if (subs[0]) clickMatch(subs[0], depth + 1, curPath);
+              }
+            } else if (wantItem && norm(name).includes(norm(wantItem))) {
+              try { it.click(); executed = curPath.join(' > '); return; } catch (e) {}
+            }
+          }
+        };
+        for (let b = 1; b < barItems.length && !executed; b++) {
+          let bName = '';
+          try { bName = String(barItems[b].name() || '').normalize('NFC').trim(); } catch (e) {}
+          if (wantPath.length > 1 && !norm(bName).includes(norm(wantPath[0]))) continue;
+          let ms = [];
+          try { ms = barItems[b].menus(); } catch (e) {}
+          if (ms[0]) clickMatch(ms[0], 0, [bName]);
+        }
+        JSON.stringify(executed ? { ok: true, executed } : { error: '일치하는 활성화 메뉴 항목을 찾지 못했어요: ' + (wantPath.join(' > ') || wantItem) });
+      } else {
+        const lines = [];
+        for (let b = 1; b < barItems.length && lines.length < 90; b++) {
+          let bName = '';
+          try { bName = String(barItems[b].name() || '').normalize('NFC').trim(); } catch (e) {}
+          if (!bName) continue;
+          let ms = [];
+          try { ms = barItems[b].menus(); } catch (e) {}
+          if (!ms[0]) continue;
+          let items = [];
+          try { items = ms[0].menuItems(); } catch (e) {}
+          const entries = [];
+          for (let i = 0; i < items.length && entries.length < 22; i++) {
+            const it = items[i];
+            let name = '', enabled = true, cmdChar = '', cmdMods = 0;
+            try { name = String(it.name() || '').normalize('NFC').trim(); } catch (e) {}
+            try { enabled = Boolean(it.enabled()); } catch (e) {}
+            if (!name || !enabled) continue;
+            try { cmdChar = String(it.attributes.byName('AXMenuItemCmdChar').value() || ''); } catch (e) {}
+            try { cmdMods = Number(it.attributes.byName('AXMenuItemCmdModifiers').value() || 0); } catch (e) {}
+            const sc = cmdChar ? ' (' + modStr(cmdMods) + cmdChar + ')' : '';
+            entries.push(name + sc);
+          }
+          if (entries.length > 0) lines.push('[' + bName + '] ' + entries.join(' · '));
+        }
+        JSON.stringify({ ok: true, app: proc.name(), menus: lines.join('\\n') });
+      }
+    }
+  `;
+  const { stdout } = await execFileAsync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', jxa], { timeout: 12_000 });
+  const parsed = JSON.parse(stdout.trim() || '{}') as { ok?: boolean; error?: string; executed?: string; app?: string; menus?: string };
+  if (parsed.error) return { ok: false, error: parsed.error };
+  if (isInvoke) {
+    await sleep(350);
+    if (win) await snapWindow(win).catch(() => {});
+    return { ok: true, content: `'${appName}' 메뉴 '${parsed.executed}'를 실행했어요.` };
+  }
+  return { ok: true, content: `[${parsed.app || appName} 메뉴바 & 단축키]\n${parsed.menus || '(메뉴 없음)'}` };
+}
+
+/** 모든 macOS 앱에 대한 범용 시맨틱 UI 조작(focus_window / read_text / click_element / fill_and_submit). */
+async function runAppActTool(args: Record<string, unknown>): Promise<{ ok: boolean; content?: unknown; error?: string }> {
+  needAccessibility();
+  const appName = optStr(args.app) || '';
+  const action = String(args.action || '').trim().toLowerCase();
+  if (!appName || !action) return { ok: false, error: 'app과 action을 지정해 주세요.' };
+
+  const winTitle = optStr(args.windowTitle) || optStr(args.window);
+  const labelQuery = optStr(args.label) || '';
+  const roleFilter = optStr(args.role) || '';
+  const text = typeof args.text === 'string' ? args.text : '';
+  const submit = args.submit === true;
+  const clearFirst = args.clearFirst === true;
+  const isDouble = args.double === true;
+  const background = args.background === true;
+  const stepTag = optStr(args.step) || `${appName} ${action}`;
+
+  let win = await findAppWindow(appName, winTitle);
+  if (!win) {
+    return { ok: false, error: `'${appName}'${winTitle ? `("${winTitle}")` : ''}의 실행 중인 창을 찾지 못했어요. 먼저 computer_open_app으로 열어 주세요.` };
+  }
+
+  const prevBundleId = background ? await getFrontmostBundleId() : '';
+  const restorePrev = async () => {
+    if (background && prevBundleId) {
+      await activateBundleId(prevBundleId);
+    }
+  };
+
+  if (action === 'focus_window') {
+    emitCursor({ x: 0.5, y: 0.5, action: '창 활성화', tool: 'app', clicking: false, step: stepTag });
+    const jxa = `
+      ObjC.import('AppKit');
+      const pid = ${win.pid};
+      const appObj = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid);
+      if (appObj) appObj.activateWithOptions(3);
+      delay(0.15);
+      const se = Application('System Events');
+      const proc = se.applicationProcesses.whose({ unixId: pid })()[0];
+      if (proc && proc.exists()) {
+        const wantTitle = ${JSON.stringify(win.title)};
+        const ws = proc.windows();
+        const w = ws.find((x) => { try { return String(x.title() || x.name() || '').normalize('NFC').trim() === wantTitle; } catch (e) { return false; } }) || ws[0];
+        if (w) {
+          try { w.actions.byName('AXRaise').perform(); } catch (e) {}
+          try { w.attributes.byName('AXMain').value = true; } catch (e) {}
+        }
+      }
+      'ok';
+    `;
+    await execFileAsync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', jxa], { timeout: 8_000 });
+    await sleep(220);
+    await snapWindow(win).catch(() => {});
+    return { ok: true, content: `'${win.owner}'의 "${win.title || '(메인)'}" 창을 앞으로 활성화하고 캡처했어요.` };
+  }
+
+  if (action === 'read_text') {
+    emitCursor({ x: 0.5, y: 0.5, action: '텍스트 읽기', tool: 'ax', clicking: false, step: stepTag });
+    const jxa = `
+      const se = Application('System Events');
+      const proc = se.applicationProcesses.whose({ unixId: ${win.pid} })()[0];
+      const out = [];
+      const seen = {};
+      if (proc && proc.exists()) {
+        const wantTitle = ${JSON.stringify(win.title)};
+        const wantX = ${win.x}, wantY = ${win.y};
+        const ws = proc.windows();
+        const rw = ws.find((w) => { try { return String(w.title() || w.name() || '').normalize('NFC').trim() === wantTitle; } catch (e) { return false; } })
+          || ws.find((w) => { try { const p = w.position(); return Math.abs(p[0] - wantX) < 25 && Math.abs(p[1] - wantY) < 25; } catch (e) { return false; } })
+          || ws[0];
+        if (rw) {
+          let visited = 0;
+          const walk = (el, depth) => {
+            if (visited > 420 || out.length >= 90 || depth > 9) return;
+            visited++;
+            let r = '', v = '', t = '', d = '';
+            try { r = String(el.role() || ''); } catch (e) {}
+            if (/StaticText|TextArea|TextField|Heading|Link|Cell/i.test(r)) {
+              try { const raw = el.value(); if (typeof raw === 'string') v = raw.normalize('NFC').trim(); } catch (e) {}
+              try { t = String(el.title() || '').normalize('NFC').trim(); } catch (e) {}
+              try { d = String(el.description() || '').normalize('NFC').trim(); } catch (e) {}
+              const txt = (v || t || d).replace(/\\s+/g, ' ').trim();
+              if (txt && txt.length <= 300 && !seen[txt]) { seen[txt] = true; out.push(txt); }
+            }
+            let kids = [];
+            try { kids = el.uiElements(); } catch (e) {}
+            for (let i = 0; i < kids.length && out.length < 90; i++) walk(kids[i], depth + 1);
+          };
+          walk(rw, 0);
+        }
+      }
+      JSON.stringify(out);
+    `;
+    const { stdout } = await execFileAsync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', jxa], { timeout: 12_000 });
+    const texts = JSON.parse(stdout.trim() || '[]') as string[];
+    await snapWindow(win).catch(() => {});
+    return {
+      ok: true,
+      content: `[${win.owner} · "${win.title || '(메인)'}" 추출 텍스트 (${texts.length}개)]\n${texts.join('\n') || '(추출된 텍스트 없음 — 첨부된 창 스크린샷을 확인하세요)'}`,
+    };
+  }
+
+  if (action === 'click_element') {
+    if (!labelQuery && !roleFilter) {
+      return { ok: false, error: 'click_element에는 label 또는 role을 지정해 주세요.' };
+    }
+    emitCursor({ x: 0.5, y: 0.5, action: isDouble ? '요소 더블클릭' : '요소 클릭', tool: 'click', clicking: true, step: stepTag });
+    const jxa = `
+      ObjC.import('AppKit');
+      ObjC.import('CoreGraphics');
+      const pid = ${win.pid};
+      const wantTitle = ${JSON.stringify(win.title)};
+      const wantX = ${win.x}, wantY = ${win.y};
+      const wantLabel = ${JSON.stringify(labelQuery.normalize('NFC').toLowerCase())};
+      const wantRole = ${JSON.stringify(roleFilter.toLowerCase())};
+      const isDouble = ${isDouble ? 'true' : 'false'};
+      const norm = (s) => String(s || '').normalize('NFC').toLowerCase().replace(/[\\s\\p{P}\\p{S}]+/gu, '');
+      const wantNorm = norm(wantLabel);
+
+      const se = Application('System Events');
+      const proc = se.applicationProcesses.whose({ unixId: pid })()[0];
+      if (!proc || !proc.exists()) { throw new Error('앱 프로세스를 찾지 못했어요.'); }
+      const ws = proc.windows();
+      const rw = ws.find((w) => { try { return String(w.title() || w.name() || '').normalize('NFC').trim() === wantTitle; } catch (e) { return false; } })
+        || ws.find((w) => { try { const p = w.position(); return Math.abs(p[0] - wantX) < 25 && Math.abs(p[1] - wantY) < 25; } catch (e) { return false; } })
+        || ws[0];
+      if (!rw) { throw new Error('대상 창을 찾지 못했어요.'); }
+
+      let best = null;
+      let visited = 0;
+      const walk = (el, depth) => {
+        if (visited > 350 || depth > 8) return;
+        visited++;
+        let r = '', t = '', n = '', d = '', v = '', p = null, s = null;
+        try { r = String(el.role() || ''); } catch (e) {}
+        try { t = String(el.title() || '').normalize('NFC'); } catch (e) {}
+        try { n = String(el.name() || '').normalize('NFC'); } catch (e) {}
+        try { d = String(el.description() || '').normalize('NFC'); } catch (e) {}
+        try { const rawV = el.value(); if (typeof rawV === 'string') v = rawV.normalize('NFC').slice(0, 60); } catch (e) {}
+        try { p = el.position(); s = el.size(); } catch (e) {}
+        if (p && s && s[0] > 4 && s[1] > 4) {
+          const roleOk = !wantRole || r.toLowerCase().includes(wantRole);
+          const lbl = (t || n || d || v).trim();
+          const low = lbl.toLowerCase();
+          const nl = norm(lbl);
+          const labelOk = !wantLabel || low.includes(wantLabel) || (wantNorm && nl.includes(wantNorm));
+          if (roleOk && labelOk && (wantLabel || wantRole)) {
+            const exact = wantLabel && (low === wantLabel || (wantNorm && nl === wantNorm));
+            const score = (exact ? 100 : 50) + (/Button|Tab|MenuItem|CheckBox|RadioButton|Link/i.test(r) ? 15 : 0) - Math.min(40, lbl.length);
+            if (!best || score > best.score) best = { score, el, r, lbl, x: Math.round(p[0] + s[0] / 2), y: Math.round(p[1] + s[1] / 2) };
+          }
+        }
+        let kids = [];
+        try { kids = el.uiElements(); } catch (e) {}
+        for (let i = 0; i < kids.length; i++) walk(kids[i], depth + 1);
+      };
+      walk(rw, 0);
+      if (!best) {
+        JSON.stringify({ ok: false, error: '창에서 일치하는 요소를 찾지 못했어요: ' + (wantLabel || wantRole) });
+      } else {
+        let via = '';
+        if (!isDouble && /Button|CheckBox|RadioButton|MenuItem|PopUpButton|Tab/i.test(best.r)) {
+          try { best.el.actions.byName('AXPress').perform(); via = 'AXPress'; } catch (e) {}
+        }
+        if (!via) {
+          const appObj = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid);
+          if (appObj) appObj.activateWithOptions(3);
+          delay(0.14);
+          try { rw.actions.byName('AXRaise').perform(); } catch (e) {}
+          delay(0.08);
+          const pt = { x: best.x, y: best.y };
+          $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventMouseMoved, pt, 0));
+          delay(0.02);
+          for (let c = 1; c <= (isDouble ? 2 : 1); c++) {
+            const dn = $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseDown, pt, 0);
+            const up = $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseUp, pt, 0);
+            $.CGEventSetIntegerValueField(dn, $.kCGMouseEventClickState, c);
+            $.CGEventSetIntegerValueField(up, $.kCGMouseEventClickState, c);
+            $.CGEventPost($.kCGHIDEventTap, dn);
+            delay(0.03);
+            $.CGEventPost($.kCGHIDEventTap, up);
+            delay(0.03);
+          }
+          via = isDouble ? 'HID-double' : 'HID-click';
+        }
+        JSON.stringify({ ok: true, via, role: best.r, label: best.lbl, x: best.x, y: best.y });
+      }
+    `;
+    const { stdout } = await execFileAsync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', jxa], { timeout: 12_000 });
+    const parsed = JSON.parse(stdout.trim() || '{}') as { ok?: boolean; error?: string; via?: string; label?: string; role?: string };
+    await sleep(320);
+    await snapWindow(win).catch(() => {});
+    await restorePrev();
+    if (!parsed.ok) return { ok: false, error: parsed.error || '요소 클릭에 실패했어요.' };
+    return { ok: true, content: `'${win.owner}'의 ${parsed.role} "${parsed.label}" 요소를 클릭했어요(${parsed.via}).` };
+  }
+
+  if (action === 'fill_and_submit') {
+    if (!text) return { ok: false, error: '입력할 text를 지정해 주세요.' };
+    emitCursor({ x: 0.5, y: 0.8, action: submit ? '입력·전송' : '입력', tool: 'type', clicking: true, step: stepTag });
+    const res = await withPreservedClipboard(text, async () => {
+      const jxa = `
+        ObjC.import('AppKit');
+        ObjC.import('CoreGraphics');
+        const pid = ${win.pid};
+        const wantTitle = ${JSON.stringify(win.title)};
+        const wantX = ${win.x}, wantY = ${win.y};
+        const wantLabel = ${JSON.stringify(labelQuery.normalize('NFC').toLowerCase())};
+        const wantRole = ${JSON.stringify(roleFilter.toLowerCase())};
+        const msgText = ${JSON.stringify(text)};
+        const clearFirst = ${clearFirst ? 'true' : 'false'};
+        const doSubmit = ${submit ? 'true' : 'false'};
+
+        const appObj = $.NSRunningApplication.runningApplicationWithProcessIdentifier(pid);
+        if (appObj) appObj.activateWithOptions(3);
+        delay(0.16);
+
+        const se = Application('System Events');
+        const proc = se.applicationProcesses.whose({ unixId: pid })()[0];
+        if (!proc || !proc.exists()) { throw new Error('앱 프로세스를 찾지 못했어요.'); }
+        const ws = proc.windows();
+        const rw = ws.find((w) => { try { return String(w.title() || w.name() || '').normalize('NFC').trim() === wantTitle; } catch (e) { return false; } })
+          || ws.find((w) => { try { const p = w.position(); return Math.abs(p[0] - wantX) < 25 && Math.abs(p[1] - wantY) < 25; } catch (e) { return false; } })
+          || ws[0];
+        if (!rw) { throw new Error('대상 창을 찾지 못했어요.'); }
+        try { rw.actions.byName('AXRaise').perform(); } catch (e) {}
+        try { rw.attributes.byName('AXMain').value = true; } catch (e) {}
+        delay(0.10);
+
+        let best = null;
+        let visited = 0;
+        const walk = (el, depth) => {
+          if (visited > 350 || depth > 9) return;
+          visited++;
+          let r = '', t = '', n = '', d = '', ph = '', p = null, s = null;
+          try { r = String(el.role() || ''); } catch (e) {}
+          const isInput = /TextArea|TextField|SearchField|ComboBox/i.test(r);
+          if (isInput && (!wantRole || r.toLowerCase().includes(wantRole))) {
+            try { p = el.position(); s = el.size(); } catch (e) {}
+            if (p && s && s[0] >= 40 && s[1] >= 14) {
+              try { t = String(el.title() || '').normalize('NFC'); } catch (e) {}
+              try { n = String(el.name() || '').normalize('NFC'); } catch (e) {}
+              try { d = String(el.description() || '').normalize('NFC'); } catch (e) {}
+              try { ph = String(el.attributes.byName('AXPlaceholderValue').value() || '').normalize('NFC'); } catch (e) {}
+              const hay = (t + ' ' + n + ' ' + d + ' ' + ph).toLowerCase();
+              const labelHit = !wantLabel || hay.includes(wantLabel);
+              if (labelHit) {
+                const score = (wantLabel ? 100 : 0) + (r === 'AXTextArea' ? 30 : 10) + Math.min(50, Math.round((p[1] + s[1]) / 30));
+                if (!best || score > best.score) best = { score, el, r, x: Math.round(p[0] + s[0] / 2), y: Math.round(p[1] + s[1] / 2) };
+              }
+            }
+          }
+          let kids = [];
+          try { kids = el.uiElements(); } catch (e) {}
+          for (let i = 0; i < kids.length; i++) walk(kids[i], depth + 1);
+        };
+        walk(rw, 0);
+
+        const postKey = (code, flags) => {
+          const dn = $.CGEventCreateKeyboardEvent(null, code, true);
+          const up = $.CGEventCreateKeyboardEvent(null, code, false);
+          if (flags) { $.CGEventSetFlags(dn, flags); $.CGEventSetFlags(up, flags); }
+          $.CGEventPost($.kCGHIDEventTap, dn);
+          delay(0.025);
+          $.CGEventPost($.kCGHIDEventTap, up);
+        };
+        const CMD = 1 << 20;
+
+        if (best) {
+          const pt = { x: best.x, y: best.y };
+          $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventMouseMoved, pt, 0));
+          delay(0.02);
+          $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseDown, pt, 0));
+          delay(0.03);
+          $.CGEventPost($.kCGHIDEventTap, $.CGEventCreateMouseEvent(null, $.kCGEventLeftMouseUp, pt, 0));
+          try { best.el.focused = true; } catch (e) {}
+          delay(0.10);
+        }
+        if (clearFirst) {
+          postKey(0, CMD);
+          delay(0.04);
+          postKey(51, 0);
+          delay(0.04);
+        }
+        postKey(9, CMD);
+        delay(0.15);
+
+        let midVal = '';
+        if (best) {
+          try { midVal = String(best.el.value() || ''); } catch (e) {}
+          if (!midVal.trim()) {
+            try { best.el.value = msgText; } catch (e) {}
+            delay(0.08);
+            try { midVal = String(best.el.value() || ''); } catch (e) {}
+          }
+        }
+        if (doSubmit) {
+          postKey(36, 0);
+          delay(0.24);
+        }
+        let afterVal = '';
+        if (best) {
+          try { afterVal = String(best.el.value() || ''); } catch (e) {}
+        }
+        JSON.stringify({ foundInput: Boolean(best), role: best ? best.r : '', midLen: midVal.length, afterLen: afterVal.length });
+      `;
+      const { stdout } = await execFileAsync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', jxa], { timeout: 14_000 });
+      return JSON.parse(stdout.trim() || '{}') as { foundInput?: boolean; role?: string; midLen?: number; afterLen?: number };
+    });
+    await sleep(220);
+    await snapWindow(win).catch(() => {});
+    await restorePrev();
+    return {
+      ok: true,
+      content: `'${win.owner}'(${res.foundInput ? res.role : '현재 포커스 입력칸'})에 "${text.slice(0, 60)}" 입력${submit ? ' 후 전송(Return)' : ''}을 완료했어요(창 캡처 첨부됨).`,
+    };
+  }
+
+  return { ok: false, error: `지원하지 않는 computer_app_act action이에요: ${action}` };
 }
 
 /** 특정 앱의 창 하나만 백그라운드에서 캡처한다(가려져 있어도 OK, 포커스 변경 없음). */
@@ -1259,6 +2315,37 @@ export async function callComputerTool(
         void captureDesktopPreviewBase64();
         return { ok: true, content: await getRunningAppsInfo() };
       }
+      case 'computer_app_windows': {
+        const appName = optStr(args.app);
+        const wins = await listAppWindows(appName);
+        emitCursor({ action: '창 목록 확인', tool: 'app', clicking: false, step: optStr(args.step) || appName || '열린 창' });
+        return {
+          ok: true,
+          content: {
+            app: appName || '(전체)',
+            count: wins.length,
+            windows: wins.map((w) => ({
+              owner: w.owner,
+              title: w.title || '(제목 없음)',
+              wid: w.wid,
+              onScreen: w.onScreen,
+              x: w.x,
+              y: w.y,
+              width: w.width,
+              height: w.height,
+            })),
+          },
+        };
+      }
+      case 'computer_app_menu': {
+        return await runAppMenuTool(args);
+      }
+      case 'computer_app_act': {
+        return await runAppActTool(args);
+      }
+      case 'computer_kakaotalk': {
+        return await runKakaoTalkTool(args);
+      }
       case 'computer_antigravity_threads': {
         const info = await listAntigravityThreads(Number(args.limit) || 8);
         return { ok: true, content: { ...info, report: formatAntigravityThreadsReport(info) } };
@@ -1273,47 +2360,57 @@ export async function callComputerTool(
       }
       case 'computer_bg_screenshot': {
         const appName = String(args.app || '').trim();
+        const winTitle = optStr(args.windowTitle) || optStr(args.window);
         if (!appName) return { ok: false, error: '캡처할 앱 이름을 지정해 주세요.' };
-        const win = await findAppWindow(appName);
+        const allWins = await listAppWindows(appName);
+        const win = await findAppWindow(appName, winTitle);
         if (!win) {
           return { ok: false, error: `'${appName}'의 열린 창을 찾지 못했어요. computer_open_app(name: "${appName}", background: true)로 먼저 열어 주세요.` };
         }
         const shot = await snapWindow(win);
-        emitCursor({ x: 0.5, y: 0.5, action: '백그라운드 확인', tool: 'screenshot', clicking: false, step: optStr(args.step) || win.owner });
+        emitCursor({ x: 0.5, y: 0.5, action: '백그라운드 확인', tool: 'screenshot', clicking: false, step: optStr(args.step) || win.title || win.owner });
+        const multiNote = allWins.length > 1
+          ? ` | 이 앱의 전체 열린 창(${allWins.length}개): ${formatWindowListBrief(allWins)} — 다른 창을 보려면 windowTitle 인자에 창 제목을 지정하세요.`
+          : '';
         return {
           ok: true,
-          content: `'${win.owner}' 창(PID ${win.pid})을 백그라운드에서 캡처했어요(이미지 ${shot.width}x${shot.height}, 포커스 변경 없음). 이후 computer_bg_click/type 좌표는 이 이미지 기준입니다.`,
+          content: `'${win.owner}'의 "${win.title || '(메인)'}" 창(wid:${win.wid}, PID ${win.pid})을 백그라운드에서 캡처했어요(이미지 ${shot.width}x${shot.height}, 포커스 변경 없음).${multiNote}`,
         };
       }
       case 'computer_bg_click': {
         needAccessibility();
         const appName = String(args.app || '').trim();
+        const winTitle = optStr(args.windowTitle) || optStr(args.window);
         if (!appName) return { ok: false, error: '대상 앱 이름을 지정해 주세요.' };
-        const win = await findAppWindow(appName);
+        const win = await findAppWindow(appName, winTitle);
         if (!win) return { ok: false, error: `'${appName}'의 실행 중인 창을 찾지 못했어요.` };
         const titleFilter = optStr(args.title) || '';
         const roleFilter = optStr(args.role) || '';
         const actionLabel = optStr(args.action) || '백그라운드 클릭';
-        const stepTag = optStr(args.step) || win.owner;
+        const stepTag = optStr(args.step) || win.title || win.owner;
 
         if (titleFilter) {
+          const beforeWins = await listAppWindows(appName);
+          const curBefore = getScreenOverride() || (await snapWindow(win).catch(() => null));
+          const beforeB64 = curBefore?.base64 || '';
           const axJs = `
             const se = Application('System Events');
             const procs = se.applicationProcesses.whose({ unixId: ${win.pid} })();
             const proc = procs[0];
             let hit = null;
             if (proc && proc.exists()) {
-              const target = ${JSON.stringify(titleFilter.toLowerCase())};
+              const target = ${JSON.stringify(titleFilter.normalize('NFC').toLowerCase())};
               const wantRole = ${JSON.stringify(roleFilter.toLowerCase())};
+              const wantWin = ${JSON.stringify((winTitle || '').normalize('NFC').toLowerCase())};
               let visited = 0;
               const walk = (el, depth) => {
                 if (hit || visited > 220 || depth > 7) return;
                 visited++;
                 let r = '', t = '', n = '', d = '';
                 try { r = String(el.role() || ''); } catch (e) {}
-                try { t = String(el.title() || ''); } catch (e) {}
-                try { n = String(el.name() || ''); } catch (e) {}
-                try { d = String(el.description() || ''); } catch (e) {}
+                try { t = String(el.title() || '').normalize('NFC'); } catch (e) {}
+                try { n = String(el.name() || '').normalize('NFC'); } catch (e) {}
+                try { d = String(el.description() || '').normalize('NFC'); } catch (e) {}
                 const hay = (t + ' ' + n + ' ' + d).toLowerCase();
                 if ((!wantRole || r.toLowerCase().includes(wantRole)) && hay.includes(target)) {
                   let pos = null, sz = null;
@@ -1327,7 +2424,14 @@ export async function callComputerTool(
                 for (let i = 0; i < kids.length && !hit; i++) walk(kids[i], depth + 1);
               };
               const ws = proc.windows();
-              for (let i = 0; i < ws.length && !hit; i++) walk(ws[i], 0);
+              for (let i = 0; i < ws.length && !hit; i++) {
+                if (wantWin) {
+                  let wt = '';
+                  try { wt = String(ws[i].title() || ws[i].name() || '').normalize('NFC').toLowerCase(); } catch (e) {}
+                  if (!wt.includes(wantWin)) continue;
+                }
+                walk(ws[i], 0);
+              }
             }
             JSON.stringify(hit);
           `;
@@ -1340,8 +2444,16 @@ export async function callComputerTool(
                 : { x: 0.5, y: 0.5 };
               emitCursor({ x: norm.x, y: norm.y, action: actionLabel, tool: 'click', clicking: true, step: stepTag });
               await sleep(500);
-              if (args._noSnap !== true) await snapWindow(win).catch(() => {});
-              return { ok: true, content: `'${win.owner}'의 '${hit.label || titleFilter}' 요소를 백그라운드(${hit.via})로 클릭했어요(마우스/포커스 간섭 없음).` };
+              const afterWins = await listAppWindows(appName);
+              const newWinOpened = afterWins.length > beforeWins.length;
+              const afterShot = args._noSnap !== true ? await snapWindow(win).catch(() => null) : null;
+              if (!newWinOpened && beforeB64 && afterShot && afterShot.base64 === beforeB64) {
+                return {
+                  ok: false,
+                  error: `'${win.owner}'의 '${hit.label || titleFilter}' 요소에 ${hit.via}를 보냈지만 화면 변화가 없어요. 같은 백그라운드 클릭을 반복하지 말고, 카카오톡이면 computer_kakaotalk 도구를, 일반 앱이면 computer_open_app(background: false) 후 전면 computer_click(double: ${Boolean(args.double)})으로 처리하세요.`,
+                };
+              }
+              return { ok: true, content: `'${win.owner}'의 '${hit.label || titleFilter}' 요소를 백그라운드(${hit.via})로 클릭했어요${newWinOpened ? `(새 창 열림: ${formatWindowListBrief(afterWins)})` : '(마우스/포커스 간섭 없음)'}.` };
             }
           } catch {
             // Fall through to PID-targeted coordinate click if x, y provided
@@ -1372,7 +2484,7 @@ export async function callComputerTool(
           if (afterShot && afterShot.base64 === beforeB64) {
             return {
               ok: false,
-              error: `'${win.owner}' 창이 백그라운드 클릭(CGEventPostToPid)에 반응하지 않았어요(화면 변화 없음). 같은 백그라운드 클릭을 반복하지 마세요! 목록 행 열기는 double: true 또는 전면 클릭이 필요하며, 비활성 창 클릭을 무시하는 macOS 앱(카카오톡 등)은 computer_open_app(name: "${win.owner}", background: false) 후 computer_click으로 처리하거나 사용자에게 '화면 위에서' 모드를 안내하세요.`,
+              error: `'${win.owner}' 창이 백그라운드 클릭(CGEventPostToPid)에 반응하지 않았어요(화면 변화 없음). 같은 백그라운드 클릭을 반복하지 마세요! 카카오톡이면 computer_kakaotalk 도구를 사용하고, 일반 macOS 앱이면 computer_open_app(name: "${win.owner}", background: false) 후 computer_click으로 처리하세요.`,
             };
           }
           return { ok: true, content: `'${win.owner}'(PID ${win.pid})의 (${args.x}, ${args.y})에 백그라운드 가상 커서 클릭을 전달했어요(물리 마우스 이동 없음).` };
@@ -1382,11 +2494,12 @@ export async function callComputerTool(
       case 'computer_bg_type': {
         needAccessibility();
         const appName = String(args.app || '').trim();
+        const winTitle = optStr(args.windowTitle) || optStr(args.window);
         const text = String(args.text ?? '');
         if (!appName || !text) return { ok: false, error: '앱 이름과 입력할 텍스트가 필요해요.' };
-        const win = await findAppWindow(appName);
+        const win = await findAppWindow(appName, winTitle);
         if (!win) return { ok: false, error: `'${appName}'의 실행 중인 창을 찾지 못했어요.` };
-        emitCursor({ action: '백그라운드 입력', tool: 'type', clicking: false, step: optStr(args.step) || win.owner });
+        emitCursor({ action: '백그라운드 입력', tool: 'type', clicking: false, step: optStr(args.step) || win.title || win.owner });
         const js = `ObjC.import('CoreGraphics');
           const text = ${JSON.stringify(text)};
           const pid = ${win.pid};
@@ -1407,14 +2520,15 @@ export async function callComputerTool(
         await execFileAsync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', js], { timeout: 12_000 });
         await sleep(450);
         if (args._noSnap !== true) await snapWindow(win).catch(() => {});
-        return { ok: true, content: `'${win.owner}'(PID ${win.pid})에 백그라운드로 입력했어요(클립보드·포커스 간섭 없음).` };
+        return { ok: true, content: `'${win.owner}'의 "${win.title || '(메인)'}" 창(PID ${win.pid})에 백그라운드로 입력했어요(클립보드·포커스 간섭 없음).` };
       }
       case 'computer_bg_key': {
         needAccessibility();
         const appName = String(args.app || '').trim();
+        const winTitle = optStr(args.windowTitle) || optStr(args.window);
         const key = String(args.key || '').toLowerCase();
         if (!appName || !key) return { ok: false, error: '앱 이름과 키가 필요해요.' };
-        const win = await findAppWindow(appName);
+        const win = await findAppWindow(appName, winTitle);
         if (!win) return { ok: false, error: `'${appName}'의 실행 중인 창을 찾지 못했어요.` };
         const mods = (Array.isArray(args.modifiers) ? args.modifiers : []).map((m) => String(m).toLowerCase()).filter((m) => MODS.has(m));
         const flagMask = cgModifierMask(mods);
@@ -1435,7 +2549,7 @@ export async function callComputerTool(
         await execFileAsync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', js], { timeout: 10_000 });
         await sleep(450);
         if (args._noSnap !== true) await snapWindow(win).catch(() => {});
-        return { ok: true, content: `'${win.owner}'(PID ${win.pid})에 백그라운드 키(${[...mods, key].join('+')})를 보냈어요.` };
+        return { ok: true, content: `'${win.owner}'의 "${win.title || '(메인)'}" 창(PID ${win.pid})에 백그라운드 키(${[...mods, key].join('+')})를 보냈어요.` };
       }
       case 'computer_open_app': {
         const appName = String(args.name || '').trim();
@@ -1468,25 +2582,28 @@ export async function callComputerTool(
         const openArgs = targets.length > 0 ? [...baseFlags, '--', ...targets] : baseFlags;
         await execFileAsync('/usr/bin/open', openArgs, { timeout: 15_000 });
         await sleep(750);
+        const appWins = await listAppWindows(appName).catch(() => [] as AppWindowInfo[]);
+        const winSummary = appWins.length > 0 ? ` 열린 창(${appWins.length}개): ${formatWindowListBrief(appWins)}` : '';
         if (args._noSnap !== true) {
           if (inBackground) {
-            const win = await findAppWindow(appName).catch(() => null);
+            const win = appWins[0] || (await findAppWindow(appName).catch(() => null));
             if (win) {
               await snapWindow(win).catch(() => {});
-              return { ok: true, content: `${appName} 을(를) 백그라운드에서 열고 해당 창만 캡처했어요(현재 작업 화면 방해 없음).` };
+              return { ok: true, content: `${appName} 을(를) 백그라운드에서 열고 해당 창만 캡처했어요(현재 작업 화면 방해 없음).${winSummary}` };
             }
           }
           await snap();
         }
-        return { ok: true, content: `${appName} 을(를) 열었어요. 화면이 다음 단계에 첨부돼요.` };
+        return { ok: true, content: `${appName} 을(를) 열었어요. 화면이 다음 단계에 첨부돼요.${winSummary}` };
       }
       case 'computer_ax_tree': {
         needAccessibility();
         const curOverride = getScreenOverride() || (await snap());
         const targetApp = optStr(args.app);
+        const winTitleFilter = (optStr(args.windowTitle) || optStr(args.window) || '').normalize('NFC').toLowerCase();
         const maxDepth = Math.min(8, Math.max(1, Number(args.maxDepth) || 5));
         const maxItems = Math.min(250, Math.max(10, Number(args.maxItems) || 120));
-        const filter = (optStr(args.filter) || '').toLowerCase();
+        const filter = (optStr(args.filter) || '').normalize('NFC').toLowerCase();
         const includeMenuBar = args.includeMenuBar === true;
         const jxa = `
           const se = Application('System Events');
@@ -1495,55 +2612,72 @@ export async function callComputerTool(
           let proc = wanted ? se.applicationProcesses.byName(wanted) : procs[0];
           if (wanted && (!proc || !proc.exists())) {
             const all = se.applicationProcesses();
-            proc = all.find(p => (p.name() || '').toLowerCase().includes(wanted.toLowerCase()));
+            const wantLow = wanted.normalize('NFC').toLowerCase();
+            proc = all.find(p => String(p.name() || '').normalize('NFC').toLowerCase().includes(wantLow));
           }
           if (!proc || !proc.exists()) { JSON.stringify({ error: '앱 프로세스를 찾지 못했습니다.' }); }
           else {
             const items = [];
+            const winList = [];
             const filterStr = ${JSON.stringify(filter)};
+            const winFilter = ${JSON.stringify(winTitleFilter)};
             const maxDepth = ${maxDepth};
             const maxItems = ${maxItems};
-            const walk = (el, depth) => {
+            const walk = (el, depth, winTitle) => {
               if (items.length >= maxItems || depth > maxDepth) return;
               let role = '', title = '', name = '', desc = '', val = '', pos = null, sz = null;
               try { role = String(el.role() || ''); } catch (e) {}
-              try { title = String(el.title() || ''); } catch (e) {}
-              try { name = String(el.name() || ''); } catch (e) {}
-              try { desc = String(el.description() || ''); } catch (e) {}
-              try { const v = el.value(); if (v !== null && v !== undefined && typeof v !== 'object') val = String(v).slice(0, 60); } catch (e) {}
+              try { title = String(el.title() || '').normalize('NFC'); } catch (e) {}
+              try { name = String(el.name() || '').normalize('NFC'); } catch (e) {}
+              try { desc = String(el.description() || '').normalize('NFC'); } catch (e) {}
+              try { const v = el.value(); if (v !== null && v !== undefined && typeof v !== 'object') val = String(v).normalize('NFC').slice(0, 60); } catch (e) {}
               try { pos = el.position(); sz = el.size(); } catch (e) {}
               const label = title || name || desc || val;
-              const match = !filterStr || (role + ' ' + label + ' ' + val).toLowerCase().includes(filterStr);
+              const match = !filterStr || (role + ' ' + label + ' ' + val + ' ' + winTitle).toLowerCase().includes(filterStr);
               if (match && pos && sz && sz[0] > 2 && sz[1] > 2 && (label || /Button|TextField|TextArea|CheckBox|RadioButton|PopUpButton|MenuItem|Cell|Row|Tab|Slider|Link/i.test(role))) {
-                items.push({ role, label: label.slice(0, 80), value: val || undefined, ptX: Math.round(pos[0] + sz[0] / 2), ptY: Math.round(pos[1] + sz[1] / 2), w: Math.round(sz[0]), h: Math.round(sz[1]) });
+                items.push({ win: winTitle || undefined, role, label: label.slice(0, 80), value: val || undefined, ptX: Math.round(pos[0] + sz[0] / 2), ptY: Math.round(pos[1] + sz[1] / 2), w: Math.round(sz[0]), h: Math.round(sz[1]) });
               }
               let children = [];
               try { children = el.uiElements(); } catch (e) {}
-              for (let i = 0; i < children.length && items.length < maxItems; i++) walk(children[i], depth + 1);
+              for (let i = 0; i < children.length && items.length < maxItems; i++) walk(children[i], depth + 1, winTitle);
             };
             const wins = proc.windows();
-            for (let i = 0; i < wins.length && items.length < maxItems; i++) walk(wins[i], 0);
-            if (${includeMenuBar}) {
-              try { const bars = proc.menuBars(); for (let i = 0; i < bars.length && items.length < maxItems; i++) walk(bars[i], 0); } catch (e) {}
+            for (let i = 0; i < wins.length; i++) {
+              let wt = '', wp = null, ws = null;
+              try { wt = String(wins[i].title() || wins[i].name() || '').normalize('NFC').trim(); } catch (e) {}
+              try { wp = wins[i].position(); ws = wins[i].size(); } catch (e) {}
+              winList.push({ index: i, title: wt || '(제목 없음)', x: wp ? wp[0] : 0, y: wp ? wp[1] : 0, w: ws ? ws[0] : 0, h: ws ? ws[1] : 0 });
+              if (winFilter && !wt.toLowerCase().includes(winFilter)) continue;
+              if (items.length < maxItems) walk(wins[i], 0, wt);
             }
-            JSON.stringify({ app: proc.name(), items });
+            if (${includeMenuBar}) {
+              try { const bars = proc.menuBars(); for (let i = 0; i < bars.length && items.length < maxItems; i++) walk(bars[i], 0, 'MenuBar'); } catch (e) {}
+            }
+            JSON.stringify({ app: proc.name(), windows: winList, items });
           }`;
         const { stdout } = await execFileAsync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', jxa], { timeout: 15_000 });
         const parsed = JSON.parse(stdout.trim() || '{}') as {
           error?: string;
           app?: string;
-          items?: Array<{ role: string; label: string; value?: string; ptX: number; ptY: number; w: number; h: number }>;
+          windows?: Array<{ index: number; title: string; x: number; y: number; w: number; h: number }>;
+          items?: Array<{ win?: string; role: string; label: string; value?: string; ptX: number; ptY: number; w: number; h: number }>;
         };
         if (parsed.error) return { ok: false, error: parsed.error };
         const r = curOverride.region;
         const mapped = (parsed.items || []).map((it) => {
           const imgX = Math.round(((it.ptX - r.x) * curOverride.width) / r.width);
           const imgY = Math.round(((it.ptY - r.y) * curOverride.height) / r.height);
-          const norm = toNormalized({ x: it.ptX, y: it.ptY });
-          return { ...it, x: imgX, y: imgY, nx: Math.round(norm.x * 1000) / 1000, ny: Math.round(norm.y * 1000) / 1000 };
+          return { ...it, x: imgX, y: imgY };
         });
+        const winLines = (parsed.windows || []).map((w) => `창[${w.index}] "${w.title}" (${w.w}x${w.h} @${w.x},${w.y})`).join(' | ');
+        const elLines = mapped
+          .map((it) => `${it.win ? `[${it.win}] ` : ''}${it.role} "${it.label}"${it.value && it.value !== it.label ? ` val="${it.value}"` : ''} @(${it.x},${it.y}) ${it.w}x${it.h}`)
+          .join('\n');
         emitCursor({ action: 'UI 분석', tool: 'ax', clicking: false, step: optStr(args.step) || parsed.app });
-        return { ok: true, content: { app: parsed.app, count: mapped.length, items: mapped } };
+        return {
+          ok: true,
+          content: `앱: ${parsed.app}\n열린 창: ${winLines || '없음'}\nUI 요소(${mapped.length}개, 좌표는 최근 스크린샷 이미지 기준):\n${elLines}`,
+        };
       }
       case 'computer_run_script': {
         const ctx = jobContext.getStore();

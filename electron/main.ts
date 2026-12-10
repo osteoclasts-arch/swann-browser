@@ -3388,6 +3388,9 @@ function registerIpcHandlers() {
       ['유튜브', 'https://www.youtube.com'],
       ['youtube', 'https://www.youtube.com'],
       ['쿠팡', 'https://www.coupang.com'],
+      ['githubpr', 'https://github.com/pulls'],
+      ['깃허브pr', 'https://github.com/pulls'],
+      ['풀리퀘', 'https://github.com/pulls'],
       ['깃허브', 'https://github.com'],
       ['github', 'https://github.com'],
       ['지메일', 'https://mail.google.com'],
@@ -3416,7 +3419,8 @@ function registerIpcHandlers() {
   ): { job: BackgroundAgentJob; done: Promise<WebAgentResult> } => {
     const id = `bg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
     const capturedPhoneCtx = jobContext.getStore();
-    const isMacControl = /^\[맥 (?:컨트롤|앱|파일)/.test(goal);
+    const isSwannBrowserTarget = /^\[맥 (?:컨트롤|앱)[^\n]*['"]?(?:Swann Browser|Swann|스완 브라우저)['"]?/i.test(goal);
+    const isMacControl = /^\[맥 (?:컨트롤|앱|파일)/.test(goal) && !isSwannBrowserTarget;
     const active = tabs.get(activeTabId);
     const inferredStart = isMacControl ? null : inferStartUrlFromGoal(goal);
     const resolvedStart = isMacControl

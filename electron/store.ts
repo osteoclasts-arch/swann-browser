@@ -1363,19 +1363,37 @@ export function removeMemory(id: string): MemoryItem[] {
   return next;
 }
 
+const KO_PARTICLE_RE = /(?:에게서|한테서|이라고|에서는|으로는|에게|한테|에서|으로|까지|부터|이랑|라고|처럼|보다|하고|께|은|는|이|가|을|를|도|의|와|과|로|에|랑|님)$/;
+
+function expandKoreanSearchTokens(query: string): string[] {
+  const raw = query
+    .normalize('NFC')
+    .toLowerCase()
+    .split(/[^a-z0-9가-힣._-]+/i)
+    .filter((t) => t.length >= 2);
+  const out = new Set<string>();
+  for (const tok of raw) {
+    out.add(tok);
+    const stem = tok.replace(KO_PARTICLE_RE, '');
+    if (stem.length >= 2 && stem !== tok) {
+      out.add(stem);
+      const stem2 = stem.replace(KO_PARTICLE_RE, '');
+      if (stem2.length >= 2 && stem2 !== stem) out.add(stem2);
+    }
+  }
+  return Array.from(out);
+}
+
 export function searchMemory(query: string, domain?: string, limit = 6): MemoryItem[] {
   const items = readMemories();
   if (items.length === 0) return [];
 
-  const tokens = query
-    .toLowerCase()
-    .split(/[^a-z0-9가-힣._-]+/i)
-    .filter((t) => t.length >= 2);
+  const tokens = expandKoreanSearchTokens(query);
   const targetDomain = domain?.toLowerCase().replace(/^www\./, '') || '';
 
   const scored = items.map((m) => {
     let score = 0;
-    const hay = `${m.title} ${m.content} ${m.domain || ''} ${m.tags.join(' ')}`.toLowerCase();
+    const hay = `${m.title} ${m.content} ${m.domain || ''} ${m.tags.join(' ')}`.normalize('NFC').toLowerCase();
     for (const tok of tokens) {
       if (hay.includes(tok)) score += 3;
     }
