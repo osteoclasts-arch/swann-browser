@@ -199,6 +199,12 @@ export function originalRequest(goal: string) {
   return goal.split(/\n\n\[/, 1)[0].replace(/^\[검색 모드\][^\n]*\n요청:\s*/, '').trim();
 }
 
+// A connected account lookup does not depend on the active page or its login cookies.
+export function directReviewLookup(request: string) {
+  return /github|깃허브|\bpr\b/i.test(request) &&
+    /user-review-requested:@me|직접\s*리뷰\s*요청/i.test(request);
+}
+
 export function requestedUrl(request: string, href: string) {
   const dest = new URL(href);
   return (request.match(/https?:\/\/[^\s"'<>)\]]+/gi) || []).some(raw => {

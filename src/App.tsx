@@ -86,19 +86,100 @@ const QUICK_PROVIDER_LABELS: Record<Exclude<LLMProvider, 'demo'>, string> = {
   antigravity: 'Antigravity CLI (agy)',
 };
 
-// 에이전트 답의 ##제목·**굵게**·목록을 표시한다. 먼저 HTML을 이스케이프하므로 페이지 글이 태그로 해석되지 않는다
+// Render model output as text. Only ordinary web citations can open a Swann tab.
 const Md: React.FC<{ text: string }> = ({ text }) => {
-  const esc = (t: string) => t.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-  const html = esc(text)
-    .split('\n')
-    .map((l) =>
-      l
-        .replace(/^#{1,4}\s+(.*)$/, '<b class="md-h">$1</b>')
-        .replace(/^\s*[-*]\s+(.*)$/, '• $1')
-        .replace(/\*\*(.+?)\*\*/g, '<b>$1</b>')
-    )
-    .join('<br>');
-  return <div className="md" dangerouslySetInnerHTML={{ __html: html }} />;
+  const inline = (line: string, bold = true): React.ReactNode =>
+    line
+      .split(
+        bold ? /(\*\*[^*]+\*\*|\[[^\]]+\]\(https?:\/\/[^\s()]+\))/g : /(\[[^\]]+\]\(https?:\/\/[^\s()]+\))/g,
+      )
+      .map((part, i) => {
+        if (i % 2 === 0) return part;
+        if (bold && part.startsWith('**')) return <b key={i}>{inline(part.slice(2, -2), false)}</b>;
+        const sep = part.indexOf('](');
+        let url: URL;
+        try {
+          url = new URL(part.slice(sep + 2, -1));
+        } catch {
+          return part;
+        }
+        if (url.username || url.password || !['https:', 'http:'].includes(url.protocol)) return part;
+        return (
+          <a
+            key={i}
+            href={url.href}
+            title={url.href}
+            style={{ color: 'inherit' }}
+            onClick={(e) => {
+              e.preventDefault();
+              void window.emergent.tabs.create(url.href);
+            }}
+          >
+            {part.slice(1, sep)}
+          </a>
+        );
+      });
+  const lines = text.split(/\r?\n/);
+  const cells = (line = '') =>
+    /^\s*\|.+\|\s*$/.test(line)
+      ? line
+          .trim()
+          .slice(1, -1)
+          .split('|')
+          .map((cell) => cell.trim())
+      : [];
+  const blocks: React.ReactNode[] = [];
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i],
+      header = cells(line),
+      rule = cells(lines[i + 1]);
+    if (
+      header.length &&
+      rule.length === header.length &&
+      rule.every((c) => /^:?-{2,}:?$/.test(c)) &&
+      cells(lines[i + 2]).length === header.length
+    ) {
+      const start = i,
+        rows: string[][] = [];
+      i++;
+      while (cells(lines[i + 1]).length === header.length) rows.push(cells(lines[++i]));
+      blocks.push(
+        <div key={start} className="md-table" tabIndex={0}>
+          <table>
+            <thead>
+              <tr>
+                {header.map((cell, k) => (
+                  <th key={k} scope="col">
+                    {inline(cell)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row, n) => (
+                <tr key={n}>
+                  {row.map((cell, k) => (
+                    <td key={k} style={{ textAlign: rule[k].endsWith(':') ? 'right' : 'left' }}>
+                      {inline(cell)}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>,
+      );
+      continue;
+    }
+    const heading = line.match(/^#{1,4}\s+(.+)$/);
+    blocks.push(
+      <React.Fragment key={i}>
+        {i > 0 && <br />}
+        {heading ? <b className="md-h">{inline(heading[1])}</b> : inline(line.replace(/^\s*[-*]\s+/, '• '))}
+      </React.Fragment>,
+    );
+  }
+  return <div className="md">{blocks}</div>;
 };
 
 const CopyBtn: React.FC<{ text: string; label?: string }> = ({ text, label = '복사' }) => {
@@ -408,6 +489,7 @@ export const App: React.FC = () => {
   const [dismissedGoogleAuthKey, setDismissedGoogleAuthKey] = useState('');
   const [bgJobs, setBgJobs] = useState<BackgroundAgentJob[]>([]);
   const [selectedSessionId, setSelectedSessionId] = useState<string | null>(null);
+  const [projectSeed,setProjectSeed]=useState<string>();
   const [sessionsViewOpen, setSessionsViewOpen] = useState(false);
   const [sessionReplyText, setSessionReplyText] = useState('');
   const selectedJob = useMemo(
@@ -3573,7 +3655,7 @@ export const App: React.FC = () => {
                     : {}),
                 }}
                 onClick={() => {
-                  setSessionsViewOpen((v) => !v);
+                  setProjectSeed(undefined);setSessionsViewOpen((v) => !v);
                 }}
                 title="작업 세션 목록 보기"
               >
@@ -3654,7 +3736,7 @@ export const App: React.FC = () => {
                       + 새 작업
                     </button>
                   </div>
-                  {!activeTab?.incognito && <WorkSheets model={useCodex?codexModel:undefined} urls={tabs.filter(t=>!t.incognito&&/^https?:/.test(t.url)).map(t=>t.url)}/>}
+                  {!activeTab?.incognito && <WorkSheets Md={Md} seed={projectSeed} model={useCodex?codexModel:undefined} urls={tabs.filter(t=>!t.incognito&&/^https?:/.test(t.url)).map(t=>t.url)}/>}
                   {bgJobs.length === 0 ? (
                     <p className="site-agent-empty">시작한 작업이 여기에 모입니다. 작업을 선택하면 이어서 요청할 수 있습니다.</p>
                   ) : (
@@ -3901,6 +3983,7 @@ export const App: React.FC = () => {
                     : sideMode === 'ask'
                       ? '궁금한 점을 물어보세요. 예를 들어 “이 글에서 근거가 약한 부분은 어디야?”'
                       : '자료 수집부터 비교·재계산까지 맡겨 보세요. “회의실 세 곳의 요금과 출처를 표로 정리하고, 추가 비용을 포함해 3시간 총액을 계산해 줘.”'}
+                  {sideMode==='work'&&!activeTab?.incognito&&<button className="project-entry" type="button" onClick={()=>{setProjectSeed(siteAgentGoal);setSessionsViewOpen(true)}}>프로젝트 만들기 <span>자료별 분담 · 보고서와 CSV</span></button>}
                 </p>
               )}
               {sideIdeaBusy && <div className="site-chat-status"><span className="site-chat-dots" />{askProgress?.message ?? 'Swann Engine이 최적의 워크플로우를 탐색하는 중'}…</div>}

@@ -87,7 +87,7 @@ module.exports = async function ({ click, wait, run }) {
                         }
                       : params.input[0].text.includes('source-one')
                         ? { summary: 'verified [1] [2]', quotes: ['source-one', 'source-two'] }
-                        : { action: 'done', thought: 'ok', summary: 'Codex 작업 확인' };
+                        : { action: 'done', thought: 'ok', summary: 'Codex 작업 확인 **[근거](https://example.org/source)** [불가](javascript:alert) [계정](https://user@example.org)\n|항목|값|\n|---|---:|\n|합계|**12**|' };
         if (!blocked)
           setTimeout(
             () => {
@@ -135,6 +135,9 @@ module.exports = async function ({ click, wait, run }) {
     await click('.plan-draft .plan-actions button:first-child');
     await wait('.site-agent-summary:not(.plan-draft)');
     assert.match(await run("document.querySelector('.site-agent-log').innerText"), /Codex 작업 확인/);
+    assert.deepEqual(await run("Array.from(document.querySelectorAll('.site-agent-summary .md a'), a => a.href)"),
+      ['https://example.org/source']);
+    assert.equal(await run("document.querySelector('.site-agent-summary .md td b')?.innerText"), '12');
     assert.equal(turns, 2);
     assert.deepEqual(models, ['second', 'second']);
     const invalid = await run("window.emergent.web.runAgentBackground('자료 정리',1,'',{model:'secret'})");

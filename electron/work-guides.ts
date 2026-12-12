@@ -26,7 +26,7 @@ const guides: [RegExp, string][] = [
   ],
   [
     /깃허브|github|\bpr\b|풀\s*리퀘|머지|병합/i,
-    '저장소 범위를 확인하세요. gh_my_prs는 내 작성·리뷰 요청만 포함합니다. 생성 시각으로 최신 PR을 확인하고 pr_view와 pr_checks 결과를 대조하세요. 병합 요청이 있을 때만 확인한 headRefOid를 pr_merge의 head로 전달하세요. 승인 거절·커밋 변경·검사 실패 시 중단하고 웹이나 셸로 우회하지 마세요.',
+    '저장소 범위를 확인하세요. 나에게 직접 온 리뷰 요청만 물으면 gh_direct_reviews만 사용하세요. GitHub 웹과 도구의 로그인은 독립적입니다. gh_my_prs는 내 작성·리뷰 요청만 포함합니다. 생성 시각으로 최신 PR을 확인하고 pr_view와 pr_checks 결과를 대조하세요. 병합 요청이 있을 때만 확인한 headRefOid를 pr_merge의 head로 전달하세요. 승인 거절·커밋 변경·검사 실패 시 중단하고 웹이나 셸로 우회하지 마세요.',
   ],
   [
     /환불|refund/i,

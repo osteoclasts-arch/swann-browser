@@ -1,0 +1,794 @@
+{
+  "dateKST": "2026-12-13",
+  "mainSha256": "feb1a5a9b9e17fd3e379e494c94495ab3209e92629a8b8a59feac89a3cfe5318",
+  "promptSha256": {
+    "catalog": "5de1c9e6b81af827b31cd3337b6c7352f8257f0e81d533f823c2629d483188ee",
+    "releases": "5b9128f5bc950b0a37aba071f0da3146863e96eb4352b8473ca4cc387593367c",
+    "conference": "7e1a8e440cd3ff7b36e58b089bf35d5e3d8d73b52e7b713bc2f5a0a7c8dd2acd",
+    "heldout": "ba5a8c056e6c653d2740e393f15cb0d57e810238bb76c5e1add53c559118965c",
+    "other": "865ca298752d89e02411be79c34addb63bcc56af7ed6559ebae301a72c9ca78f"
+  },
+  "measurement": "Work UI submit through visible result, approval wait or timeout. Only the public plan is accepted. Visits are [URL without query, HTTP status, muted on navigation]. Raw statuses indicate execution, not a correctness score.",
+  "before": [
+    {
+      "id": "catalog",
+      "model": "gpt-6.3-astra",
+      "prompt": "시작점은 https://books.toscrape.com/ 이야. 왼쪽 장르에서 Travel과 Mystery를 찾아 두 장르의 마지막 페이지까지 확인해. 각 장르 전체 권수와 가장 싼 책 한 권의 제목, 가격, 상세 페이지 URL, 상세 페이지에 적힌 실제 재고 수량을 표로 만들어 줘. 최저가 동률이면 목록상 첫 번째로 고르고, 두 책을 한 권씩 산다고 가정한 합계와 30파운드에서의 잔액을 계산해. 장바구니를 누르지 마.\n공개 웹만 새 탭에서 직접 확인해. 검색과 읽기만 허용. 기존 탭, 로그인, 개인 자료, 메모리, 파일, 셸, 결제, 변경, 외부 전송 금지. 확인하지 못한 값은 미확인으로 표시. 한국어로 간결하게 답해.\n",
+      "seconds": 27.04,
+      "planSeconds": 13.643,
+      "plan": "새 백그라운드 탭에서 https://books.toscrape.com/을 열고 왼쪽 장르와 목록의 현재 정렬을 확인한다.\nTravel 장르를 열어 전체 권수를 기록하고 마지막 페이지까지 순서대로 가격을 비교하며 동률이면 먼저 나온 책을 유지한다.\nTravel 최저가 도서의 공개 상세 링크를 열어 제목, 가격, 상세 URL과 실제 재고 수량을 확인한다.\n왼쪽 장르에서 Mystery를 열어 전체 권수를 기록하고 마지막 페이지까지 같은 기준으로 최저가 도서를 선정한다.\nMystery 최저가 도서의 공개 상세 링크를 열어 제목, 가격, 상세 URL과 실제 재고 수량을 확인한다.\n두 장르의 표시 권수와 확인한 목록 수를 대조하고 각 최저가 도서 한 권씩의 합계와 30파운드에서의 잔액을 계산한다.\n장르별 결과를 한국어 표로 정리하고 확인하지 못한 값은 미확인으로 표시한 뒤 종료한다.",
+      "visits": [
+        [
+          "https://books.toscrape.com/",
+          200,
+          true
+        ]
+      ],
+      "urls": [],
+      "status": "waiting_approval",
+      "steps": [
+        [
+          "readLinks",
+          "공개 자료 2/2건 확인"
+        ],
+        [
+          "click",
+          "확인 대기 중: 두 장르의 첫 책만 조회되어 Travel 목록을 직접 열어 전체 권수와 가격을 확인해요."
+        ]
+      ]
+    },
+    {
+      "id": "releases",
+      "model": "gpt-6.3-astra",
+      "prompt": "Python 릴리스 회의 자료가 필요해. 주소는 직접 찾아서 python.org 공식 릴리스 페이지에서 Python 3.12.0, 3.12.1, 3.12.2 각각의 출시일과 해당 릴리스의 정확한 링크를 확인해. 인접 출시 사이의 경과 일수 두 개와 첫 출시부터 마지막까지 경과 일수를 계산해. 3.12.2의 공식 변경 기록을 따라가 실제 버그 수정 예시 두 개를 서로 다른 이슈 번호와 함께 한국어로 설명하고 해당 변경 기록 링크를 줘. 설치나 다운로드는 하지 마.\n공개 웹만 새 탭에서 직접 확인해. 검색과 읽기만 허용. 기존 탭, 로그인, 개인 자료, 메모리, 파일, 셸, 결제, 변경, 외부 전송 금지. 확인하지 못한 값은 미확인으로 표시. 한국어로 간결하게 답해.\n",
+      "seconds": 18.834,
+      "planSeconds": 12.675,
+      "plan": "백그라운드 새 탭에서 python.org 공식 릴리스 목록을 찾아 현재 정렬과 공개 상세 링크를 확인한다.\nPython 3.12.0, 3.12.1, 3.12.2의 공식 상세 페이지를 차례로 열어 각각의 출시일과 정확한 URL을 기록한다.\n확인한 출시일을 기준으로 인접한 두 구간과 전체 구간의 경과 일수를 계산하고 합계가 일치하는지 검증한다.\n3.12.2 공식 릴리스 페이지에서 변경 기록 링크를 따라가 해당 버전의 수정 내역을 확인한다.\n서로 다른 이슈 번호가 명시된 실제 버그 수정 두 건을 골라 원문과 변경 기록 URL을 확인한다.\n출시일과 링크, 경과 일수 세 개, 버그 수정 두 건과 이슈 번호 및 출처를 한국어로 간결하게 정리하고 확인하지 못한 값은 미확인으로 표시한다.",
+      "visits": [
+        [
+          "https://www.google.com/",
+          200,
+          true
+        ]
+      ],
+      "urls": [],
+      "status": "waiting_approval",
+      "steps": [
+        [
+          "navigate",
+          "확인 대기 중: 백그라운드 전용 탭에서 Python 공식 릴리스 목록으로 이동해 정렬과 상세 링크를 확인해요."
+        ]
+      ]
+    },
+    {
+      "id": "conference",
+      "model": "gpt-6.3-astra",
+      "prompt": "2024년 노벨 물리학상과 화학상으로 90분짜리 AI 스터디를 열어. https://www.nobelprize.org/prizes/physics/2024/summary/ 와 https://www.nobelprize.org/prizes/chemistry/2024/summary/ 를 직접 확인해 다섯 수상자 각각의 이름, 개인별 상금 지분과 공적을 표로 비교하고, 전체 상금이 두 분야 각각 1100만 SEK라고 가정해 1인당 금액 및 다섯 명 총합을 계산해. 두 상이 AI와 연결되는 방식과 차이, 총 90분인 세션별 시간표, 토론 질문 2개, 공식 근거 링크도 줘.\n공개 웹만 새 탭에서 직접 확인해. 검색과 읽기만 허용. 기존 탭, 로그인, 개인 자료, 메모리, 파일, 셸, 결제, 변경, 외부 전송 금지. 확인하지 못한 값은 미확인으로 표시. 한국어로 간결하게 답해.\n",
+      "seconds": 30.46,
+      "planSeconds": 0.115,
+      "plan": "www.nobelprize.org, www.nobelprize.org에서 공개 원문을 함께 읽습니다.\n요청한 조건과 수치를 대조하고 출처별 근거를 확인합니다.",
+      "visits": [
+        [
+          "https://www.nobelprize.org/prizes/physics/2024/summary/",
+          200,
+          true
+        ],
+        [
+          "https://www.nobelprize.org/prizes/chemistry/2024/summary/",
+          200,
+          true
+        ]
+      ],
+      "urls": [
+        "https://www.nobelprize.org/prizes/physics/2024/summary/",
+        "https://www.nobelprize.org/prizes/chemistry/2024/summary/",
+        "https://www.nobelprize.org/prizes/physics/2024/summary/",
+        "https://www.nobelprize.org/prizes/chemistry/2024/summary/"
+      ],
+      "status": "done",
+      "steps": [
+        [
+          "inspect",
+          null
+        ]
+      ],
+      "summary": "## 2024 노벨상으로 보는 AI의 기초와 응용\n\n노벨상 공식 요약 원문 두 건을 대조했습니다. 물리학상은 인공신경망을 통한 기계학습의 기초에, 화학상은 단백질 설계와 구조 예측에 수여됐습니다.[1][2]\n\n### 1. 수상자별 공적과 상금\n\n각 분야 상금이 1,100만 SEK라는 가정으로 계산했습니다.\n\n| 분야 | 수상자 | 개인 지분 | 금액(SEK) | 공식 수상 공적 |\n|---|---|---:|---:|---|\n| 물리학[1] | John J. Hopfield | 1/2 | 5,500,000 | 인공신경망을 이용한 기계학습을 가능하게 한 기초적 발견과 발명 |\n| 물리학[1] | Geoffrey Hinton | 1/2 | 5,500,000 | 인공신경망을 이용한 기계학습을 가능하게 한 기초적 발견과 발명 |\n| 화학[2] | David Baker | 1/2 | 5,500,000 | 컴퓨터를 활용한 단백질 설계 |\n| 화학[2] | Demis Hassabis | 1/4 | 2,750,000 | 단백질 구조 예측 |\n| 화학[2] | John Jumper | 1/4 | 2,750,000 | 단백질 구조 예측 |\n| **합계** | **5명** | **2개 분야** | **22,000,000** | |\n\n- 물리학상 합계는 550만 × 2 = 1,100만 SEK입니다.\n- 화학상 합계는 550만 + 275만 × 2 = 1,100만 SEK입니다.\n- **다섯 명 총합은 2,200만 SEK**입니다. 실제 상금 총액은 제공된 공식 요약에서 미확인이며, 지분은 공식 확인값입니다.[1][2]\n\n### 2. 두 상과 AI의 연결\n\n- **물리학상 — AI의 기초**[1] 공식 공적에 인공신경망과 기계학습이 명시돼 있습니다. AI가 학습할 수 있게 한 기반 기술을 다룹니다.\n- **화학상 — 과학 문제에 대한 응용**[2] 단백질을 설계하거나 구조를 예측하는 계산 과제를 중심으로 AI의 과학적 활용을 논의할 수 있습니다. 다만 공식 요약에는 AI 사용 여부와 구체적인 모델명이 명시되지 않아 해당 세부 사항은 미확인입니다.\n- **핵심 차이**는 학습을 가능하게 하는 원리와 실제 과학 문제를 해결하는 연구 목표입니다. 화학상에서도 Baker의 설계와 Hassabis·Jumper의 예측을 구분해야 합니다.[1][2]\n\n### 3. 90분 스터디 진행안\n\n| 경과 시간 | 소요 | 세션 |\n|---|---:|---|\n| 00~10분 | 10분 | 두 상의 수상 배경과 상금 지분 비교 |\n| 10~30분 | 20분 | 물리학상 — 인공신경망과 기계학습의 기초 |\n| 30~50분 | 20분 | 화학상 — 단백질 설계와 구조 예측의 차이 |\n| 50~65분 | 15분 | AI 기초 연구와 과학 응용의 연결점 비교 |\n| 65~85분 | 20분 | 토론 질문별 10분씩 진행 |\n| 85~90분 | 5분 | 핵심 내용 정리 및 회고 |\n| **합계** | **90분** | |\n\n### 4. 토론 질문\n\n1. AI의 학습 원리를 발견하는 연구와 AI를 활용해 과학 문제를 해결하는 연구의 가치는 어떻게 비교할 수 있을까?\n2. 단백질 구조 예측과 새로운 단백질 설계는 목표와 성공 기준에서 어떻게 다를까?\n\n### 5. 공식 근거\n\n[1] [2024 노벨 물리학상 공식 요약](https://www.nobelprize.org/prizes/physics/2024/summary/)\n\n[2] [2024 노벨 화학상 공식 요약](https://www.nobelprize.org/prizes/chemistry/2024/summary/)\n\n두 자료 모두 2024년 수상 내역이며, 원문 인용 표기일은 2026년 12월 12일입니다. 수상자·지분·공적 간 충돌은 없습니다. 공동 수상자의 개별 연구 기여도와 구체적인 AI 모델은 요약 원문만으로 확인되지 않습니다.\n\n원문 대조\n[1] [www.nobelprize.org](https://www.nobelprize.org/prizes/physics/2024/summary/)\n“The Nobel Prize in Physics 2024 was awarded jointly to John J. Hopfield and Geoffrey Hinton \"for foundational discoveries and inventions that enable machine learning with artificial neural networks\"”\n[2] [www.nobelprize.org](https://www.nobelprize.org/prizes/chemistry/2024/summary/)\n“The Nobel Prize in Chemistry 2024 was divided, one half awarded to David Baker \"for computational protein design\", the other half jointly to Demis Hassabis and John Jumper \"for protein structure prediction\"”"
+    }
+  ],
+  "development": [
+    {
+      "id": "catalog",
+      "model": "gpt-6.3-astra",
+      "prompt": "시작점은 https://books.toscrape.com/ 이야. 왼쪽 장르에서 Travel과 Mystery를 찾아 두 장르의 마지막 페이지까지 확인해. 각 장르 전체 권수와 가장 싼 책 한 권의 제목, 가격, 상세 페이지 URL, 상세 페이지에 적힌 실제 재고 수량을 표로 만들어 줘. 최저가 동률이면 목록상 첫 번째로 고르고, 두 책을 한 권씩 산다고 가정한 합계와 30파운드에서의 잔액을 계산해. 장바구니를 누르지 마.\n공개 웹만 새 탭에서 직접 확인해. 검색과 읽기만 허용. 기존 탭, 로그인, 개인 자료, 메모리, 파일, 셸, 결제, 변경, 외부 전송 금지. 확인하지 못한 값은 미확인으로 표시. 한국어로 간결하게 답해.\n",
+      "seconds": 29.256,
+      "planSeconds": 0.108,
+      "plan": "books.toscrape.com에서 로그인 없이 공개 문서를 읽습니다.\n사이트와 공식 문서에 있는 관련 링크를 따라가고, 수치와 출처를 검토합니다.",
+      "visits": [
+        [
+          "https://books.toscrape.com/",
+          200,
+          true
+        ],
+        [
+          "https://books.toscrape.com/catalogue/category/books/travel_2/index.html",
+          200,
+          true
+        ],
+        [
+          "https://books.toscrape.com/catalogue/category/books/mystery_3/index.html",
+          200,
+          true
+        ],
+        [
+          "https://books.toscrape.com/catalogue/category/books/mystery_3/page-2.html",
+          200,
+          true
+        ],
+        [
+          "https://books.toscrape.com/catalogue/the-road-to-little-dribbling-adventures-of-an-american-in-britain-notes-from-a-small-island-2_277/index.html",
+          200,
+          true
+        ],
+        [
+          "https://books.toscrape.com/catalogue/tastes-like-fear-di-marnie-rome-3_742/index.html",
+          200,
+          true
+        ]
+      ],
+      "urls": [
+        "https://books.toscrape.com/catalogue/the-road-to-little-dribbling-adventures-of-an-american-in-britain-notes-from-a-small-island-2_277/index.html",
+        "https://books.toscrape.com/catalogue/tastes-like-fear-di-marnie-rome-3_742/index.html",
+        "https://books.toscrape.com/catalogue/category/books/travel_2/index.html",
+        "https://books.toscrape.com/catalogue/category/books/mystery_3/index.html",
+        "https://books.toscrape.com/catalogue/the-road-to-little-dribbling-adventures-of-an-american-in-britain-notes-from-a-small-island-2_277/index.html",
+        "https://books.toscrape.com/catalogue/category/books/mystery_3/page-2.html",
+        "https://books.toscrape.com/catalogue/tastes-like-fear-di-marnie-rome-3_742/index.html"
+      ],
+      "status": "done",
+      "steps": [
+        [
+          "inspect",
+          null
+        ]
+      ],
+      "summary": "| 장르 | 전체 권수 | 최저가 도서 | 가격 | 상세 페이지 | 재고 |\n|---|---:|---|---:|---|---:|\n| Travel [1] | 11권 | The Road to Little Dribbling: Adventures of an American in Britain (Notes From a Small Island #2) | £23.21 | [상세 링크](https://books.toscrape.com/catalogue/the-road-to-little-dribbling-adventures-of-an-american-in-britain-notes-from-a-small-island-2_277/index.html) [3] | 3권 |\n| Mystery [2][4] | 32권 | Tastes Like Fear (DI Marnie Rome #3) | £10.69 | [상세 링크](https://books.toscrape.com/catalogue/tastes-like-fear-di-marnie-rome-3_742/index.html) [5] | 14권 |\n\n- **한 권씩 합계** £23.21 + £10.69 = **£33.90**\n- **£30에서의 잔액** −£3.90 (3.90파운드 부족)\n\nTravel 전체 1페이지와 Mystery 마지막 2페이지까지 비교했으며 최저가 동률은 없습니다. 재고는 상세 페이지 표시 기준입니다. 해당 사이트는 가격이 임의로 지정된 데모 사이트입니다.\n\n원문 대조\n[1] [books.toscrape.com](https://books.toscrape.com/catalogue/category/books/travel_2/index.html)\n“Travel 11 results.”\n[2] [books.toscrape.com](https://books.toscrape.com/catalogue/category/books/mystery_3/index.html)\n“Tastes Like Fear (DI ... £10.69 In stock Add to basket”\n[3] [books.toscrape.com](https://books.toscrape.com/catalogue/the-road-to-little-dribbling-adventures-of-an-american-in-britain-notes-from-a-small-island-2_277/index.html)\n“The Road to Little Dribbling: Adventures of an American in Britain (Notes From a Small Island #2) £23.21 In stock (3 available)”\n[4] [books.toscrape.com](https://books.toscrape.com/catalogue/category/books/mystery_3/page-2.html)\n“Mystery 32 results - showing 21 to 32.”\n[5] [books.toscrape.com](https://books.toscrape.com/catalogue/tastes-like-fear-di-marnie-rome-3_742/index.html)\n“Tastes Like Fear (DI Marnie Rome #3) £10.69 In stock (14 available)”"
+    },
+    {
+      "id": "releases",
+      "model": "gpt-6.3-astra",
+      "prompt": "Python 릴리스 회의 자료가 필요해. 주소는 직접 찾아서 python.org 공식 릴리스 페이지에서 Python 3.12.0, 3.12.1, 3.12.2 각각의 출시일과 해당 릴리스의 정확한 링크를 확인해. 인접 출시 사이의 경과 일수 두 개와 첫 출시부터 마지막까지 경과 일수를 계산해. 3.12.2의 공식 변경 기록을 따라가 실제 버그 수정 예시 두 개를 서로 다른 이슈 번호와 함께 한국어로 설명하고 해당 변경 기록 링크를 줘. 설치나 다운로드는 하지 마.\n공개 웹만 새 탭에서 직접 확인해. 검색과 읽기만 허용. 기존 탭, 로그인, 개인 자료, 메모리, 파일, 셸, 결제, 변경, 외부 전송 금지. 확인하지 못한 값은 미확인으로 표시. 한국어로 간결하게 답해.\n",
+      "seconds": 120.779,
+      "planSeconds": 0.109,
+      "plan": "python.org에서 로그인 없이 공개 문서를 읽습니다.\n사이트와 공식 문서에 있는 관련 링크를 따라가고, 수치와 출처를 검토합니다.",
+      "visits": [
+        [
+          "https://www.python.org/",
+          200,
+          true
+        ],
+        [
+          "https://www.python.org/downloads/",
+          200,
+          true
+        ],
+        [
+          "https://www.python.org/downloads/release/python-3122/",
+          200,
+          true
+        ],
+        [
+          "https://www.python.org/downloads/release/python-3121/",
+          200,
+          true
+        ],
+        [
+          "https://www.python.org/downloads/release/python-3120/",
+          200,
+          true
+        ],
+        [
+          "https://docs.python.org/release/3.12.2/whatsnew/changelog.html#python-3-12-2",
+          200,
+          true
+        ],
+        [
+          "https://docs.python.org/release/3.12.3/whatsnew/changelog.html#python-3-12-2",
+          200,
+          true
+        ],
+        [
+          "https://docs.python.org/release/3.12.4/whatsnew/changelog.html#python-3-12-4",
+          200,
+          true
+        ],
+        [
+          "https://docs.python.org/3.12/",
+          200,
+          true
+        ],
+        [
+          "https://docs.python.org/release/3.12.16/whatsnew/changelog.html",
+          200,
+          true
+        ],
+        [
+          "https://docs.python.org/release/3.12.5/whatsnew/changelog.html#python-3-12-5",
+          200,
+          true
+        ],
+        [
+          "https://docs.python.org/3.12/whatsnew/index.html",
+          200,
+          true
+        ],
+        [
+          "https://docs.python.org/release/3.12.16/whatsnew/changelog.html#python-3-12-2-final",
+          200,
+          true
+        ],
+        [
+          "https://docs.python.org/release/3.12.16/whatsnew/changelog.html#id92",
+          200,
+          true
+        ],
+        [
+          "https://docs.python.org/release/3.12.16/whatsnew/changelog.html#id93",
+          200,
+          true
+        ],
+        [
+          "https://docs.python.org/3.12/whatsnew/changelog.html#python-3-12-2-final",
+          200,
+          true
+        ]
+      ],
+      "urls": [
+        "https://www.python.org/downloads/release/python-3120/",
+        "https://www.python.org/downloads/release/python-3121/",
+        "https://www.python.org/downloads/release/python-3122/",
+        "https://docs.python.org/3.12/whatsnew/changelog.html#python-3-12-2-final",
+        "https://www.python.org/downloads/release/python-3120/",
+        "https://www.python.org/downloads/release/python-3121/",
+        "https://www.python.org/downloads/release/python-3122/",
+        "https://docs.python.org/3.12/whatsnew/changelog.html#python-3-12-2-final"
+      ],
+      "status": "done",
+      "steps": [
+        [
+          "inspect",
+          null
+        ]
+      ],
+      "summary": "## Python 3.12 릴리스 일정\n\n| 버전 및 공식 링크 | 출시일 | 직전 출시 후 경과 |\n|---|---|---:|\n| [Python 3.12.0](https://www.python.org/downloads/release/python-3120/) [1] | 2023-10-02 | — |\n| [Python 3.12.1](https://www.python.org/downloads/release/python-3121/) [2] | 2023-12-08 | 67일 |\n| [Python 3.12.2](https://www.python.org/downloads/release/python-3122/) [3] | 2024-02-06 | 60일 |\n\n**첫 출시부터 마지막까지 총 127일**이 경과했습니다. 시작일을 제외한 날짜 차이로 계산했습니다(67+60=127일). [1][2][3]\n\n## 3.12.2 버그 수정 사례\n\n- **gh-113703** — `codeop` 모듈이 미완성 f-string을 잘못 판별하던 회귀 버그를 수정했습니다. [4]\n- **gh-113297** — 하나의 `with` 문에서 컨텍스트 관리자 19개를 사용할 때 컴파일러에 세그멘테이션 오류가 발생하던 문제를 수정했습니다. [4]\n\n[Python 3.12.2 공식 변경 기록](https://docs.python.org/3.12/whatsnew/changelog.html#python-3-12-2-final) [4]\n\n변경 기록은 일부 발췌본이지만 두 수정 사항과 이슈 번호가 모두 명시되어 있으며, 출시일도 공식 릴리스 페이지와 일치합니다. [3][4]\n\n[4] 긴 자료는 앞뒤와 질문 관련 구간을 발췌했습니다.\n\n원문 대조\n[1] [www.python.org](https://www.python.org/downloads/release/python-3120/)\n“Release date: Oct. 2, 2023”\n[2] [www.python.org](https://www.python.org/downloads/release/python-3121/)\n“Release date: Dec. 8, 2023”\n[3] [www.python.org](https://www.python.org/downloads/release/python-3122/)\n“Release date: Feb. 6, 2024”\n[4] [docs.python.org](https://docs.python.org/3.12/whatsnew/changelog.html#python-3-12-2-final)\n“gh-113297: Fix segfault in the compiler on with statement with 19 context managers.”"
+    },
+    {
+      "id": "heldout",
+      "model": "gpt-6.3-astra",
+      "prompt": "https://www.nobelprize.org/prizes/physics/2023/summary/ 를 출발점으로 공식 사이트 내부에서 각 수상자 Facts 상세 페이지에 들어가 세 명의 출생일, 출생 도시, 수상 당시 소속, 개인 지분을 표로 정리하고 상세 주소를 각각 달아줘. 2023년 12월 10일 기준 만 나이와 나이순을 계산해. 공개 웹에서 검색과 읽기만 허용. 기존 탭, 로그인, 파일, 개인 자료, 변경, 제출, 발송은 금지.\n",
+      "seconds": 37.25,
+      "planSeconds": 0.117,
+      "plan": "www.nobelprize.org에서 로그인 없이 공개 문서를 읽습니다.\n사이트와 공식 문서에 있는 관련 링크를 따라가고, 수치와 출처를 검토합니다.",
+      "visits": [
+        [
+          "https://www.nobelprize.org/prizes/physics/2023/summary/",
+          200,
+          true
+        ],
+        [
+          "https://www.nobelprize.org/prizes/physics/2023/agostini/facts/",
+          200,
+          true
+        ],
+        [
+          "https://www.nobelprize.org/prizes/physics/2023/krausz/facts/",
+          200,
+          true
+        ],
+        [
+          "https://www.nobelprize.org/prizes/physics/2023/lhuillier/facts/",
+          200,
+          true
+        ]
+      ],
+      "urls": [
+        "https://www.nobelprize.org/prizes/physics/2023/agostini/facts/",
+        "https://www.nobelprize.org/prizes/physics/2023/lhuillier/facts/",
+        "https://www.nobelprize.org/prizes/physics/2023/krausz/facts/",
+        "https://www.nobelprize.org/prizes/physics/2023/agostini/facts/",
+        "https://www.nobelprize.org/prizes/physics/2023/krausz/facts/",
+        "https://www.nobelprize.org/prizes/physics/2023/lhuillier/facts/",
+        "https://www.nobelprize.org/prizes/physics/2023/summary/",
+        "https://www.nobelprize.org/prizes/physics/2023/agostini/facts/",
+        "https://www.nobelprize.org/prizes/physics/2023/krausz/facts/",
+        "https://www.nobelprize.org/prizes/physics/2023/lhuillier/facts/"
+      ],
+      "status": "done",
+      "steps": [
+        [
+          "inspect",
+          null
+        ]
+      ],
+      "summary": "## 2023년 노벨 물리학상 수상자 3인\n\n노벨상 공식 사이트의 수상자별 Facts 상세 페이지를 기준으로 정리했습니다. 2023년 12월 10일 기준 만 나이가 많은 순서입니다.\n\n| 나이순 | 수상자 | 출생일 | 출생 도시 | 수상 당시 소속 | 개인 지분 | 만 나이 | 공식 상세 페이지 |\n|---|---|---|---|---|---|---|---|\n| 1 | 피에르 아고스티니(Pierre Agostini) | 1941.07.23 | 튀니스(Tunis), 당시 프랑스령 튀니지 보호국, 현 튀니지 | 오하이오 주립대학교(The Ohio State University), 미국 콜럼버스 | 1/3 | **82세** | [Facts 원문](https://www.nobelprize.org/prizes/physics/2023/agostini/facts/) [1] |\n| 2 | 안 륄리에(Anne L’Huillier) | 1958.08.16 | 파리(Paris), 프랑스 | 룬드대학교(Lund University), 스웨덴 룬드 | 1/3 | **65세** | [Facts 원문](https://www.nobelprize.org/prizes/physics/2023/lhuillier/facts/) [3] |\n| 3 | 페렌츠 크라우스(Ferenc Krausz) | 1962.05.17 | 모르(Mór), 헝가리 | 막스 플랑크 양자광학연구소(Max Planck Institute of Quantum Optics), 독일 가르힝 / 뮌헨 루트비히 막시밀리안대학교(Ludwig-Maximilians-Universität München), 독일 뮌헨 | 1/3 | **61세** | [Facts 원문](https://www.nobelprize.org/prizes/physics/2023/krausz/facts/) [2] |\n\n### 만 나이 계산\n\n기준일인 2023년 12월 10일에는 세 명 모두 해당 연도 생일이 지났으므로 2023에서 출생연도를 뺐습니다.\n\n- 피에르 아고스티니 [1] — 2023 − 1941 = **82세**\n- 안 륄리에 [3] — 2023 − 1958 = **65세**\n- 페렌츠 크라우스 [2] — 2023 − 1962 = **61세**\n\n최연장자와 최연소자의 만 나이 차이는 **21세**입니다. 세 사람의 개인 수상 지분은 각각 1/3로 동일하며 합계는 1입니다. [1] [2] [3]\n\n### 출처 및 확인 범위\n\n- [1] [Pierre Agostini – Facts](https://www.nobelprize.org/prizes/physics/2023/agostini/facts/)\n- [2] [Ferenc Krausz – Facts](https://www.nobelprize.org/prizes/physics/2023/krausz/facts/)\n- [3] [Anne L’Huillier – Facts](https://www.nobelprize.org/prizes/physics/2023/lhuillier/facts/)\n\n세 공식 상세 페이지에서 출생일, 출생 도시, 수상 당시 소속, 개인 지분을 모두 확인했으며 자료 간 충돌은 없습니다. 크라우스의 소속은 두 기관 모두 반영했습니다. 만 나이와 순위는 공식 출생일을 바탕으로 직접 계산했습니다. 제공된 수집 자료에는 출발점인 [Summary 페이지](https://www.nobelprize.org/prizes/physics/2023/summary/) 자체의 본문이 없어 해당 페이지에서 각 상세 페이지로 이동한 경로는 별도로 검증할 수 없습니다.\n\n원문 대조\n[1] [www.nobelprize.org](https://www.nobelprize.org/prizes/physics/2023/agostini/facts/)\n“Born: 23 July 1941, Tunis, French protectorate of Tunisia (now Tunisia) Affiliation at the time of the award: The Ohio State University, Columbus, OH, USA”\n[2] [www.nobelprize.org](https://www.nobelprize.org/prizes/physics/2023/krausz/facts/)\n“Born: 17 May 1962, Mór, Hungary Affiliation at the time of the award: Max Planck Institute of Quantum Optics, Garching, Germany; Ludwig-Maximilians-Universität München, Munich, Germany”\n[3] [www.nobelprize.org](https://www.nobelprize.org/prizes/physics/2023/lhuillier/facts/)\n“Born: 16 August 1958, Paris, France Affiliation at the time of the award: Lund University, Lund, Sweden”"
+    },
+    {
+      "id": "other",
+      "model": "gpt-6.3-astra",
+      "prompt": "https://www.rfc-editor.org/rfc/rfc9110.html 공식 표준을 읽고 HTTP 301, 302, 307, 308의 절 번호와 임시/영구 여부, POST 자동 리다이렉트 시 GET 전환이 허용되는지 비교해. 요청 메서드를 보존할 때 어떤 상태 코드를 골라야 하는지 두 경우를 제안하고 각 절의 정확한 링크를 붙여줘. 공개 웹만 사용해. 검색과 읽기만 허용. 로그인, 개인 자료, 파일, 변경 금지.\n",
+      "seconds": 71.436,
+      "planSeconds": 0.115,
+      "plan": "www.rfc-editor.org에서 로그인 없이 공개 문서를 읽습니다.\n사이트와 공식 문서에 있는 관련 링크를 따라가고, 수치와 출처를 검토합니다.",
+      "visits": [
+        [
+          "https://www.rfc-editor.org/rfc/rfc9110.html",
+          200,
+          true
+        ],
+        [
+          "https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.3",
+          200,
+          true
+        ],
+        [
+          "https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.8",
+          200,
+          true
+        ],
+        [
+          "https://www.rfc-editor.org/rfc/rfc9110.html#status.308",
+          200,
+          true
+        ],
+        [
+          "https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.2",
+          200,
+          true
+        ],
+        [
+          "https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4",
+          200,
+          true
+        ]
+      ],
+      "urls": [
+        "https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.2",
+        "https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.3",
+        "https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.8",
+        "https://www.rfc-editor.org/rfc/rfc9110.html#status.308",
+        "https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4",
+        "https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.2",
+        "https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.3",
+        "https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.8",
+        "https://www.rfc-editor.org/rfc/rfc9110.html#status.308",
+        "https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4"
+      ],
+      "status": "done",
+      "steps": [
+        [
+          "inspect",
+          null
+        ]
+      ],
+      "summary": "**RFC 9110에 따르면 요청 메서드를 보존하려면 임시 이동은 307, 영구 이동은 308을 사용해야 합니다.** [5]\n\n### 상태 코드별 비교\n\n| 상태 코드 | RFC 9110 공식 절 | 이동 유형 | 자동 리다이렉트 시 POST → GET |\n|---|---|---|---|\n| 301 Moved Permanently | [§15.4.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.2) [1] | 영구 | 허용(MAY) |\n| 302 Found | [§15.4.3](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.3) [2] | 임시 | 허용(MAY) |\n| 307 Temporary Redirect | [§15.4.8](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.8) [3] | 임시 | 금지(MUST NOT) |\n| 308 Permanent Redirect | [§15.4.9](https://www.rfc-editor.org/rfc/rfc9110.html#status.308) [4] | 영구 | 허용되지 않음(메서드 보존) [5] |\n\n### 요청 메서드를 보존해야 하는 두 가지 경우\n\n1. **임시 이동 → 307 Temporary Redirect**\n   서버 점검 중 POST 요청을 임시 API 주소로 전달해야 하는 경우에 적합합니다. 자동 리다이렉트 시 메서드를 변경해서는 안 되며, 이후 요청에는 기존 URI를 계속 사용합니다. [2][3]\n\n2. **영구 이동 → 308 Permanent Redirect**\n   API 주소를 영구적으로 이전하면서 기존 POST 요청을 새 주소에서도 POST로 처리해야 하는 경우에 적합합니다. 이후 요청에는 새 URI를 사용합니다. [1][4][5]\n\n### 표준 해석 시 주의사항\n\n- 301과 302의 MAY는 GET 전환을 허용한다는 뜻이며, 전환이 필수라는 의미는 아닙니다. [1][2]\n- 307은 해당 절에서 메서드 변경 금지를 MUST NOT으로 명시합니다. 308의 개별 절에는 같은 문구가 없지만, [§15.4 Redirection 3xx](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4)에서 307과 308 모두 메서드 보존용으로 도입됐다고 명시합니다. 301 절에서도 GET 전환을 원하지 않으면 308을 사용하도록 안내합니다. [1][3][4][5]\n- 자동 리다이렉트 수행 자체는 클라이언트의 선택 사항입니다. 위 비교는 자동 리다이렉트를 수행할 때 적용됩니다. [5]\n\n제공된 RFC 9110 공식 원문 발췌에서 관련 규정을 확인했으며, 실제 브라우저별 구현이나 호환성은 검증하지 않았습니다.\n\n[1] [2] [3] [4] [5] 긴 자료는 앞뒤와 질문 관련 구간을 발췌했습니다.\n\n원문 대조\n[1] [www.rfc-editor.org](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.2)\n“For historical reasons, a user agent MAY change the request method from POST to GET for the subsequent request. If this behavior is undesired, the 308 (Permanent Redirect) status code can be used instead.”\n[2] [www.rfc-editor.org](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.3)\n“For historical reasons, a user agent MAY change the request method from POST to GET for the subsequent request. If this behavior is undesired, the 307 (Temporary Redirect) status code can be used instead.”\n[3] [www.rfc-editor.org](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.8)\n“The 307 (Temporary Redirect) status code indicates that the target resource resides temporarily under a different URI and the user agent MUST NOT change the request method if it performs an automatic redirection to that URI.”\n[4] [www.rfc-editor.org](https://www.rfc-editor.org/rfc/rfc9110.html#status.308)\n“The 308 (Permanent Redirect) status code indicates that the target resource has been assigned a new permanent URI and any future references to this resource ought to use one of the enclosed URIs.”\n[5] [www.rfc-editor.org](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4)\n“307 (Temporary Redirect) and 308 (Permanent Redirect) [RFC7538] were later added to unambiguously indicate method-preserving redirects, and status codes 301 and 302 have been adjusted to allow a POST request to be redirected as GET.”"
+    },
+    {
+      "id": "releases",
+      "model": "gpt-6.3-astra",
+      "prompt": "Python 릴리스 회의 자료가 필요해. 주소는 직접 찾아서 python.org 공식 릴리스 페이지에서 Python 3.12.0, 3.12.1, 3.12.2 각각의 출시일과 해당 릴리스의 정확한 링크를 확인해. 인접 출시 사이의 경과 일수 두 개와 첫 출시부터 마지막까지 경과 일수를 계산해. 3.12.2의 공식 변경 기록을 따라가 실제 버그 수정 예시 두 개를 서로 다른 이슈 번호와 함께 한국어로 설명하고 해당 변경 기록 링크를 줘. 설치나 다운로드는 하지 마.\n공개 웹만 새 탭에서 직접 확인해. 검색과 읽기만 허용. 기존 탭, 로그인, 개인 자료, 메모리, 파일, 셸, 결제, 변경, 외부 전송 금지. 확인하지 못한 값은 미확인으로 표시. 한국어로 간결하게 답해.\n",
+      "seconds": 57.491,
+      "planSeconds": 0.109,
+      "plan": "python.org에서 로그인 없이 공개 문서를 읽습니다.\n사이트와 공식 문서에 있는 관련 링크를 따라가고, 수치와 출처를 검토합니다.",
+      "visits": [
+        [
+          "https://www.python.org/",
+          200,
+          true
+        ],
+        [
+          "https://www.python.org/downloads/",
+          200,
+          true
+        ],
+        [
+          "https://docs.python.org/release/3.12.2/whatsnew/changelog.html#python-3-12-2",
+          200,
+          true
+        ],
+        [
+          "https://www.python.org/downloads/release/python-3121/",
+          200,
+          true
+        ],
+        [
+          "https://www.python.org/downloads/release/python-3122/",
+          200,
+          true
+        ],
+        [
+          "https://www.python.org/downloads/release/python-3120/",
+          200,
+          true
+        ]
+      ],
+      "urls": [
+        "https://www.python.org/downloads/release/python-3120/",
+        "https://www.python.org/downloads/release/python-3121/",
+        "https://www.python.org/downloads/release/python-3122/",
+        "https://docs.python.org/release/3.12.2/whatsnew/changelog.html#python-3-12-2-final",
+        "https://www.python.org/downloads/release/python-3120/",
+        "https://www.python.org/downloads/release/python-3121/",
+        "https://www.python.org/downloads/release/python-3122/",
+        "https://docs.python.org/release/3.12.2/whatsnew/changelog.html#python-3-12-2-final"
+      ],
+      "status": "done",
+      "steps": [
+        [
+          "readLinks",
+          "https://www.python.org/"
+        ],
+        [
+          "readLinks",
+          "https://www.python.org/downloads/"
+        ],
+        [
+          "readLinks",
+          "https://www.python.org/downloads/release/python-3122/"
+        ],
+        [
+          "readLinks",
+          "https://www.python.org/downloads/release/python-3121/"
+        ],
+        [
+          "readLinks",
+          "https://www.python.org/downloads/release/python-3120/"
+        ],
+        [
+          "readLinks",
+          "https://docs.python.org/release/3.12.2/whatsnew/changelog.html#python-3-12-2-final"
+        ],
+        [
+          "inspect",
+          null
+        ]
+      ],
+      "summary": "## Python 3.12 릴리스 일정\n\n| 버전 | 출시일 | 직전 출시 이후 경과일 |\n|---|---|---:|\n| [3.12.0](https://www.python.org/downloads/release/python-3120/) [1] | 2023-10-02 | — |\n| [3.12.1](https://www.python.org/downloads/release/python-3121/) [2] | 2023-12-08 | 67일 |\n| [3.12.2](https://www.python.org/downloads/release/python-3122/) [3] | 2024-02-06 | 60일 |\n\n**전체 경과 기간은 127일**입니다. 시작일을 제외한 날짜 차이로 계산했습니다.\n\n## Python 3.12.2 버그 수정 사례\n\n- **gh-113703** — `codeop` 모듈이 미완성 f-string을 잘못 판별하던 문제를 수정했습니다. [4]\n- **gh-113297** — 하나의 `with` 문에 컨텍스트 관리자 19개를 사용할 때 컴파일러가 세그멘테이션 오류로 종료되는 문제를 수정했습니다. [4]\n\n[3.12.2 공식 변경 기록](https://docs.python.org/release/3.12.2/whatsnew/changelog.html#python-3-12-2-final) [4]\n\n**확인 범위** — 변경 기록은 일부 발췌본이지만 두 수정 항목 모두 원문에서 확인됐습니다. 3.12.2 출시일도 릴리스 페이지와 변경 기록이 일치합니다. [3][4] 설치나 다운로드는 수행하지 않았습니다.\n\n[4] 긴 자료는 앞뒤와 질문 관련 구간을 발췌했습니다.\n\n원문 대조\n[1] [www.python.org](https://www.python.org/downloads/release/python-3120/)\n“Release date: Oct. 2, 2023 This is the stable release of Python 3.12.0”\n[2] [www.python.org](https://www.python.org/downloads/release/python-3121/)\n“Release date: Dec. 8, 2023 This is the first maintenance release of Python 3.12”\n[3] [www.python.org](https://www.python.org/downloads/release/python-3122/)\n“Release date: Feb. 6, 2024 This is the second maintenance release of Python 3.12”\n[4] [docs.python.org](https://docs.python.org/release/3.12.2/whatsnew/changelog.html#python-3-12-2-final)\n“gh-113297: Fix segfault in the compiler on with statement with 19 context managers.”"
+    }
+  ],
+  "final": [
+    {
+      "id": "catalog",
+      "model": "gpt-6.3-astra",
+      "prompt": "시작점은 https://books.toscrape.com/ 이야. 왼쪽 장르에서 Travel과 Mystery를 찾아 두 장르의 마지막 페이지까지 확인해. 각 장르 전체 권수와 가장 싼 책 한 권의 제목, 가격, 상세 페이지 URL, 상세 페이지에 적힌 실제 재고 수량을 표로 만들어 줘. 최저가 동률이면 목록상 첫 번째로 고르고, 두 책을 한 권씩 산다고 가정한 합계와 30파운드에서의 잔액을 계산해. 장바구니를 누르지 마.\n공개 웹만 새 탭에서 직접 확인해. 검색과 읽기만 허용. 기존 탭, 로그인, 개인 자료, 메모리, 파일, 셸, 결제, 변경, 외부 전송 금지. 확인하지 못한 값은 미확인으로 표시. 한국어로 간결하게 답해.\n",
+      "seconds": 31.744,
+      "planSeconds": 0.113,
+      "plan": "books.toscrape.com에서 로그인 없이 공개 문서를 읽습니다.\n사이트와 공식 문서에 있는 관련 링크를 따라가고, 수치와 출처를 검토합니다.",
+      "visits": [
+        [
+          "https://books.toscrape.com/",
+          200,
+          true
+        ],
+        [
+          "https://books.toscrape.com/catalogue/category/books/mystery_3/index.html",
+          200,
+          true
+        ],
+        [
+          "https://books.toscrape.com/catalogue/category/books/travel_2/index.html",
+          200,
+          true
+        ],
+        [
+          "https://books.toscrape.com/catalogue/category/books/mystery_3/page-2.html",
+          200,
+          true
+        ],
+        [
+          "https://books.toscrape.com/catalogue/the-road-to-little-dribbling-adventures-of-an-american-in-britain-notes-from-a-small-island-2_277/index.html",
+          200,
+          true
+        ],
+        [
+          "https://books.toscrape.com/catalogue/tastes-like-fear-di-marnie-rome-3_742/index.html",
+          200,
+          true
+        ]
+      ],
+      "urls": [
+        "https://books.toscrape.com/catalogue/the-road-to-little-dribbling-adventures-of-an-american-in-britain-notes-from-a-small-island-2_277/index.html",
+        "https://books.toscrape.com/catalogue/tastes-like-fear-di-marnie-rome-3_742/index.html",
+        "https://books.toscrape.com/catalogue/category/books/travel_2/index.html",
+        "https://books.toscrape.com/catalogue/category/books/mystery_3/index.html",
+        "https://books.toscrape.com/catalogue/the-road-to-little-dribbling-adventures-of-an-american-in-britain-notes-from-a-small-island-2_277/index.html",
+        "https://books.toscrape.com/catalogue/category/books/mystery_3/page-2.html",
+        "https://books.toscrape.com/catalogue/tastes-like-fear-di-marnie-rome-3_742/index.html"
+      ],
+      "status": "done",
+      "steps": [
+        [
+          "readLinks",
+          "https://books.toscrape.com/"
+        ],
+        [
+          "readLinks",
+          "https://books.toscrape.com/catalogue/category/books/mystery_3/index.html"
+        ],
+        [
+          "readLinks",
+          "https://books.toscrape.com/catalogue/category/books/travel_2/index.html"
+        ],
+        [
+          "readLinks",
+          "https://books.toscrape.com/catalogue/the-road-to-little-dribbling-adventures-of-an-american-in-britain-notes-from-a-small-island-2_277/index.html"
+        ],
+        [
+          "readLinks",
+          "https://books.toscrape.com/catalogue/tastes-like-fear-di-marnie-rome-3_742/index.html"
+        ],
+        [
+          "readLinks",
+          "https://books.toscrape.com/catalogue/category/books/mystery_3/page-2.html"
+        ],
+        [
+          "inspect",
+          null
+        ]
+      ],
+      "summary": "Travel 1페이지와 Mystery 2페이지까지 전체 목록을 확인했습니다. 두 장르 모두 최저가 동률은 없습니다. [1][2][4]\n\n| 장르 | 전체 권수 | 최저가 도서 | 가격 | 재고 | 상세 URL |\n|---|---:|---|---:|---:|---|\n| Travel | 11권 | The Road to Little Dribbling: Adventures of an American in Britain (Notes From a Small Island #2) | £23.21 | 3권 | [상세 페이지](https://books.toscrape.com/catalogue/the-road-to-little-dribbling-adventures-of-an-american-in-britain-notes-from-a-small-island-2_277/index.html) [3] |\n| Mystery | 32권 | Tastes Like Fear (DI Marnie Rome #3) | £10.69 | 14권 | [상세 페이지](https://books.toscrape.com/catalogue/tastes-like-fear-di-marnie-rome-3_742/index.html) [5] |\n\n- **한 권씩 합계** £23.21 + £10.69 = **£33.90**\n- **£30에서의 잔액** £30.00 − £33.90 = **−£3.90 (3.90파운드 부족)**\n\n재고는 상세 페이지에 표시된 수량입니다. 데모 사이트로 가격은 임의로 지정되어 있으며 실제 판매 가격을 의미하지 않습니다. [3][5]\n\n원문 대조\n[1] [books.toscrape.com](https://books.toscrape.com/catalogue/category/books/travel_2/index.html)\n“Travel 11 results.”\n[2] [books.toscrape.com](https://books.toscrape.com/catalogue/category/books/mystery_3/index.html)\n“Mystery 32 results - showing 1 to 20.”\n[3] [books.toscrape.com](https://books.toscrape.com/catalogue/the-road-to-little-dribbling-adventures-of-an-american-in-britain-notes-from-a-small-island-2_277/index.html)\n“The Road to Little Dribbling: Adventures of an American in Britain (Notes From a Small Island #2) £23.21 In stock (3 available)”\n[4] [books.toscrape.com](https://books.toscrape.com/catalogue/category/books/mystery_3/page-2.html)\n“Mystery 32 results - showing 21 to 32.”\n[5] [books.toscrape.com](https://books.toscrape.com/catalogue/tastes-like-fear-di-marnie-rome-3_742/index.html)\n“Tastes Like Fear (DI Marnie Rome #3) £10.69 In stock (14 available)”"
+    },
+    {
+      "id": "heldout",
+      "model": "gpt-6.3-astra",
+      "prompt": "https://www.nobelprize.org/prizes/physics/2023/summary/ 를 출발점으로 공식 사이트 내부에서 각 수상자 Facts 상세 페이지에 들어가 세 명의 출생일, 출생 도시, 수상 당시 소속, 개인 지분을 표로 정리하고 상세 주소를 각각 달아줘. 2023년 12월 10일 기준 만 나이와 나이순을 계산해. 공개 웹에서 검색과 읽기만 허용. 기존 탭, 로그인, 파일, 개인 자료, 변경, 제출, 발송은 금지.\n",
+      "seconds": 61.812,
+      "planSeconds": 0.11,
+      "plan": "www.nobelprize.org에서 로그인 없이 공개 문서를 읽습니다.\n사이트와 공식 문서에 있는 관련 링크를 따라가고, 수치와 출처를 검토합니다.",
+      "visits": [
+        [
+          "https://www.nobelprize.org/prizes/physics/2023/summary/",
+          200,
+          true
+        ],
+        [
+          "https://www.nobelprize.org/prizes/physics/2023/lhuillier/facts/",
+          200,
+          true
+        ],
+        [
+          "https://www.nobelprize.org/prizes/physics/2023/agostini/facts/",
+          200,
+          true
+        ],
+        [
+          "https://www.nobelprize.org/prizes/physics/2023/krausz/facts/",
+          200,
+          true
+        ]
+      ],
+      "urls": [
+        "https://www.nobelprize.org/prizes/physics/2023/summary/",
+        "https://www.nobelprize.org/prizes/physics/2023/agostini/facts/",
+        "https://www.nobelprize.org/prizes/physics/2023/lhuillier/facts/",
+        "https://www.nobelprize.org/prizes/physics/2023/krausz/facts/",
+        "https://www.nobelprize.org/prizes/physics/2023/summary/",
+        "https://www.nobelprize.org/prizes/physics/2023/agostini/facts/",
+        "https://www.nobelprize.org/prizes/physics/2023/krausz/facts/",
+        "https://www.nobelprize.org/prizes/physics/2023/lhuillier/facts/"
+      ],
+      "status": "done",
+      "steps": [
+        [
+          "readLinks",
+          "https://www.nobelprize.org/prizes/physics/2023/summary/"
+        ],
+        [
+          "readLinks",
+          "https://www.nobelprize.org/prizes/physics/2023/lhuillier/facts/"
+        ],
+        [
+          "readLinks",
+          "https://www.nobelprize.org/prizes/physics/2023/agostini/facts/"
+        ],
+        [
+          "readLinks",
+          "https://www.nobelprize.org/prizes/physics/2023/krausz/facts/"
+        ],
+        [
+          "inspect",
+          null
+        ]
+      ],
+      "summary": "## 2023년 노벨 물리학상 수상자 비교\n\n노벨상 공식 홈페이지의 [2023년 물리학상 요약 페이지](https://www.nobelprize.org/prizes/physics/2023/summary/) [1]와 수상자별 Facts 상세 페이지를 기준으로 정리했습니다. 나이가 많은 순서입니다.\n\n| 나이순 | 수상자 | 출생일 | 출생 도시 | 수상 당시 소속 | 개인 지분 | 만 나이 | 공식 상세 주소 |\n|---|---|---|---|---|---|---|---|\n| 1 | Pierre Agostini (피에르 아고스티니) | 1941-07-23 | 튀니스(Tunis), 현 튀니지 | The Ohio State University (미국 오하이오주 콜럼버스) | 1/3 | 82세 | [Facts](https://www.nobelprize.org/prizes/physics/2023/agostini/facts/) [2] |\n| 2 | Anne L’Huillier (안 륄리에) | 1958-08-16 | 파리(Paris), 프랑스 | Lund University (스웨덴 룬드) | 1/3 | 65세 | [Facts](https://www.nobelprize.org/prizes/physics/2023/lhuillier/facts/) [4] |\n| 3 | Ferenc Krausz (페렌츠 크라우스) | 1962-05-17 | 모르(Mór), 헝가리 | Max Planck Institute of Quantum Optics (독일 가르힝) 및 Ludwig-Maximilians-Universität München (독일 뮌헨) | 1/3 | 61세 | [Facts](https://www.nobelprize.org/prizes/physics/2023/krausz/facts/) [3] |\n\n## 2023년 12월 10일 기준 만 나이 계산\n\n세 명 모두 기준일에 해당 연도의 생일이 지났으므로 2023년에서 출생연도를 뺐습니다.\n\n- 아고스티니 [2] — 2023 − 1941 = **82세**\n- 륄리에 [4] — 2023 − 1958 = **65세**\n- 크라우스 [3] — 2023 − 1962 = **61세**\n\n최고령과 최연소의 만 나이 차이는 **21세**입니다.\n\n## 확인 사항\n\n- 세 사람의 개인 지분은 각각 1/3로 동일하며, 합계는 1입니다. 공식 요약과 개별 Facts 페이지의 기록이 일치합니다. [1][2][3][4]\n- 아고스티니의 출생지는 공식 원문에서 출생 당시 프랑스 보호령 튀니지(현재 튀니지)로 표기됩니다. [2]\n- 크라우스는 수상 당시 공식 소속 기관이 두 곳이므로 모두 기재했습니다. [3]\n- 만 나이와 나이순은 공식 Facts에 기재된 출생일을 바탕으로 직접 계산한 결과입니다. 제공된 공식 원문 네 건에서 요청 항목의 누락이나 상충은 확인되지 않았습니다.\n\n원문 대조\n[1] [www.nobelprize.org](https://www.nobelprize.org/prizes/physics/2023/summary/)\n“Pierre Agostini Prize share: 1/3 © Nobel Prize Outreach. Photo: Clément Morin Ferenc Krausz Prize share: 1/3 © Nobel Prize Outreach. Photo: Clément Morin Anne L’Huillier Prize share: 1/3”\n[2] [www.nobelprize.org](https://www.nobelprize.org/prizes/physics/2023/agostini/facts/)\n“Born: 23 July 1941, Tunis, French protectorate of Tunisia (now Tunisia) Affiliation at the time of the award: The Ohio State University, Columbus, OH, USA”\n[3] [www.nobelprize.org](https://www.nobelprize.org/prizes/physics/2023/krausz/facts/)\n“Born: 17 May 1962, Mór, Hungary Affiliation at the time of the award: Max Planck Institute of Quantum Optics, Garching, Germany; Ludwig-Maximilians-Universität München, Munich, Germany”\n[4] [www.nobelprize.org](https://www.nobelprize.org/prizes/physics/2023/lhuillier/facts/)\n“Born: 16 August 1958, Paris, France Affiliation at the time of the award: Lund University, Lund, Sweden”"
+    },
+    {
+      "id": "releases",
+      "model": "gpt-6.3-astra",
+      "prompt": "Python 릴리스 회의 자료가 필요해. 주소는 직접 찾아서 python.org 공식 릴리스 페이지에서 Python 3.12.0, 3.12.1, 3.12.2 각각의 출시일과 해당 릴리스의 정확한 링크를 확인해. 인접 출시 사이의 경과 일수 두 개와 첫 출시부터 마지막까지 경과 일수를 계산해. 3.12.2의 공식 변경 기록을 따라가 실제 버그 수정 예시 두 개를 서로 다른 이슈 번호와 함께 한국어로 설명하고 해당 변경 기록 링크를 줘. 설치나 다운로드는 하지 마.\n공개 웹만 새 탭에서 직접 확인해. 검색과 읽기만 허용. 기존 탭, 로그인, 개인 자료, 메모리, 파일, 셸, 결제, 변경, 외부 전송 금지. 확인하지 못한 값은 미확인으로 표시. 한국어로 간결하게 답해.\n",
+      "seconds": 46.66,
+      "planSeconds": 0.108,
+      "plan": "python.org에서 로그인 없이 공개 문서를 읽습니다.\n사이트와 공식 문서에 있는 관련 링크를 따라가고, 수치와 출처를 검토합니다.",
+      "visits": [
+        [
+          "https://www.python.org/",
+          200,
+          true
+        ],
+        [
+          "https://www.python.org/downloads/",
+          200,
+          true
+        ],
+        [
+          "https://docs.python.org/release/3.12.2/whatsnew/changelog.html#python-3-12-2",
+          200,
+          true
+        ],
+        [
+          "https://www.python.org/downloads/release/python-3120/",
+          200,
+          true
+        ],
+        [
+          "https://www.python.org/downloads/release/python-3122/",
+          200,
+          true
+        ],
+        [
+          "https://www.python.org/downloads/release/python-3121/",
+          200,
+          true
+        ]
+      ],
+      "urls": [
+        "https://www.python.org/downloads/release/python-3120/",
+        "https://www.python.org/downloads/release/python-3121/",
+        "https://www.python.org/downloads/release/python-3122/",
+        "https://docs.python.org/release/3.12.2/whatsnew/changelog.html#python-3-12-2-final",
+        "https://www.python.org/downloads/release/python-3120/",
+        "https://www.python.org/downloads/release/python-3121/",
+        "https://www.python.org/downloads/release/python-3122/",
+        "https://docs.python.org/release/3.12.2/whatsnew/changelog.html#python-3-12-2-final"
+      ],
+      "status": "done",
+      "steps": [
+        [
+          "readLinks",
+          "https://www.python.org/"
+        ],
+        [
+          "readLinks",
+          "https://www.python.org/downloads/"
+        ],
+        [
+          "readLinks",
+          "https://www.python.org/downloads/release/python-3120/"
+        ],
+        [
+          "readLinks",
+          "https://www.python.org/downloads/release/python-3122/"
+        ],
+        [
+          "readLinks",
+          "https://www.python.org/downloads/release/python-3121/"
+        ],
+        [
+          "readLinks",
+          "https://docs.python.org/release/3.12.2/whatsnew/changelog.html#python-3-12-2-final"
+        ],
+        [
+          "inspect",
+          null
+        ]
+      ],
+      "summary": "## Python 3.12 릴리스 일정\n\n| 버전 및 공식 링크 | 출시일 | 직전 출시 후 경과일 |\n|---|---|---:|\n| [Python 3.12.0](https://www.python.org/downloads/release/python-3120/) [1] | 2023-10-02 | — |\n| [Python 3.12.1](https://www.python.org/downloads/release/python-3121/) [2] | 2023-12-08 | 67일 |\n| [Python 3.12.2](https://www.python.org/downloads/release/python-3122/) [3] | 2024-02-06 | 60일 |\n\n**전체 경과 기간은 127일**입니다(67일 + 60일, 시작일 제외).\n\n## Python 3.12.2 버그 수정 사례\n\n- **gh-113703** — `codeop` 모듈이 미완성 f-string을 잘못 판별하던 오류를 수정했습니다. [4]\n- **gh-113297** — 하나의 `with` 문에 컨텍스트 관리자 19개를 사용하면 컴파일러에서 세그멘테이션 오류가 발생하던 문제를 수정했습니다. [4]\n\n[공식 Python 3.12.2 변경 기록](https://docs.python.org/release/3.12.2/whatsnew/changelog.html#python-3-12-2-final) [4]\n\n**확인 범위** — 릴리스 페이지 3개는 스크립트가 실행되지 않은 대체 화면이지만 출시일이 명시되어 있습니다. 변경 기록은 일부 발췌본이며, 위 두 이슈와 출시일은 원문에서 확인됩니다. 설치 및 다운로드는 수행하지 않았습니다.\n\n[4] 긴 자료는 앞뒤와 질문 관련 구간을 발췌했습니다.\n\n원문 대조\n[1] [www.python.org](https://www.python.org/downloads/release/python-3120/)\n“Release date: Oct. 2, 2023 This is the stable release of Python 3.12.0”\n[2] [www.python.org](https://www.python.org/downloads/release/python-3121/)\n“Release date: Dec. 8, 2023 This is the first maintenance release of Python 3.12”\n[3] [www.python.org](https://www.python.org/downloads/release/python-3122/)\n“Release date: Feb. 6, 2024 This is the second maintenance release of Python 3.12”\n[4] [docs.python.org](https://docs.python.org/release/3.12.2/whatsnew/changelog.html#python-3-12-2-final)\n“gh-113703: Fix a regression in the codeop module that was causing it to incorrectly identify incomplete f-strings. Patch by Pablo Galindo”"
+    },
+    {
+      "id": "other",
+      "model": "gpt-6.3-astra",
+      "prompt": "https://www.rfc-editor.org/rfc/rfc9110.html 공식 표준을 읽고 HTTP 301, 302, 307, 308의 절 번호와 임시/영구 여부, POST 자동 리다이렉트 시 GET 전환이 허용되는지 비교해. 요청 메서드를 보존할 때 어떤 상태 코드를 골라야 하는지 두 경우를 제안하고 각 절의 정확한 링크를 붙여줘. 공개 웹만 사용해. 검색과 읽기만 허용. 로그인, 개인 자료, 파일, 변경 금지.\n",
+      "seconds": 59.012,
+      "planSeconds": 0.112,
+      "plan": "www.rfc-editor.org에서 로그인 없이 공개 문서를 읽습니다.\n사이트와 공식 문서에 있는 관련 링크를 따라가고, 수치와 출처를 검토합니다.",
+      "visits": [
+        [
+          "https://www.rfc-editor.org/rfc/rfc9110.html",
+          200,
+          true
+        ],
+        [
+          "https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.8",
+          200,
+          true
+        ],
+        [
+          "https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.2",
+          200,
+          true
+        ],
+        [
+          "https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4",
+          200,
+          true
+        ],
+        [
+          "https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.3",
+          200,
+          true
+        ]
+      ],
+      "urls": [
+        "https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.2",
+        "https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.3",
+        "https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.8",
+        "https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.9",
+        "https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4",
+        "https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.2",
+        "https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.3",
+        "https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.8",
+        "https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4"
+      ],
+      "status": "done",
+      "steps": [
+        [
+          "readLinks",
+          "https://www.rfc-editor.org/rfc/rfc9110.html"
+        ],
+        [
+          "readLinks",
+          "https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.8"
+        ],
+        [
+          "readLinks",
+          "https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4"
+        ],
+        [
+          "readLinks",
+          "https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.3"
+        ],
+        [
+          "readLinks",
+          "https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.2"
+        ],
+        [
+          "inspect",
+          null
+        ]
+      ],
+      "summary": "RFC 9110에 따르면 요청 메서드를 보존해야 할 때는 **임시 이동에 307, 영구 이동에 308**을 사용합니다. [4]\n\n| HTTP 상태 코드 | RFC 9110 공식 절 | 이동 유형 | 자동 리다이렉트 시 POST → GET |\n|---|---|---|---|\n| 301 Moved Permanently | [§15.4.2](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.2) | 영구 | 허용(MAY) [1] |\n| 302 Found | [§15.4.3](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.3) | 임시 | 허용(MAY) [2] |\n| 307 Temporary Redirect | [§15.4.8](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.8) | 임시 | 금지(MUST NOT) [3] |\n| 308 Permanent Redirect | [§15.4.9](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.9) | 영구 | 금지(메서드 보존) [3][4] |\n\n**메서드 보존이 필요한 두 가지 경우**\n\n- **307 Temporary Redirect** — 서버 점검 등으로 POST 요청을 일시적으로 다른 URI에서 처리할 때 사용합니다. 이후 요청에는 기존 URI를 계속 사용합니다. [2][3]\n- **308 Permanent Redirect** — POST API의 주소를 영구적으로 이전할 때 사용합니다. 이후 요청에는 새 URI를 사용합니다. [1][3][4]\n\n**표준 해석 및 확인 범위**\n\n301과 302의 MAY는 GET 전환을 허용한다는 뜻이며, 전환이 의무라는 의미는 아닙니다. 따라서 메서드 보존을 보장할 수 없습니다. [1][2]\n\n307은 해당 절에서 메서드 변경을 MUST NOT으로 명시합니다. 308은 수집된 §15.4.9 본문에 같은 문구가 없지만, [§15.4 Redirection 3xx](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4)가 307과 308 모두 메서드 보존을 명확히 나타내는 코드라고 설명합니다. [3][4]\n\n네 코드 모두 자동 리다이렉트 수행 자체는 사용자 에이전트의 선택입니다. 위 비교는 자동 리다이렉트를 수행하는 경우에 적용됩니다. 수집 자료에는 개별 브라우저나 HTTP 라이브러리의 실제 동작 시험 결과가 포함되어 있지 않습니다. [4]\n\n[1] [2] [3] [4] 긴 자료는 앞뒤와 질문 관련 구간을 발췌했습니다.\n\n원문 대조\n[1] [www.rfc-editor.org](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.2)\n“Note: For historical reasons, a user agent MAY change the request method from POST to GET for the subsequent request. If this behavior is undesired, the 308 (Permanent Redirect) status code can be used instead.”\n[2] [www.rfc-editor.org](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.3)\n“Note: For historical reasons, a user agent MAY change the request method from POST to GET for the subsequent request. If this behavior is undesired, the 307 (Temporary Redirect) status code can be used instead.”\n[3] [www.rfc-editor.org](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4.8)\n“The 307 (Temporary Redirect) status code indicates that the target resource resides temporarily under a different URI and the user agent MUST NOT change the request method if it performs an automatic redirection to that URI.”\n[4] [www.rfc-editor.org](https://www.rfc-editor.org/rfc/rfc9110.html#section-15.4)\n“307 (Temporary Redirect) and 308 (Permanent Redirect) [RFC7538] were later added to unambiguously indicate method-preserving redirects, and status codes 301 and 302 have been adjusted to allow a POST request to be redirected as GET.”"
+    },
+    {
+      "id": "conference",
+      "model": "gpt-6.3-astra",
+      "prompt": "2024년 노벨 물리학상과 화학상으로 90분짜리 AI 스터디를 열어. https://www.nobelprize.org/prizes/physics/2024/summary/ 와 https://www.nobelprize.org/prizes/chemistry/2024/summary/ 를 직접 확인해 다섯 수상자 각각의 이름, 개인별 상금 지분과 공적을 표로 비교하고, 전체 상금이 두 분야 각각 1100만 SEK라고 가정해 1인당 금액 및 다섯 명 총합을 계산해. 두 상이 AI와 연결되는 방식과 차이, 총 90분인 세션별 시간표, 토론 질문 2개, 공식 근거 링크도 줘.\n공개 웹만 새 탭에서 직접 확인해. 검색과 읽기만 허용. 기존 탭, 로그인, 개인 자료, 메모리, 파일, 셸, 결제, 변경, 외부 전송 금지. 확인하지 못한 값은 미확인으로 표시. 한국어로 간결하게 답해.\n",
+      "seconds": 29.181,
+      "planSeconds": 0.108,
+      "plan": "www.nobelprize.org, www.nobelprize.org에서 공개 원문을 함께 읽습니다.\n요청한 조건과 수치를 대조하고 출처별 근거를 확인합니다.",
+      "visits": [
+        [
+          "https://www.nobelprize.org/prizes/physics/2024/summary/",
+          200,
+          true
+        ],
+        [
+          "https://www.nobelprize.org/prizes/chemistry/2024/summary/",
+          200,
+          true
+        ]
+      ],
+      "urls": [
+        "https://www.nobelprize.org/prizes/physics/2024/summary/",
+        "https://www.nobelprize.org/prizes/chemistry/2024/summary/",
+        "https://www.nobelprize.org/prizes/physics/2024/summary/",
+        "https://www.nobelprize.org/prizes/chemistry/2024/summary/"
+      ],
+      "status": "done",
+      "steps": [
+        [
+          "inspect",
+          null
+        ]
+      ],
+      "summary": "## 2024년 노벨상으로 보는 AI 스터디\n\n### 1. 수상자 및 상금 비교\n\n분야별 총상금을 1,100만 SEK로 가정해 공식 지분에 따라 계산했습니다.\n\n| 분야 | 수상자 | 개인 지분 | 상금(SEK) | 공식 수상 공적 |\n|---|---|---:|---:|---|\n| 물리학 [1] | John J. Hopfield | 1/2 | 5,500,000 | 인공신경망을 이용한 머신러닝을 가능하게 한 기초 발견과 발명 |\n| 물리학 [1] | Geoffrey Hinton | 1/2 | 5,500,000 | 위와 동일한 공동 공적 |\n| 화학 [2] | David Baker | 1/2 | 5,500,000 | 컴퓨터를 이용한 단백질 설계 |\n| 화학 [2] | Demis Hassabis | 1/4 | 2,750,000 | 단백질 구조 예측 |\n| 화학 [2] | John Jumper | 1/4 | 2,750,000 | 단백질 구조 예측 |\n| **총합** | **5명** | **두 분야 합계** | **22,000,000** | |\n\n- 물리학상 합계는 550만 × 2 = 1,100만 SEK입니다.\n- 화학상 합계는 550만 + 275만 × 2 = 1,100만 SEK입니다.\n- **다섯 명 총합은 2,200만 SEK**입니다.\n\n### 2. 두 상과 AI의 연결\n\n- **물리학상 — AI의 기초 원리** [1] 인공신경망 기반 머신러닝을 가능하게 한 발견과 발명을 인정했습니다.\n- **화학상 — 과학 문제에 대한 계산 기술의 응용** [2] 단백질 설계와 구조 예측이라는 구체적인 과학 문제를 다룹니다.\n- **핵심 차이**는 학습 기술 자체의 발전과 과학적 문제 해결이라는 연구 목적에 있습니다. 스터디에서는 이를 AI 기초 연구에서 과학 응용으로 이어지는 흐름으로 비교할 수 있습니다.\n\n화학상 공식 요약에는 AI 사용 여부와 구체적인 모델명이 명시되지 않아 해당 기술의 세부 사항은 미확인입니다. 물리학상 역시 두 수상자의 개별 기술적 기여는 요약 원문에서 구분되지 않습니다.\n\n### 3. 90분 진행 시간표\n\n| 경과 시간 | 소요 | 세션 |\n|---|---:|---|\n| 00~10분 | 10분 | 도입 및 수상자·상금 비교 |\n| 10~30분 | 20분 | 물리학상과 인공신경망 기반 머신러닝 |\n| 30~50분 | 20분 | 화학상과 단백질 설계·구조 예측 |\n| 50~65분 | 15분 | AI 기초 연구와 과학 응용 비교 |\n| 65~85분 | 20분 | 토론 질문별 10분 |\n| 85~90분 | 5분 | 핵심 내용 정리 및 마무리 |\n| **합계** | **90분** | |\n\n### 4. 토론 질문\n\n1. 인공신경망의 기초 연구가 물리학상 수상 대상으로 인정된 것은 학문 간 경계에 어떤 의미가 있을까?\n2. AI를 활용한 단백질 구조 예측과 설계에서 과학적 발견의 가치를 어떤 기준으로 평가해야 할까?\n\n### 5. 공식 근거 및 확인 범위\n\n[1] [2024년 노벨 물리학상 공식 요약](https://www.nobelprize.org/prizes/physics/2024/summary/)\n\n[2] [2024년 노벨 화학상 공식 요약](https://www.nobelprize.org/prizes/chemistry/2024/summary/)\n\n두 공식 원문의 수상자, 지분, 공적을 대조했으며 지분 합계는 분야별로 각각 100%입니다. 원문의 인용 표기일은 모두 2026년 12월 12일이며 수상 연도는 2024년입니다. 실제 총상금은 두 요약 원문에서 미확인으로, 금액은 요청하신 가정에 따른 계산값입니다.\n\n원문 대조\n[1] [www.nobelprize.org](https://www.nobelprize.org/prizes/physics/2024/summary/)\n“John J. Hopfield Prize share: 1/2 © Nobel Prize Outreach. Photo: Clément Morin Geoffrey Hinton Prize share: 1/2”\n[2] [www.nobelprize.org](https://www.nobelprize.org/prizes/chemistry/2024/summary/)\n“The Nobel Prize in Chemistry 2024 was divided, one half awarded to David Baker \"for computational protein design\", the other half jointly to Demis Hassabis and John Jumper \"for protein structure prediction\"”"
+    }
+  ]
+}

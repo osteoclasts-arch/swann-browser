@@ -828,19 +828,29 @@ declare global {
 
 export interface WorkSheetInput {
   name: string;
-  mode: 'scan' | 'work';
+  mode: 'scan' | 'work' | 'project';
+  roles?: string[];
   instruction: string;
   urls: string[];
   model?: string;
   calls: number;
 }
+export interface ProjectReport { body: string; table: string[][] }
 export interface WorkRow {
+  role?: string;
+  source?: string;
+  quotes?: string[];
+  excerpt?: boolean;
   url: string;
   status: 'pending' | 'running' | 'found' | 'absent' | 'blocked' | 'review' | 'answered' | 'verified';
   note: string;
   updated?: string;
 }
-export interface WorkSheet extends Omit<WorkSheetInput, 'urls'> {
+export interface WorkSheet extends Omit<WorkSheetInput, 'urls' | 'roles'> {
+  checks?: {item:string;proof:string}[];
+  draft?: ProjectReport;
+  report?: ProjectReport;
+  correction?: string;
   id: string;
   rows: WorkRow[];
   used: number;
@@ -851,4 +861,5 @@ export type SheetAction =
   | { op: 'list' }
   | { op: 'prepare'; input: WorkSheetInput }
   | { op: 'start' | 'pause' | 'remove' | 'extend'; id: string }
+  | { op: 'export'; id:string; format:'md'|'csv' }
   | { op: 'verify'; id: string; index: number };

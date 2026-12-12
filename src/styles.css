@@ -1506,6 +1506,10 @@ pre {
 .site-agent-head strong{white-space:nowrap;font-size:15px}
 .site-agent-modes{flex-basis:100%;display:flex;justify-content:space-between;align-items:center;gap:8px}
 .site-agent-modes .mode-switch{margin:0}
+.md .md-table{max-width:100%;min-width:0;overflow-x:auto;margin:8px 0;font-size:13px;line-height:1.5;font-variant-numeric:tabular-nums}
+.md .md-table table{border-collapse:collapse;width:100%;text-align:left;white-space:normal;word-break:keep-all;overflow-wrap:normal}
+.md .md-table :is(th,td){padding:7px 8px;border-bottom:1px solid var(--border-subtle,#9996);vertical-align:top}
+.md .md-table th{white-space:nowrap;font-weight:600}
 .md .md-h{display:block;margin-top:8px}
 .site-chat-me{align-self:flex-end;max-width:85%;padding:7px 11px;border-radius:14px 14px 4px 14px;background:var(--g1,#22c55e);color:#fff;white-space:pre-wrap;line-height:1.45;animation:chatIn .18s ease-out}
 .site-chat-status{display:flex;align-items:center;gap:8px;color:var(--muted)}

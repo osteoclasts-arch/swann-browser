@@ -1,3 +1,4 @@
+import { publicPlan, publicWork } from './public-work';
 // 작업 계획 엔진: 복잡한 일이면 일을 시키기 전에 두 가지 계획을 만들어 사용자가 고르고 고쳐서 확정하게 한다.
 //  - 일반(컨센서스) 계획: LLM이 평소 세우는 무난한 계획 한 개
 //  - 창발 계획: 서로 다른 관점의 뻔한 계획들을 모으고, 거기 깔린 숨은 전제를 깨는 후보 2개를 만들어 하나를 고른다(ask-engine과 같은 방식)
@@ -5,7 +6,7 @@
 import { callLLM, extractJsonObject } from './llm';
 import type { WorkPlan } from '../shared/types';
 
-const ENV = `[실행 환경] 브라우저 에이전트가 한 단계씩 페이지를 읽고 클릭·입력·이동한다. 사용자의 로그인 상태를 그대로 쓰고, 숨은 창에서(화면을 건드리지 않고) 하거나 사용자가 보는 탭에서 할 수 있다. 결제·삭제·전송은 사용자 승인을 거친다. 사람 확인(캡차)은 사용자에게 넘긴다. 에이전트는 한 번에 한 동작만 하므로 단계는 짧고 구체적이어야 한다.`;
+const ENV = `[실행 환경] 브라우저 에이전트가 한 단계씩 페이지를 읽고 클릭·입력·이동한다. 사용자의 로그인 상태를 그대로 쓰고, 숨은 창에서(화면을 건드리지 않고) 하거나 사용자가 보는 탭에서 할 수 있다. 결제·삭제·전송은 사용자 승인을 거친다. 사람 확인(캡차)은 사용자에게 넘긴다. 백그라운드에서는 한 페이지씩 이동한다. 연결된 GitHub 도구를 허용한 직접 리뷰 요청 조회는 gh_direct_reviews를 우선 사용한다. 페이지에서 읽기 전용 조회는 먼저 주어진 링크와 목록의 현재 정렬을 확인하고, 이미 보이는 정보를 다시 검색하지 않는다. 폼 제출보다 공개 상세 링크와 공개 조회 주소를 우선한다. 필요한 근거를 모두 확보하면 즉시 종료한다. 계획은 목적과 확인 기준 위주로 짧게 작성한다.`;
 
 const PLAN_FORMAT = `JSON만 출력하세요(설명·코드블록 금지):
 {"title":"계획 이름 한 줄","why":"이 방식을 고른 이유 한 문장","steps":["한 문장짜리 구체적 행동", "... 최대 10개"],"where":"background 또는 here","estimate":"예상 소요(예: 3~5분, 15단계 안팎)","risks":"막힐 수 있는 곳과 대처 한 문장"}`;
@@ -63,6 +64,8 @@ export async function assessGoal(goal: string, history: string): Promise<{ evolv
 }
 
 export async function consensusPlan(goal: string, history: string, generate = callLLM): Promise<WorkPlan> {
+  const work=publicWork(goal);
+  if(work) return publicPlan(work);
   return toPlan(
     await generate('당신은 브라우저 작업 계획을 세우는 도우미입니다. 가장 무난하고 검증된 방식으로 계획하세요.', `${ctx(goal, history)}\n\n${PLAN_FORMAT}`, { operation: 'ask', label: 'plan:consensus' })
   );

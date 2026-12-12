@@ -79,6 +79,24 @@ export const SITE_TOOLS: SiteTool[] = [
   ...drafts,
   ...workMath,
   {
+    name: 'gh_direct_reviews',
+    description: '나에게 직접 리뷰 요청된 열린 GitHub PR만 조회. user-review-requested:@me. 팀 요청이나 내가 작성한 PR 목록은 조회하지 않음',
+    args: {},
+    risk: 'low',
+    run: async () => {
+      if (await gh(['api', 'user', '--jq', '.login != null']) !== 'true')
+        throw Error('GitHub 로그인 상태를 확인하지 못했습니다.');
+      const query = 'is:pr is:open user-review-requested:@me';
+      const data = await gh(['api', '-X', 'GET', 'search/issues', '-f', 'q=' + query,
+        '-f', 'sort=updated', '-F', 'per_page=10', '--jq',
+        '{total_count,incomplete_results,items:[.items[]|{html_url,title,draft,created_at,updated_at}]}']);
+      const result = JSON.parse(data);
+      if (result.incomplete_results !== false || !Number.isInteger(result.total_count))
+        throw Error('GitHub 검색이 불완전해 전체 건수를 확인할 수 없습니다.');
+      return JSON.stringify({ authenticated: true, query, scope: '최근 업데이트 10건까지', ...result });
+    },
+  },
+  {
     name: 'gh_my_prs',
     description: '내가 만든 열린 GitHub PR과 리뷰 요청받은 PR 목록을 저장소 이름 없이 바로 조회',
     args: {},

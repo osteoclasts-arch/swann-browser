@@ -1368,3 +1368,15 @@
 .work-sheets button:disabled {
   opacity: 0.5;
 }
+.project-entry {
+  display:flex;align-items:baseline;justify-content:space-between;gap:6px;flex-wrap:wrap;width:100%;
+  margin-top:22px;padding:12px 0;background:none;color:var(--text);font:inherit;font-weight:550;
+  border:0;border-block:1px solid color-mix(in srgb,currentColor 22%,transparent);cursor:pointer;
+}
+.project-entry span {font-size:12px;font-weight:400}
+.project-entry:hover {background:color-mix(in srgb,currentColor 5%,transparent)}
+.work-sheets blockquote {margin:6px 0;padding-left:10px;border-left:1px solid currentColor;opacity:.8}
+.project-report {min-width:0;line-height:1.7;font-size:13px}
+.project-report>div {overflow:auto;max-height:360px;margin:10px 0}
+.project-report table {border-collapse:collapse;text-align:left}
+.project-report :is(td,th) {border-block:1px solid color-mix(in srgb,currentColor 22%,transparent);min-width:84px;padding:7px 6px;vertical-align:top}

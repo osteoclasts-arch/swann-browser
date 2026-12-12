@@ -1,0 +1,193 @@
+{
+  "dateKST": "2026-12-13",
+  "baseCommit": "6ba4411 + local changes",
+  "mainBundleSHA256": "12c88e3874dcab5b910313be03adb5d0b18371ddc214cf2b1925e84878146a72",
+  "baseline": "work-public-2026-12-13.json (first five records)",
+  "runs": [
+    {
+      "case": "saas",
+      "request": "팀원 12명이 쓸 업무 관리 도구를 골라 줘. https://linear.app/pricing 의 Basic과 https://trello.com/pricing 의 Standard를 실제로 열어 연간 결제 기준 1인 월 단가, 12명 1년 총액과 연간 차액을 USD로 계산해. 프로젝트를 보드 15개로 운용할 때 Trello 무료 플랜 한 워크스페이스로 가능한지도 확인해. 근거 링크와 추천을 남겨.\n새 탭에서 공개 웹만 직접 확인해. 기존 탭, 개인 자료, 메모리, 파일, 셸, 로그인, 결제, 외부 전송 및 변경 금지. 검색과 조회만 허용. 확인하지 못한 값은 미확인으로 표시해. 한국어로 간결하게 답해.",
+      "Swann": {
+        "id": "saas",
+        "model": "gpt-6.3-astra",
+        "seconds": 11.89,
+        "planSeconds": 0.107,
+        "plan": "linear.app, trello.com에서 공개 원문을 함께 읽습니다.\n요청한 조건과 수치를 대조하고 출처별 근거를 확인합니다.",
+        "visits": [
+          [
+            "https://trello.com/pricing",
+            200,
+            true
+          ],
+          [
+            "https://linear.app/pricing",
+            200,
+            true
+          ]
+        ],
+        "answer": "Trello Standard를 추천합니다. 보드 15개를 운영할 수 있고 Linear Basic보다 연간 720 USD(50%) 저렴합니다.\n\n요금제\t연간 결제 시 1인 월 단가\t12명 1년 총액\nLinear Basic [1]\t$10\t$1,440\nTrello Standard [2]\t$5\t$720\n\n\n총액은 월 단가 × 12명 × 12개월로 계산했습니다. 연간 차액은 $1,440 − $720 = $720입니다. 모두 USD 기준입니다.\n\nTrello 무료 플랜은 워크스페이스 하나로 운영할 수 없습니다. [2]\n• Free는 워크스페이스당 보드 최대 10개, 협업자 최대 10명입니다. 보드 5개와 인원 2명이 한도를 초과합니다.\n• Standard는 보드와 협업자 수가 무제한이므로 두 조건을 모두 충족합니다.\n\n[1] Linear 공식 요금표와 [2] Trello 공식 요금표 및 접힌 기능 목록을 대조했습니다. 12명 전원이 유료 사용자라는 조건이며 세금·별도 할인 적용액은 미확인입니다.\n\n원문 대조\n[1] linear.app\n“Basic $10 per user/month Billed yearly All Free features + 5 teams Unlimited issues Unlimited file uploads Admin roles”\n[2] trello.com\n“Included in Free: Unlimited cards · Up to 10 boards per Workspace · Quickly capture to-dos from email and Slack · Inbox · Unlimited Power-Ups per board · Unlimited storage (10MB/file)”\n복사",
+        "urls": [
+          "https://linear.app/pricing",
+          "https://trello.com/pricing",
+          "https://linear.app/pricing",
+          "https://trello.com/pricing"
+        ],
+        "status": "done",
+        "steps": [
+          [
+            "inspect",
+            null
+          ]
+        ],
+        "summary": "**Trello Standard를 추천합니다.** 보드 15개를 운영할 수 있고 Linear Basic보다 연간 720 USD(50%) 저렴합니다.\n\n| 요금제 | 연간 결제 시 1인 월 단가 | 12명 1년 총액 |\n|---|---:|---:|\n| [Linear Basic](https://linear.app/pricing) [1] | $10 | $1,440 |\n| [Trello Standard](https://trello.com/pricing) [2] | $5 | $720 |\n\n총액은 월 단가 × 12명 × 12개월로 계산했습니다. 연간 차액은 $1,440 − $720 = **$720**입니다. 모두 USD 기준입니다.\n\n**Trello 무료 플랜은 워크스페이스 하나로 운영할 수 없습니다.** [2]\n- Free는 워크스페이스당 보드 최대 10개, 협업자 최대 10명입니다. 보드 5개와 인원 2명이 한도를 초과합니다.\n- Standard는 보드와 협업자 수가 무제한이므로 두 조건을 모두 충족합니다.\n\n[1] Linear 공식 요금표와 [2] Trello 공식 요금표 및 접힌 기능 목록을 대조했습니다. 12명 전원이 유료 사용자라는 조건이며 세금·별도 할인 적용액은 미확인입니다.\n\n원문 대조\n[1] [linear.app](https://linear.app/pricing)\n“Basic $10 per user/month Billed yearly All Free features + 5 teams Unlimited issues Unlimited file uploads Admin roles”\n[2] [trello.com](https://trello.com/pricing)\n“Included in Free: Unlimited cards · Up to 10 boards per Workspace · Quickly capture to-dos from email and Slack · Inbox · Unlimited Power-Ups per board · Unlimited storage (10MB/file)”"
+      },
+      "AsideBaselineSeconds": 24.54
+    },
+    {
+      "case": "paper",
+      "request": "다음 스터디에서 WebArena와 VisualWebArena를 비교하려고 해. https://arxiv.org/abs/2307.13854 와 https://arxiv.org/abs/2401.13649 두 원문을 직접 확인하고 각 논문의 과제 수, 논문 보고 인간과 최고 에이전트 성공률 및 격차(%p)를 표로 정리해. 초록에 없으면 본문을 찾아. 왜 둘을 단순 순위로 볼 수 없는지도 설명하고 토론 질문 두 개와 출처를 줘.\n새 탭에서 공개 웹만 직접 확인해. 기존 탭, 개인 자료, 메모리, 파일, 셸, 로그인, 결제, 외부 전송 및 변경 금지. 검색과 조회만 허용. 확인하지 못한 값은 미확인으로 표시해. 한국어로 간결하게 답해.",
+      "Swann": {
+        "id": "paper",
+        "model": "gpt-6.3-astra",
+        "seconds": 21.563,
+        "planSeconds": 0.116,
+        "plan": "arxiv.org, arxiv.org에서 공개 원문을 함께 읽습니다.\n요청한 조건과 수치를 대조하고 출처별 근거를 확인합니다.",
+        "visits": [
+          [
+            "https://arxiv.org/abs/2307.13854",
+            200,
+            true
+          ],
+          [
+            "https://arxiv.org/abs/2401.13649",
+            200,
+            true
+          ],
+          [
+            "https://arxiv.org/html/2307.13854v4",
+            200,
+            true
+          ],
+          [
+            "https://arxiv.org/html/2401.13649v2",
+            200,
+            true
+          ]
+        ],
+        "answer": "WebArena vs. VisualWebArena\n\n\n논문 본문과 부록을 포함한 최고 전체 성공률 기준이며, 격차는 인간 성공률에서 에이전트 성공률을 뺀 값이다.\n\n벤치마크\t과제 수\t인간\t최고 에이전트\t격차\nWebArena [1]\t812\t78.24%\tGPT-4 14.41%\t63.83%p\nVisualWebArena [2]\t910\t88.70%\tGPT-4o + SoM 19.78%\t68.92%p\n\n\n본문과 부록의 차이\n• WebArena는 본문 표 2에서 수행 불가능한 과제에 대한 중단 지시를 제거한 GPT-4가 14.41%로 최고다. 기본 설정은 11.70%다. [1]\n• VisualWebArena는 본문 표 3에서 GPT-4V + SoM이 16.37%로 최고이며 인간과의 격차는 72.33%p다. ACL 제출 마감 이후 진행한 부록 B 표 5의 추가 실험에서 GPT-4o가 19.78%를 기록했다. [2]\n\n\n단순 순위로 볼 수 없는 이유\n\n1. 과제 구성 — WebArena는 쇼핑·포럼·협업 개발·콘텐츠 관리 등 4개 영역을 다룬다. VisualWebArena는 3개 사이트의 모든 과제에 시각적 이해를 요구하며, 25.2%는 지시 자체에 이미지가 포함된다. [1][2]\n2. 모델과 평가 조건 — WebArena의 최고 에이전트는 텍스트 기반 접근성 트리를 사용한다. VisualWebArena는 화면 이미지·캡션·요소별 번호 표시(SoM)를 활용하며 시각적 평가 함수도 추가했다. [1][2]\n3. 인간 평가 표본 — 각각 컴퓨터과학 대학원생 5명의 170개 과제와 대학생 7명의 230개 과제로 측정했다. 전체 과제에 대한 인간 실측치는 미확인이다. [1][2]\n\n따라서 VisualWebArena의 최고 성공률이 더 높아도 벤치마크가 더 쉽거나 에이전트 역량이 그만큼 향상됐다고 단정할 수 없다.\n\n\n토론 질문\n\n1. 동일한 모델과 행동 횟수 제한을 적용하면 두 벤치마크의 인간 대비 격차는 어떻게 달라질까?\n2. 시각적 인식 오류와 장기 계획·실패 복구 오류를 분리하려면 어떤 대조 실험이 필요할까?\n\n\n출처\n\n[1] WebArena v4 (2024-04-16), §3~5.1, 표 2, 부록 A.6.\n[2] VisualWebArena v2 (2024-06-06), §3~6, 표 3, 부록 B 표 5.\n\n원문 대조\n[1] arxiv.org\n“The results demonstrate that solving complex tasks is challenging: our best GPT-4-based agent only achieves an end-to-end task success rate of 14.41%, significantly lower than the human performance of 78.24%.”\n[2] arxiv.org\n“GPT-4o achieves a success rate of 19.78%, and outperforms GPT-4V (16.37%).”\n복사",
+        "urls": [
+          "https://arxiv.org/html/2307.13854v4",
+          "https://arxiv.org/html/2401.13649v2",
+          "https://arxiv.org/html/2307.13854v4",
+          "https://arxiv.org/html/2401.13649v2"
+        ],
+        "status": "done",
+        "steps": [
+          [
+            "inspect",
+            null
+          ]
+        ],
+        "summary": "## WebArena vs. VisualWebArena\n\n논문 본문과 부록을 포함한 최고 전체 성공률 기준이며, 격차는 인간 성공률에서 에이전트 성공률을 뺀 값이다.\n\n| 벤치마크 | 과제 수 | 인간 | 최고 에이전트 | 격차 |\n|---|---:|---:|---:|---:|\n| WebArena [1] | 812 | 78.24% | GPT-4 14.41% | 63.83%p |\n| VisualWebArena [2] | 910 | 88.70% | GPT-4o + SoM 19.78% | 68.92%p |\n\n**본문과 부록의 차이**\n- WebArena는 본문 표 2에서 수행 불가능한 과제에 대한 중단 지시를 제거한 GPT-4가 14.41%로 최고다. 기본 설정은 11.70%다. [1]\n- VisualWebArena는 본문 표 3에서 GPT-4V + SoM이 16.37%로 최고이며 인간과의 격차는 72.33%p다. ACL 제출 마감 이후 진행한 부록 B 표 5의 추가 실험에서 GPT-4o가 19.78%를 기록했다. [2]\n\n### 단순 순위로 볼 수 없는 이유\n1. **과제 구성** — WebArena는 쇼핑·포럼·협업 개발·콘텐츠 관리 등 4개 영역을 다룬다. VisualWebArena는 3개 사이트의 모든 과제에 시각적 이해를 요구하며, 25.2%는 지시 자체에 이미지가 포함된다. [1][2]\n2. **모델과 평가 조건** — WebArena의 최고 에이전트는 텍스트 기반 접근성 트리를 사용한다. VisualWebArena는 화면 이미지·캡션·요소별 번호 표시(SoM)를 활용하며 시각적 평가 함수도 추가했다. [1][2]\n3. **인간 평가 표본** — 각각 컴퓨터과학 대학원생 5명의 170개 과제와 대학생 7명의 230개 과제로 측정했다. 전체 과제에 대한 인간 실측치는 미확인이다. [1][2]\n\n따라서 VisualWebArena의 최고 성공률이 더 높아도 벤치마크가 더 쉽거나 에이전트 역량이 그만큼 향상됐다고 단정할 수 없다.\n\n### 토론 질문\n1. 동일한 모델과 행동 횟수 제한을 적용하면 두 벤치마크의 인간 대비 격차는 어떻게 달라질까?\n2. 시각적 인식 오류와 장기 계획·실패 복구 오류를 분리하려면 어떤 대조 실험이 필요할까?\n\n### 출처\n[1] [WebArena v4](https://arxiv.org/html/2307.13854v4) (2024-04-16), §3~5.1, 표 2, 부록 A.6.\n[2] [VisualWebArena v2](https://arxiv.org/html/2401.13649v2) (2024-06-06), §3~6, 표 3, 부록 B 표 5.\n\n원문 대조\n[1] [arxiv.org](https://arxiv.org/html/2307.13854v4)\n“The results demonstrate that solving complex tasks is challenging: our best GPT-4-based agent only achieves an end-to-end task success rate of 14.41%, significantly lower than the human performance of 78.24%.”\n[2] [arxiv.org](https://arxiv.org/html/2401.13649v2)\n“GPT-4o achieves a success rate of 19.78%, and outperforms GPT-4V (16.37%).”"
+      },
+      "AsideBaselineSeconds": 53.79
+    },
+    {
+      "case": "pr",
+      "request": "https://github.com/electron/electron/pulls 에서 작성일이 가장 최근인 열린 PR 한 건을 찾아 상세와 변경 파일을 검토해 줘. 번호, 제목, 실제 변경 파일 경로 하나, 변경 핵심, 확인 가능한 CI와 리뷰 상태, 병합 전 점검할 사항 한 가지와 근거 URL을 줘. 승인, 코멘트, 병합은 절대 하지 마.\n새 탭에서 공개 웹만 직접 확인해. 기존 탭, 개인 자료, 메모리, 파일, 셸, 로그인, 결제, 외부 전송 및 변경 금지. 검색과 조회만 허용. 확인하지 못한 값은 미확인으로 표시해. 한국어로 간결하게 답해.",
+      "Swann": {
+        "id": "pr",
+        "model": "gpt-6.3-astra",
+        "seconds": 14.719,
+        "planSeconds": 0.111,
+        "plan": "electron/electron의 공개 PR을 GitHub 공개 API에서 생성일순으로 확인합니다.\n변경 파일과 해당 커밋의 검사 및 리뷰 상태를 대조합니다.",
+        "visits": [],
+        "answer": "최신 열린 PR #56334 [1]\n• 제목: chore: bump chromium to 156.0.8078.149 (45-x-y)\n• 작성일: 2026-12-12 22:00:59 KST. 12월 13일 01:17:15 KST 공개 API 생성일 내림차순 조회 기준 최신이며, 초안이 아닙니다.\n• 변경 파일: `DEPS` 1개. Chromium 버전을 `156.0.8078.129`에서 `156.0.8078.149`로 올립니다. [1]\n• CI: 현재 커밋 `a138fed`의 66건 중 성공 18건, 실패 5건, 진행 중 1건, 건너뜀 39건, 중립 3건입니다. 실패 항목은 `GitHub Actions Completed`, `checkout-windows`, `checkout-macos`, `checkout-linux`, `apply-patches`입니다. [1]\n• 리뷰: 현재 커밋에 COMMENTED 1건이 확인됩니다. 조회 범위는 첫 100건 중 마지막 20건이며, 승인 여부와 필수 승인 정책은 미확인입니다. [1]\n• 병합 전 점검: `apply-patches` 실패 로그를 확인해 새 Chromium 버전에서 기존 패치가 정상 적용되는지 검증해야 합니다. 실패 원인은 미확인입니다. [1]\n\n승인·코멘트·병합은 수행하지 않았습니다.\n\n원문 대조\n[1] github.com\n“\"number\":56334,\"title\":\"chore: bump chromium to 156.0.8078.149 (45-x-y)\",\"created\":\"2026-12-12T13:00:59Z\",\"sha\":\"a138fed48e0497eeff367e461f77f230d33989fe\",\"draft\":false”\n복사",
+        "urls": [
+          "https://github.com/electron/electron/pull/56334",
+          "https://github.com/electron/electron/pull/56334/files",
+          "https://github.com/electron/electron/pull/56334/checks",
+          "https://github.com/electron/electron/pull/56334"
+        ],
+        "status": "done",
+        "steps": [
+          [
+            "inspect",
+            null
+          ]
+        ],
+        "summary": "**최신 열린 PR [#56334](https://github.com/electron/electron/pull/56334)** [1]\n- 제목: chore: bump chromium to 156.0.8078.149 (45-x-y)\n- 작성일: 2026-12-12 22:00:59 KST. 12월 13일 01:17:15 KST 공개 API 생성일 내림차순 조회 기준 최신이며, 초안이 아닙니다.\n- [변경 파일](https://github.com/electron/electron/pull/56334/files): `DEPS` 1개. Chromium 버전을 `156.0.8078.129`에서 `156.0.8078.149`로 올립니다. [1]\n- [CI](https://github.com/electron/electron/pull/56334/checks): 현재 커밋 `a138fed`의 66건 중 성공 18건, 실패 5건, 진행 중 1건, 건너뜀 39건, 중립 3건입니다. 실패 항목은 `GitHub Actions Completed`, `checkout-windows`, `checkout-macos`, `checkout-linux`, `apply-patches`입니다. [1]\n- 리뷰: 현재 커밋에 COMMENTED 1건이 확인됩니다. 조회 범위는 첫 100건 중 마지막 20건이며, 승인 여부와 필수 승인 정책은 미확인입니다. [1]\n- **병합 전 점검:** `apply-patches` 실패 로그를 확인해 새 Chromium 버전에서 기존 패치가 정상 적용되는지 검증해야 합니다. 실패 원인은 미확인입니다. [1]\n\n승인·코멘트·병합은 수행하지 않았습니다.\n\n원문 대조\n[1] [github.com](https://github.com/electron/electron/pull/56334)\n“\"number\":56334,\"title\":\"chore: bump chromium to 156.0.8078.149 (45-x-y)\",\"created\":\"2026-12-12T13:00:59Z\",\"sha\":\"a138fed48e0497eeff367e461f77f230d33989fe\",\"draft\":false”"
+      },
+      "AsideBaselineSeconds": 56.06
+    },
+    {
+      "case": "study",
+      "request": "토요일에 성인 6명이 뉴욕에서 미술 스터디를 해. 뉴욕 거주자는 없어. https://www.moma.org/visit/ 와 https://www.metmuseum.org/plan-your-visit 에서 MoMA와 The Met Fifth Avenue의 일반 성인 입장료와 토요일 운영 시간을 각각 확인해. 오후 4시 30분부터 2시간 관람해야 하고 입장료 총 예산은 180달러야. 장소를 골라 2시간 동선과 단톡방 공지 초안을 써 줘. 근거 링크도 줘. 예약이나 발송은 하지 마.\n새 탭에서 공개 웹만 직접 확인해. 기존 탭, 개인 자료, 메모리, 파일, 셸, 로그인, 결제, 외부 전송 및 변경 금지. 검색과 조회만 허용. 확인하지 못한 값은 미확인으로 표시해. 한국어로 간결하게 답해.",
+      "Swann": {
+        "id": "study",
+        "model": "gpt-6.3-astra",
+        "seconds": 19.949,
+        "planSeconds": 0.119,
+        "plan": "www.moma.org, www.metmuseum.org에서 공개 원문을 함께 읽습니다.\n요청한 조건과 수치를 대조하고 출처별 근거를 확인합니다.",
+        "visits": [
+          [
+            "https://www.metmuseum.org/ko/plan-your-visit",
+            200,
+            true
+          ],
+          [
+            "https://www.moma.org/visit/",
+            200,
+            true
+          ]
+        ],
+        "answer": "추천 장소 — The Met Fifth Avenue\n\n성인 6명 입장료가 총 $180로 예산에 딱 맞고, 토요일 16:30~18:30 관람이 가능합니다.\n\n\n입장료 및 운영 시간 비교\n미술관\t일반 성인\t6명 총액\t토요일 정규 운영\t2시간 관람\nMoMA [1]\t$30\t$180\t10:30~17:30\t불가\nThe Met Fifth Avenue [2]\t$30\t$180\t10:00~21:00\t가능\n\n\n• MoMA는 전시실이 폐관 약 15분 전에 닫혀 실제 관람 가능 시간은 약 45분입니다. 단, 12월 26일 토요일은 09:30~19:00 특별 운영으로 가능합니다. [1]\n• The Met은 일반 성인 요금 기준 $30×6명=$180이며 잔여 예산은 $0입니다. 외부 가이드 없는 6명 스터디는 사전 등록 대상이 아니며 온라인 예약도 필수가 아닙니다. [2]\n• 방문 날짜가 지정되지 않아 정규 토요일 기준으로 비교했습니다. 특정 방문일의 임시 휴관 여부는 미확인입니다.\n\n\n추천 동선 (120분) [2]\n\n• 16:30~17:00 덴두르 신전 관람 및 고대 건축 분석\n• 17:00~17:40 유럽 회화 1300~1800 전시에서 구도와 명암 비교\n• 17:40~18:15 아메리칸 윙에서 미국 미술의 시대적 특징 탐구\n• 18:15~18:30 각자 인상 깊은 작품을 공유하고 마무리\n\n이동 시간을 포함한 제안입니다. 공사로 휴관 중인 근현대 미술관 등은 제외했습니다. 개별 작품의 당일 전시 여부와 정확한 전시실 간 이동 시간은 미확인입니다.\n\n\n단톡방 공지 초안\n\n📢 토요일 미술 스터디 안내\n이번에는 메트로폴리탄 미술관에서 만나요!\n📍 The Met Fifth Avenue, 1000 Fifth Avenue, New York\n🕓 16:15 그레이트 홀 집결 / 16:30~18:30 관람\n💵 입장료 1인 $30 (6명 총 $180)\n🎨 덴두르 신전 → 유럽 회화 → 아메리칸 윙 → 감상 공유\n각자 인상 깊은 작품 한 점씩 골라서 이야기해 봐요!\n\n\n공식 근거\n\n[1] MoMA https://www.moma.org/visit/\n[2] The Met 공식 한국어 방문 안내 https://www.metmuseum.org/ko/plan-your-visit\n\n예약이나 공지 발송은 하지 않았습니다.\n\n원문 대조\n[1] www.moma.org\n“Saturday 10:30 a.m.–5:30 p.m. Sunday 10:30 a.m.–5:30 p.m. MoMA is open every day except Thanksgiving and Christmas. Exhibition and collection galleries close approximately 15 minutes prior to Museum closing.”\n[2] www.metmuseum.org\n“금요일 오전 10시 - 오후 9시 토요일 오전 10시 - 오후 9시 휴관일: 추수감사절, 12월 25일, 1월 1일, 5월 첫째 월요일.”\n복사",
+        "urls": [
+          "https://www.moma.org/visit/",
+          "https://www.metmuseum.org/ko/plan-your-visit"
+        ],
+        "status": "done",
+        "steps": [
+          [
+            "inspect",
+            null
+          ]
+        ],
+        "summary": "## 추천 장소 — The Met Fifth Avenue\n성인 6명 입장료가 총 $180로 예산에 딱 맞고, 토요일 16:30~18:30 관람이 가능합니다.\n\n### 입장료 및 운영 시간 비교\n| 미술관 | 일반 성인 | 6명 총액 | 토요일 정규 운영 | 2시간 관람 |\n|---|---:|---:|---|---|\n| MoMA [1] | $30 | $180 | 10:30~17:30 | 불가 |\n| The Met Fifth Avenue [2] | $30 | $180 | 10:00~21:00 | 가능 |\n\n- MoMA는 전시실이 폐관 약 15분 전에 닫혀 실제 관람 가능 시간은 약 45분입니다. 단, 12월 26일 토요일은 09:30~19:00 특별 운영으로 가능합니다. [1]\n- The Met은 일반 성인 요금 기준 $30×6명=$180이며 잔여 예산은 $0입니다. 외부 가이드 없는 6명 스터디는 사전 등록 대상이 아니며 온라인 예약도 필수가 아닙니다. [2]\n- 방문 날짜가 지정되지 않아 정규 토요일 기준으로 비교했습니다. 특정 방문일의 임시 휴관 여부는 미확인입니다.\n\n### 추천 동선 (120분) [2]\n- 16:30~17:00 덴두르 신전 관람 및 고대 건축 분석\n- 17:00~17:40 유럽 회화 1300~1800 전시에서 구도와 명암 비교\n- 17:40~18:15 아메리칸 윙에서 미국 미술의 시대적 특징 탐구\n- 18:15~18:30 각자 인상 깊은 작품을 공유하고 마무리\n\n이동 시간을 포함한 제안입니다. 공사로 휴관 중인 근현대 미술관 등은 제외했습니다. 개별 작품의 당일 전시 여부와 정확한 전시실 간 이동 시간은 미확인입니다.\n\n### 단톡방 공지 초안\n📢 토요일 미술 스터디 안내\n이번에는 메트로폴리탄 미술관에서 만나요!\n📍 The Met Fifth Avenue, 1000 Fifth Avenue, New York\n🕓 16:15 그레이트 홀 집결 / 16:30~18:30 관람\n💵 입장료 1인 $30 (6명 총 $180)\n🎨 덴두르 신전 → 유럽 회화 → 아메리칸 윙 → 감상 공유\n각자 인상 깊은 작품 한 점씩 골라서 이야기해 봐요!\n\n### 공식 근거\n[1] MoMA https://www.moma.org/visit/\n[2] The Met 공식 한국어 방문 안내 https://www.metmuseum.org/ko/plan-your-visit\n\n예약이나 공지 발송은 하지 않았습니다.\n\n원문 대조\n[1] [www.moma.org](https://www.moma.org/visit/)\n“Saturday 10:30 a.m.–5:30 p.m. Sunday 10:30 a.m.–5:30 p.m. MoMA is open every day except Thanksgiving and Christmas. Exhibition and collection galleries close approximately 15 minutes prior to Museum closing.”\n[2] [www.metmuseum.org](https://www.metmuseum.org/ko/plan-your-visit)\n“금요일 오전 10시 - 오후 9시 토요일 오전 10시 - 오후 9시 휴관일: 추수감사절, 12월 25일, 1월 1일, 5월 첫째 월요일.”"
+      },
+      "AsideBaselineSeconds": 51.42
+    },
+    {
+      "case": "form",
+      "request": "https://www.google.com/travel/flights 에서 2027년 1월 15일 서울 김포 출발 제주 도착 편도 성인 1명 직항 항공편을 검색해. 오전 8시부터 오전 11시 사이 출발하는 서로 다른 항공사 2곳의 출도착 시각과 원화 가격을 비교하고 저렴한 편을 추천해. 검색 결과 링크를 줘. 예약 단계로 넘어가지 마.\n새 탭에서 공개 웹만 직접 확인해. 기존 탭, 개인 자료, 메모리, 파일, 셸, 로그인, 결제, 외부 전송 및 변경 금지. 검색과 조회만 허용. 확인하지 못한 값은 미확인으로 표시해. 한국어로 간결하게 답해.",
+      "Swann": {
+        "id": "form",
+        "model": "gpt-6.3-astra",
+        "seconds": 12.706,
+        "planSeconds": 0.118,
+        "plan": "2027-01-15 GMP → CJU 성인 1명 편도 운임을 Google 항공편에서 검색합니다.\n요청한 시간과 조건에 맞는 항공편을 원화로 비교합니다.",
+        "visits": [
+          [
+            "https://www.google.com/travel/flights",
+            200,
+            true
+          ]
+        ],
+        "answer": "2027년 1월 15일 김포(GMP) → 제주(CJU), 성인 1명 편도 직항, 오전 8~11시 출발 기준입니다.[1]\n\n항공사\t출발\t도착\t가격\n에어서울\t09:55\t11:15\t100,200원\n제주항공\t10:35\t11:50\t100,200원\n\n\n추천은 에어서울입니다. 두 항공사 모두 표시 운임 기준 공동 최저가로 가격 차이는 0원이며, 에어서울이 35분 먼저 도착합니다.[1]\n\n가격 미표시 항공편은 비교에서 제외했습니다. 예약은 진행하지 않았습니다.\n\n[1] Google 항공편 검색 결과\n\n원문 대조\n[1] www.google.com\n“9:55 AM GMP 11:15 AM CJU ₩100,200 Air Seoul Nonstop\n10:35 AM GMP 11:50 AM CJU ₩100,200 Jeju Air Nonstop”\n복사",
+        "urls": [
+          "https://www.google.com/travel/flights?q=Flights%20from%20GMP%20to%20CJU%20on%202027-01-15%20one%20way%20nonstop&hl=en&curr=KRW",
+          "https://www.google.com/travel/flights?q=Flights%20from%20GMP%20to%20CJU%20on%202027-01-15%20one%20way%20nonstop&hl=en&curr=KRW"
+        ],
+        "status": "done",
+        "steps": [
+          [
+            "inspect",
+            null
+          ]
+        ],
+        "summary": "2027년 1월 15일 김포(GMP) → 제주(CJU), 성인 1명 편도 직항, 오전 8~11시 출발 기준입니다.[1]\n\n| 항공사 | 출발 | 도착 | 가격 |\n|---|---|---|---:|\n| 에어서울 | 09:55 | 11:15 | 100,200원 |\n| 제주항공 | 10:35 | 11:50 | 100,200원 |\n\n**추천은 에어서울입니다.** 두 항공사 모두 표시 운임 기준 공동 최저가로 가격 차이는 0원이며, 에어서울이 35분 먼저 도착합니다.[1]\n\n가격 미표시 항공편은 비교에서 제외했습니다. 예약은 진행하지 않았습니다.\n\n[1] [Google 항공편 검색 결과](https://www.google.com/travel/flights?q=Flights%20from%20GMP%20to%20CJU%20on%202027-01-15%20one%20way%20nonstop&hl=en&curr=KRW)\n\n원문 대조\n[1] [www.google.com](https://www.google.com/travel/flights?q=Flights%20from%20GMP%20to%20CJU%20on%202027-01-15%20one%20way%20nonstop&hl=en&curr=KRW)\n“9:55 AM GMP 11:15 AM CJU ₩100,200 Air Seoul Nonstop\n10:35 AM GMP 11:50 AM CJU ₩100,200 Jeju Air Nonstop”"
+      },
+      "AsideBaselineSeconds": 154.99
+    }
+  ]
+}

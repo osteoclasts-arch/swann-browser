@@ -1,10 +1,11 @@
+import { documentLink } from './public-navigation';
 import { randomUUID } from 'node:crypto';
 import type { WorkRow, WorkSheet, WorkSheetInput } from '../shared/types';
 
 export function prepareSheet(input: WorkSheetInput): WorkSheet {
   const { mode, name, instruction, model, calls, urls } = input;
   if (
-    !['scan', 'work'].includes(mode) ||
+    !['scan', 'work','project'].includes(mode) ||
     typeof name !== 'string' ||
     !name.trim() ||
     name.length > 80 ||
@@ -29,6 +30,12 @@ export function prepareSheet(input: WorkSheetInput): WorkSheet {
       return url.href;
     }),
   );
+  if(mode==='project'){
+    if(!Array.isArray(input.roles)||input.roles.length!==urls.length||input.roles.some(r=>typeof r!=='string'||!r.trim()||r.length>180)||
+      targets.size!==urls.length||targets.size<2||targets.size>8||model===undefined||
+      [...targets].some(href=>!documentLink(href,href)||!/^([a-z0-9-]+\.)+[a-z]{2,}$/i.test(new URL(href).hostname)||/\.(local|internal|localhost)$/i.test(new URL(href).hostname)))
+      throw Error('서로 다른 공개 HTTPS 주소 2~8개, 자료별 역할, ChatGPT 모델을 확인하세요.');
+  }
   return {
     id: randomUUID(),
     name: name.trim(),
@@ -37,7 +44,7 @@ export function prepareSheet(input: WorkSheetInput): WorkSheet {
     model,
     calls,
     used: 0,
-    rows: Array.from(targets, (url) => ({ url, status: 'pending', note: '' })),
+    rows: Array.from(targets, (url,i) => ({ url, status: 'pending', note: '', ...(mode==='project'?{role:input.roles![i].trim()}:{}) })),
     reason: '실행 전 검토',
     running: false,
   };
@@ -49,7 +56,7 @@ export function recoverSheet(sheet: WorkSheet) {
   sheet.reason = '이전 실행이 중단됐습니다. 미시작 항목만 이어서 진행합니다.';
   for (const row of sheet.rows)
     if (row.status === 'running') {
-      row.status = sheet.mode === 'scan' ? 'pending' : 'review';
+      row.status = sheet.mode === 'work' ? 'review' : 'pending';
       row.note = '중단된 항목 · 원본 확인 필요';
     }
 }

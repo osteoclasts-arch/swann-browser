@@ -5,7 +5,7 @@ const fs = require('node:fs'),
   http = require('node:http');
 const { execFile, execFileSync } = require('node:child_process');
 const exec = require('node:util').promisify(execFile);
-const model = process.env.SWANN_MODEL || 'gpt-6.3-astra';
+const model = process.env.SWANN_MODEL || 'gpt-6-luna';
 if (!/^[\w.-]+$/.test(model) || process.env.SWANN_LIVE !== '1')
   throw Error('SWANN_LIVE=1 required. Uses ChatGPT allowance.');
 if (!process.versions.electron) {
@@ -60,12 +60,23 @@ if (!process.versions.electron) {
       ),
     );
   });
+  // Use the app's encrypted per-profile fallback for disposable projects, never the macOS user's keychain.
+  if (process.env.SWANN_PROJECT_CASE) require('electron').safeStorage.isEncryptionAvailable = () => false;
   require('../../dist-electron/main.cjs');
   async function trial(win) {
     const run = (code) => win.webContents.executeJavaScript(code, true);
     const base = await run("window.emergent.codex.account('status')");
+    if (process.env.SWANN_LIST_MODELS === '1'){
+      console.log((base.models||[]).map(m=>[m.model,m.name]));
+      return;
+    }
     if (base.state !== 'in' || base.error || !base.models?.some((x) => x.model === model))
       throw Error('Check Swann ChatGPT subscription and model');
+    if (process.env.SWANN_DECISION) return require('./live-decisions.cjs')({app,win,run,model});
+    if (process.env.SWANN_PROJECT_CASE)
+      return require('./live-project.cjs')({app,win,run,model});
+    if (process.env.SWANN_PUBLIC_CASE)
+      return require('./public-work.cjs')({ app, win, run, model });
     const routes = {};
     const hits = new Set();
     const server = http.createServer((req, res) => {

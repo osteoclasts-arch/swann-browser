@@ -19,17 +19,19 @@ function counts(rows: WorkRow[]) {
     })
     .join(' · ');
 }
-export function WorkSheets({ model, urls }: { model?: string; urls: string[] }) {
+export function WorkSheets({ model, urls,seed,Md }: {Md:React.FC<{text:string}>;seed?:string; model?: string; urls: string[] }) {
   const [items, setItems] = useState<WorkSheet[]>([]);
   const [error, setError] = useState('');
   const [name, setName] = useState('');
-  const [instruction, setInstruction] = useState('');
-  const [targets, setTargets] = useState('');
-  const [work, setWork] = useState(false);
+  const [instruction, setInstruction] = useState(seed?.slice(0,2000)||'');
+  const [targets, setTargets] = useState((seed?.match(/https:\/\/[^\s"'<>\])]+/gi)||[]).join('\n'));
+  const [mode,setMode]=useState<WorkSheet['mode']>(seed===undefined?'scan':'project');
+  const [roles,setRoles]=useState<Record<string,string>>({});
+  const work=mode!=='scan',project=mode==='project';
   const [calls, setCalls] = useState(15);
   const [busy, setBusy] = useState(false);
   const [selected, select] = useState('');
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(seed!==undefined);
   const active = items.some((item) => item.running);
   useEffect(() => { if (active) setExpanded(true); }, [active]);
   useEffect(() => {
@@ -63,7 +65,7 @@ export function WorkSheets({ model, urls }: { model?: string; urls: string[] }) 
       if (action.op === 'prepare') {
         select(sheets[0].id);
         setName('');
-        setTargets('');
+        setTargets('');setRoles({});
         setInstruction('');
       }
     } catch (e) {
@@ -79,16 +81,17 @@ export function WorkSheets({ model, urls }: { model?: string; urls: string[] }) 
   return (
     <details className="work-sheets" open={expanded} onToggle={e=>{if(e.target===e.currentTarget)setExpanded(e.currentTarget.open);}}>
       <summary>
-        묶음 작업　{items.length || ''}
+        프로젝트 · 묶음 작업　{items.length || ''}
         {active ? ' · 실행 중' : ''}
       </summary>
-      <p>주소마다 같은 일을 맡깁니다. 검토한 목록과 결과는 이 기기에 암호화해 보관합니다.</p>
+      <p>목록과 결과는 이 기기에 암호화해 보관합니다.</p>
       {error && <p role="alert">{error}</p>}
       {items.map((item) => (
         <details
           key={item.id}
           open={item.id === selected}
           onToggle={(e) => {
+            if (e.target!==e.currentTarget)return;
             if (e.currentTarget.open) select(item.id);
             else if (selected === item.id) select('');
           }}
@@ -102,8 +105,9 @@ export function WorkSheets({ model, urls }: { model?: string; urls: string[] }) 
               ? '공개 본문 찾기'
               : 'ChatGPT · ' + (item.model || '기본 모델') + ' · ' + item.used + '/' + item.calls + '회'}
             <br />
-            {item.instruction}
+            {!item.report&&item.instruction}
           </p>
+          {item.report&&<details><summary>요청 다시 보기</summary><p>{item.instruction}</p></details>}
           <p aria-live="polite">{item.reason}</p>
           {item.running ? (
             <button type="button" disabled={busy} onClick={() => send({ op: 'pause', id: item.id })}>
@@ -111,27 +115,27 @@ export function WorkSheets({ model, urls }: { model?: string; urls: string[] }) 
             </button>
           ) : (
             <>
-              {item.mode === 'work' &&
+              {item.mode !== 'scan' &&
                 item.used >= item.calls &&
-                item.rows.some((r) => r.status === 'pending') && (
+                (item.mode==='project'?!item.report:item.rows.some((r) => r.status === 'pending')) && (
                   <button type="button" disabled={busy} onClick={() => send({ op: 'extend', id: item.id })}>
                     호출 한도 15회 추가
                   </button>
                 )}
-              {item.mode === 'work' && item.model !== model && (
+              {item.mode !== 'scan' && item.model !== model && (
                 <p>작업실에서 이 묶음과 같은 ChatGPT 모델을 선택하세요.</p>
               )}
-              {item.rows.some((r) => r.status === 'pending') && (
+              {(item.mode==='project'?!item.report:item.rows.some((r) => r.status === 'pending')) && (
                 <button
                   type="button"
                   disabled={
                     busy ||
                     active ||
-                    (item.mode === 'work' && (item.used >= item.calls || item.model !== model))
+                    (item.mode !== 'scan' && (item.used >= item.calls || item.model !== model))
                   }
                   onClick={() => send({ op: 'start', id: item.id })}
                 >
-                  미시작 항목 실행
+                  {item.mode==='project'?item.draft?'검수 이어서 진행':item.used?'미완료 단계 이어서 진행':'계획 승인 후 실행':'미시작 항목 실행'}
                 </button>
               )}
               <button
@@ -139,11 +143,11 @@ export function WorkSheets({ model, urls }: { model?: string; urls: string[] }) 
                 onClick={() => {
                   setName(item.name);
                   setInstruction(item.instruction);
-                  setWork(item.mode === 'work');
+                  setMode(item.mode);setRoles(Object.fromEntries(item.rows.map(r=>[r.url,r.role||''])));
                   setCalls(Math.min(200, item.calls));
                   setTargets(
                     item.rows
-                      .filter((r) => item.mode === 'scan' || r.status === 'pending')
+                      .filter((r) => item.mode !== 'work' || r.status === 'pending')
                       .map((r) => r.url)
                       .join('\n'),
                   );
@@ -163,12 +167,24 @@ export function WorkSheets({ model, urls }: { model?: string; urls: string[] }) 
               </button>
             </>
           )}
+          {item.mode==='project'&&!item.report&&<p>01　자료별 조사　 /　02　편집　 /　03　검수</p>}
+          {item.report&&<section className="project-report">
+            <button onClick={()=>send({op:'export',id:item.id,format:'md'})} disabled={busy} type="button">보고서 저장</button>
+            <button onClick={()=>send({op:'export',id:item.id,format:'csv'})} disabled={busy} type="button">CSV 저장</button>
+            {item.checks&&<details><summary>검수한 조건 {item.checks.length}개</summary>
+              {item.checks.map((c,i)=><p key={i}><strong>{c.item}</strong><br/>{c.proof}</p>)}</details>}
+            <Md text={item.report.body} />
+            <div tabIndex={0}><table><thead><tr>{item.report.table[0].map((c,i)=><th key={i}>{c}</th>)}</tr></thead>
+            <tbody>{item.report.table.slice(1).map((line,i)=><tr key={i}>{line.map((c,j)=><td key={j}>{c}</td>)}</tr>)}</tbody></table></div>
+          </section>}
           <ol>
             {item.rows.map((row, index) => (
               <li key={row.url}>
-                <strong>{labels[row.status]}</strong>　{row.url}
+                <strong>{row.role&&item.mode==='project'?row.role+' · ':''}{labels[row.status]}</strong>　{row.source||row.url}
+                {row.updated&&item.mode==='project'&&<small> {new Date(row.updated).toLocaleString()}{row.excerpt?' · 발췌':''}</small>}
+                {row.quotes?.map((q,i)=><blockquote key={i}>{q}</blockquote>)}
                 {row.note && <p>{row.note}</p>}
-                {!item.running && ['review', 'answered', 'blocked'].includes(row.status) && (
+                {!item.running && item.mode!=='project' && ['review', 'answered', 'blocked'].includes(row.status) && (
                   <button
                     type="button"
                     disabled={busy}
@@ -191,9 +207,10 @@ export function WorkSheets({ model, urls }: { model?: string; urls: string[] }) 
       />
       <select
         aria-label="실행 방식"
-        value={work ? 'work' : 'scan'}
-        onChange={(e) => setWork(e.target.value === 'work')}
+        value={mode}
+        onChange={(e) => setMode(e.target.value as WorkSheet['mode'])}
       >
+        <option value="project">프로젝트 · 역할 분담과 결과 검수</option>
         <option value="scan">공개 본문 찾기 · 모델 사용 없음</option>
         <option value="work">Work · 주소마다 별도 세션</option>
       </select>
@@ -201,7 +218,7 @@ export function WorkSheets({ model, urls }: { model?: string; urls: string[] }) 
         <p>
           {model === undefined
             ? '먼저 작업실에서 ChatGPT를 선택하세요.'
-            : 'ChatGPT · ' + (model || '기본 모델') + ' · 승인과 질문은 개별 세션에서 확인하세요.'}
+            : 'ChatGPT · ' + (model || '기본 모델') + (project?' · 공개 문서만 읽습니다. 담당자 두 명이 동시에 조사하고 편집과 검수를 거칩니다.':' · 승인과 질문은 개별 세션에서 확인하세요.')}
           <label>
             {' '}
             전체 모델 호출 상한{' '}
@@ -220,7 +237,7 @@ export function WorkSheets({ model, urls }: { model?: string; urls: string[] }) 
       <textarea
         rows={2}
         aria-label="할 일"
-        placeholder={work ? '각 페이지에서 할 일' : '찾을 문구'}
+        placeholder={project?'결론, 비교 기준, 필요한 표와 산출물을 적어 주세요.':work ? '각 페이지에서 할 일' : '찾을 문구'}
         value={instruction}
         maxLength={work ? 2000 : 160}
         onChange={(e) => setInstruction(e.target.value)}
@@ -228,10 +245,14 @@ export function WorkSheets({ model, urls }: { model?: string; urls: string[] }) 
       <textarea
         rows={4}
         aria-label="웹 주소 목록"
-        placeholder="한 줄에 주소 하나씩 · 최대 600개"
+        placeholder={project?'한 줄에 공개 HTTPS 주소 하나씩 · 2~8개':'한 줄에 주소 하나씩 · 최대 600개'}
         value={targets}
         onChange={(e) => setTargets(e.target.value)}
       />
+      {project&&list.slice(0,8).map((url,i)=><label key={i}>자료 {i+1}　{url}
+        <input aria-label={'자료 '+(i+1)+' 담당'} value={roles[url]??'자료 '+(i+1)+' 담당'} maxLength={180} onChange={e=>setRoles({...roles,[url]:e.target.value})}/>
+      </label>)}
+      {project&&<p>자료별로 담당할 질문을 정하세요. 조사 메모와 원문 일부가 선택한 모델에 전달됩니다. 기본적으로 자료 수에 편집·검수 2회를 더한 만큼 호출합니다. 보완 시 추가 호출됩니다.</p>}
       <button type="button" onClick={() => setTargets([...new Set([...list, ...urls])].join('\n'))}>
         열린 탭 추가
       </button>
@@ -245,7 +266,7 @@ export function WorkSheets({ model, urls }: { model?: string; urls: string[] }) 
             op: 'prepare',
             input: {
               name,
-              mode: work ? 'work' : 'scan',
+              mode,roles:project?list.map((url,i)=>roles[url]??'자료 '+(i+1)+' 담당'):undefined,
               instruction,
               urls: list,
               calls,
@@ -254,7 +275,7 @@ export function WorkSheets({ model, urls }: { model?: string; urls: string[] }) 
           })
         }
       >
-        목록 미리보기
+        {project?'프로젝트 미리보기':'목록 미리보기'}
       </button>
     </details>
   );

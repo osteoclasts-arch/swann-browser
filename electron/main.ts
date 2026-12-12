@@ -1,4 +1,7 @@
-import { AUTH_FIELDS, originalRequest, publicSearch, requestedUrl } from './execution';
+import {runProject,projectFile} from './work-project';
+import { documentLink, inspectLinks, type Explore } from './public-navigation';
+import { flightRows, publicWork, latestPublicPull, type Flight } from './public-work';
+import { AUTH_FIELDS, directReviewLookup, originalRequest, publicSearch, requestedUrl } from './execution';
 import { prepareSheet, recoverSheet, runSheet, scanText } from './work-sheet';
 import type { WorkSheet, SheetAction } from '../shared/types';
 import { readResearchTab, type ResearchTab } from './research-tabs';
@@ -123,7 +126,7 @@ import {
   describeElementAtPoint,
   detectGoogleAuthNotice,
   inspectWebContents,
-  isSensitiveDomain,
+  isSensitiveDomain, requiresClickApproval,
   isHumanCheckPage,
   maskSensitiveText,
   pickDomElementOnWebContents,
@@ -3570,7 +3573,7 @@ function registerIpcHandlers() {
     return partition;
   };
 
-  const createAgentView = (partition?:string) => {
+  const createAgentView = (partition?:string, allowMove?:(url:string)=>boolean) => {
     if (!agentHostWin || agentHostWin.isDestroyed()) {
       agentHostWin = new BrowserWindow({ show: false, width: 1280, height: 800, skipTaskbar: true });
     }
@@ -3588,8 +3591,8 @@ function registerIpcHandlers() {
     silenceAgent(bgView.webContents);
     if (partition) {
       bgView.webContents.setWindowOpenHandler(() => ({action:'deny'}));
-      bgView.webContents.on('will-navigate', e => e.preventDefault());
-      bgView.webContents.on('will-redirect', e => e.preventDefault());
+      bgView.webContents.on('will-navigate', (e,dest) => { if(!allowMove?.(dest)) e.preventDefault(); });
+      bgView.webContents.on('will-redirect', (e,dest) => { if(!allowMove?.(dest)) e.preventDefault(); });
     }
     bgView.webContents.on('will-navigate', (event, navUrl) => {
       if (navUrl !== 'about:blank' && !isHttpOrHttpsUrl(navUrl)) {
@@ -3599,6 +3602,152 @@ function registerIpcHandlers() {
     agentHostWin.contentView.addChildView(bgView);
     bgView.setBounds({ x: 0, y: 0, width: 1280, height: 800 });
     return bgView;
+  };
+
+  // One short-lived, silent view per public source. No execution surface is exposed to the model.
+  const readPublic = async (
+    url: string,
+    request: string,
+    cancelled: () => boolean,
+    flight?: Flight,
+    root?: string,
+  ) => {
+    const partition = flight ? 'fares-' + crypto.randomUUID() : publicPartition();
+    const ses = session.fromPartition(partition);
+    const original = new URL(url);
+    const allowMove = (href: string) => {
+      const dest = new URL(href);
+      if (isSensitiveDomain(href, getBlockedDomains())) return false;
+      if (root && (!documentLink(root, href) || requiresClickApproval({ text: '', href }))) return false;
+      if (dest.origin !== original.origin && !(root && dest.hostname === 'www.' + original.hostname))
+        return false;
+      if (root && dest.pathname === original.pathname && dest.search === original.search) return true;
+      if (flight)
+        return (
+          href === url ||
+          dest.pathname === '/sgsync' ||
+          /^\/travel\/flights(?:\/search)?\/?$/.test(dest.pathname)
+        );
+      return (
+        !dest.search &&
+        !dest.hash &&
+        dest.pathname.replace(/^\/[a-z]{2}(?:-[a-zA-Z]{2})?\//, '/') === original.pathname
+      );
+    };
+    if (flight) {
+      ses.setPermissionRequestHandler((_w, _p, reply) => reply(false));
+      ses.setPermissionCheckHandler(() => false);
+      ses.on('will-download', (event) => event.preventDefault());
+      ses.webRequest.onBeforeRequest((r, reply) =>
+        reply({ cancel: r.resourceType === 'mainFrame' && (r.method !== 'GET' || !allowMove(r.url)) }),
+      );
+    }
+    const view = createAgentView(partition, allowMove);
+    publicChecks++;
+    const wc = view.webContents;
+    const close = () => {
+      if (!wc.isDestroyed()) wc.close();
+    };
+    const timer = setTimeout(close, 18000);
+    const stop = setInterval(() => {
+      if (cancelled()) close();
+    }, 200);
+    let status = 0;
+    wc.on('did-navigate', (_e, _dest, code) => {
+      status = code;
+    });
+    try {
+      const load = async (dest: string) => {
+        if (
+          cancelled() ||
+          isSensitiveDomain(dest, getBlockedDomains()) ||
+          requiresClickApproval({ text: '', href: dest })
+        )
+          return false;
+        status = 0;
+        await wc.loadURL(dest);
+        return (
+          !cancelled() &&
+          !wc.isDestroyed() &&
+          status >= 200 &&
+          status < 300 &&
+          (wc.getURL() === dest || allowMove(wc.getURL()))
+        );
+      };
+      if (!(await load(url))) return null;
+      if (flight) {
+        for (let i = 0; i < 32 && !cancelled(); i++) {
+          if (wc.isDestroyed()) return null;
+          if (
+            wc.isLoadingMainFrame() ||
+            !/^\/travel\/flights(?:\/search)?\/?$/.test(new URL(wc.getURL()).pathname)
+          ) {
+            await new Promise((resolve) => setTimeout(resolve, 250));
+            continue;
+          }
+          const page = await wc.executeJavaScriptInIsolatedWorld(322, [
+            {
+              code: `(${AUTH_FIELDS})?null:({
+            body:document.querySelector('main,[role=main]')?.innerText.slice(0,80000)||'',
+            date:document.querySelector('input[placeholder=Departure]')?.value||''
+          })`,
+            },
+          ]);
+          if (!page || !allowMove(wc.getURL()) || isHumanCheckPage(wc.getURL(), wc.getTitle(), page.body))
+            return null;
+          const text = flightRows(flight, page.body, page.date);
+          if (text) return { url, text };
+          // A client-side navigation can settle on the empty search UI. Retry the same GET once.
+          if (i === 15 && !page.body.includes('₩') && !(await load(url))) return null;
+          await new Promise((resolve) => setTimeout(resolve, 350));
+        }
+        return null;
+      }
+      const paper = url.match(/^https:\/\/arxiv\.org\/abs\/(\d{4}\.\d{4,5})(v\d+)?$/);
+      if (paper) {
+        const hrefs: string[] = await wc.executeJavaScriptInIsolatedWorld(322, [
+          {
+            code: "Array.from(document.links,l=>l.href).filter(u=>u.startsWith('https://arxiv.org/html/')).slice(0,10)",
+          },
+        ]);
+        const full = hrefs.find(
+          (href) =>
+            href.match(/^https:\/\/arxiv\.org\/html\/(\d{4}\.\d{4,5})(v\d+)?$/)?.[1] === paper[1] &&
+            (!paper[2] || href.endsWith(paper[2])),
+        );
+        if (full) {
+          if (!(await load(full))) return null;
+          url = full;
+        }
+      }
+      const page = await readResearchTab(wc, wc.getURL(), request, true);
+      if (!page || isHumanCheckPage(url, wc.getTitle(), page.text)) return null;
+      if (!root) return page;
+      const { links, section, anchor } = await inspectLinks(wc, root, page.url, request);
+      if (new URL(url).hash && !section) return null;
+      const address = new URL(page.url);
+      if (anchor) address.hash = anchor;
+      if (!documentLink(root, address.href)) return null;
+      return {
+        ...page,
+        url: address.href,
+        excerpt: page.excerpt || !!section,
+        text: section || page.text,
+        links: links.filter(
+          (l) =>
+            !requiresClickApproval({ text: l.label, href: l.url }) &&
+            !isSensitiveDomain(l.url, getBlockedDomains()),
+        ),
+      };
+    } catch {
+      return null;
+    } finally {
+      clearTimeout(timer);
+      clearInterval(stop);
+      close();
+      publicChecks--;
+      releaseHostIfIdle();
+    }
   };
 
   const startBackgroundJob = (
@@ -3622,10 +3771,15 @@ function registerIpcHandlers() {
       active?.info.url && videoSummary(goal, active.info.url) && /^https?:/.test(active.info.url);
     const research = goal.startsWith('[검색 모드]');
     const request = originalRequest(goal);
-    const inferredStart = isMacControl ? null : !research && currentVideo ? active.info.url : inferStartUrlFromGoal(request);
+    const lookup = !research && !startUrl && !sources?.length && !isMacControl && !currentVideo
+      ? publicWork(goal) : undefined;
+    const connectedReviews = !research && !startUrl && !sources?.length && !isMacControl &&
+      directReviewLookup(request) && /gh_direct_reviews|연결된\s*(?:github|깃허브)\s*(?:도구|조회|cli)/i.test(request) &&
+      !isSensitiveDomain('https://github.com', getBlockedDomains());
+    const inferredStart = lookup ? (lookup.kind==='compare'?lookup.urls[0]:lookup.url) : isMacControl || connectedReviews ? null : !research && currentVideo ? active.info.url : inferStartUrlFromGoal(request);
     const resolvedStart = research
       ? (inferredStart && requestedUrl(request,inferredStart) ? inferredStart : publicSearch(request))
-      : isMacControl
+      : isMacControl || connectedReviews
       ? 'about:blank'
       : startUrl?.trim() ||
         inferredStart ||
@@ -3645,8 +3799,8 @@ function registerIpcHandlers() {
     const video = !research && !selected && !isMacControl && videoSummary(goal, resolvedStart);
     const initStep: WebAgentStep = {
       step: 0,
-      thought: selected ? '선택한 탭의 본문을 함께 읽는 중' : video ? '재생을 건드리지 않고 자막 확인 중' : isMacControl ? '맥 화면·앱 상태를 확인하는 중...' : '백그라운드 페이지 불러오는 중...',
-      action: isMacControl || selected || video ? 'inspect' : 'navigate',
+      thought: lookup ? '공개 자료를 조회하는 중' : connectedReviews ? 'GitHub 리뷰 요청 조회 준비 중' : selected ? '선택한 탭의 본문을 함께 읽는 중' : video ? '재생을 건드리지 않고 자막 확인 중' : isMacControl ? '맥 화면·앱 상태를 확인하는 중...' : '백그라운드 페이지 불러오는 중...',
+      action: isMacControl || lookup || connectedReviews || selected || video ? 'inspect' : 'navigate',
       detail: selected ? selected.length + '개 탭' : isMacControl ? displayGoal : jobUrl(resolvedStart),
       status: 'running',
     };
@@ -3699,15 +3853,57 @@ function registerIpcHandlers() {
           throw Error('공개 검색어 또는 직접 조회할 주소를 지정하세요.');
         const source = active?.view?.webContents;
         if (video && isSensitiveDomain(resolvedStart, getBlockedDomains())) throw new Error('보호된 페이지의 자막은 읽지 않습니다.');
-        const pages = selected && await Promise.all(selected.map(async ({id, url}) => {
+        let pages = selected && await Promise.all(selected.map(async ({id, url}) => {
           const tab = tabs.get(id);
           if (!tab?.view || tab.info.incognito || !/^https?:/.test(url) || isSensitiveDomain(url, getBlockedDomains())) return null;
           return readResearchTab(tab.view.webContents, url, goal.split('요청: ').at(-1));
         }));
+        let explore: Explore | undefined;
+        if (lookup?.kind === 'explore') {
+          const root = lookup.url;
+          explore = {
+            url: root,
+            read: async (url) => {
+              if (!documentLink(root, url)) return null;
+              const page = await readPublic(url, request, () => entry.cancelled, undefined, root);
+              return page && 'links' in page ? page : null;
+            },
+          };
+        } else if (lookup) {
+          const stopped = () => entry.cancelled;
+          if (lookup.kind === 'pull') {
+            if (
+              ['github.com', 'api.github.com'].some((host) =>
+                isSensitiveDomain('https://' + host, getBlockedDomains()),
+              )
+            )
+              throw Error('차단된 도메인입니다.');
+            const controller = new AbortController();
+            const timeout = setTimeout(() => controller.abort(), 18000);
+            const stop = setInterval(() => {
+              if (stopped()) controller.abort();
+            }, 200);
+            try {
+              pages = [await latestPublicPull(lookup.repo, controller.signal)];
+            } finally {
+              clearTimeout(timeout);
+              clearInterval(stop);
+            }
+          } else if (lookup.kind === 'flight') {
+            pages = [await readPublic(lookup.url, request, stopped, lookup)];
+          } else {
+            pages = await Promise.all(lookup.urls.map((url) => readPublic(url, request, stopped)));
+          }
+          if (!entry.cancelled && pages.some((p) => !p)) {
+            const missing =
+              lookup.kind === 'compare' ? lookup.urls.filter((_, i) => !pages![i]).join(', ') : lookup.url;
+            throw Error('공개 원문을 확인하지 못했습니다. 결과를 확정하지 않았습니다. ' + missing);
+          }
+        }
         const captions = video && source && !source.isDestroyed() && source.getURL() === resolvedStart
           ? await readCaptions(source, false) : '';
         if (entry.cancelled) return { ok: false, summary: '작업이 중단됐습니다.', steps: [] };
-        if (!selected && !isMacControl && !captions) {
+        if (!explore && !pages && !isMacControl && !connectedReviews && !captions) {
           await loadPage(resolvedStart);
           if (entry.cancelled || !liveContents()) return { ok: false, summary: '작업이 중단됐습니다.', steps: [] };
         }
@@ -3770,7 +3966,7 @@ function registerIpcHandlers() {
             shouldAbort: () => entry.cancelled,
             workOrigin: /^https?:\/\//i.test(resolvedStart) && !isSensitiveDomain(resolvedStart,getBlockedDomains())
               ? new URL(resolvedStart).origin : undefined,
-            pages,
+            pages, explore,
             beforeModel,
             videoSource: video ? { captions, url: resolvedStart } : undefined,
             history,
@@ -3865,24 +4061,39 @@ function registerIpcHandlers() {
       return sheets;
     }
     if (sheet.running) throw Error('진행 중인 작업입니다.');
-    if (action.op === 'remove') {
+    if (action.op === 'export') {
+      const format = action.format;
+      const data = projectFile(sheet, format);
+      const name = sheet.name.replace(/[^a-zA-Z가-힣0-9_-]+/g, '_').slice(0,60);
+      return dialog.showSaveDialog({
+        title:'검토한 프로젝트 저장',
+        defaultPath:path.join(app.getPath('downloads'),name+'.'+format),
+        filters:[{name:format.toUpperCase(),extensions:[format]}],
+      }).then(async ({canceled,filePath})=>{
+        if(!canceled && filePath){
+          if(!filePath.toLowerCase().endsWith('.'+format))throw Error('선택한 파일 형식으로 저장하세요.');
+          await fs.promises.writeFile(filePath,data,{flag:'wx',mode:0o600});
+        }
+        return sheets!;
+      });
+    } else if (action.op === 'remove') {
       sheets = sheets.filter((s) => s !== sheet);
       persistSheets();
     } else if (action.op === 'extend') {
-      if (sheet.mode !== 'work' || sheet.used < sheet.calls || !sheet.rows.some((r) => r.status === 'pending'))
+      if (sheet.mode === 'scan' || sheet.used < sheet.calls || sheet.report || (sheet.mode==='work'&&!sheet.rows.some((r) => r.status === 'pending')))
         throw Error('한도를 소진한 묶음에서만 추가하세요.');
       sheet.calls += 15;
       persistSheets();
     } else if (action.op === 'verify') {
       const row = sheet.rows[action.index];
-      if (!Number.isInteger(action.index) || !row || !['review', 'answered', 'blocked'].includes(row.status))
+      if (sheet.mode === 'project'||!Number.isInteger(action.index) || !row || !['review', 'answered', 'blocked'].includes(row.status))
         throw Error('확인할 항목이 없습니다.');
       row.status = 'verified';
       row.updated = new Date().toISOString();
       persistSheets();
     } else if (action.op === 'start') {
       if (batch) throw Error('다른 묶음이 진행 중입니다.');
-      if (sheet.mode === 'work' && sheet.model === undefined) throw Error('작업실에서 ChatGPT를 선택하세요.');
+      if (sheet.mode !== 'scan' && sheet.model === undefined) throw Error('작업실에서 ChatGPT를 선택하세요.');
       const run: { id: string; stop: boolean; job?: string } = { id: sheet.id, stop: false };
       batch = run;
       const partition = sheet.mode === 'scan' ? publicPartition() : undefined;
@@ -3898,6 +4109,17 @@ function registerIpcHandlers() {
           throw e;
         }
       };
+      if(sheet.mode==='project'){
+        const stopped=()=>run.stop;
+        void runProject(sheet,save,async url=>{
+          if (!documentLink(url,url)||isSensitiveDomain(url,getBlockedDomains())) return null;
+          const page=await readPublic(url,sheet.instruction,stopped,undefined,url);
+          return page && 'links' in page ? {url:page.url,text:maskSensitiveText(page.text),excerpt:page.excerpt}:null;
+        },(system,prompt)=>codexWork.generate(system,prompt,undefined,stopped,sheet.model),stopped)
+          .catch(()=>{sheet.reason='프로젝트 처리나 기록 저장에 실패했습니다.';})
+          .finally(()=>{batch=undefined;});
+        return sheets;
+      }
       void runSheet(
         sheet,
         save,

@@ -1,0 +1,22 @@
+{
+  "procurement":{
+    "name":"채용 계획을 반영한 도구 구매안",
+    "instruction":"15개 보드를 쓰는 팀의 연간 계약을 검토한다. 연간 결제 월 단가 기준 현재 12명과 연초부터 18명인 대안을 각각 산출하고 두 상품의 연간 차액도 구해. 연 예산 1500 USD, 세금 제외. 18명 예산 통과 여부, 무료판으로 대체 가능한지, 추천 결론과 2문장 사내 공지 초안을 써. 비교표는 상품별 1행, 단가와 두 총액은 달러 숫자로 기재.",
+    "sources":[["https://linear.app/pricing","Linear Basic 가격과 무료 플랜 제약 조사"],["https://trello.com/pricing","Trello Standard 가격과 Free 워크스페이스 보드·인원 한도 조사"]]
+  },
+  "gallery":{
+    "name":"뉴욕 미술 스터디 운영안",
+    "instruction":"일반 성인 7명 모두 뉴욕 비거주자이고 토요일 16시 30분부터 150분 관람한다. 총 입장료 한도 205 USD, 할인과 세금 제외. 각 미술관 7명 비용, 예산 잔액, 마감 전 남는 시간과 시간·비용 충족 여부를 표로 작성해. 둘 다 탈락하면 필요한 최소 예산 증액을 구하고, 150분의 활동 시간표와 단체방 공지 초안을 작성해. 예약과 발송 금지.",
+    "sources":[["https://www.moma.org/visit/","MoMA 일반 성인 요금과 토요일 마감 시간 확인"],["https://www.metmuseum.org/plan-your-visit","The Met Fifth Avenue 요금과 토요일 관람 가능 시간 확인"]]
+  },
+  "release":{
+    "name":"배포 일정 회고와 다음 점검일",
+    "instruction":"3개 공식 릴리스의 날짜와 성격을 비교하고 경과일 두 개, 합과 평균, 두 번째 간격 단축률(소수 둘째 자리)을 계산해. 평균을 올림한 일수만큼 마지막 출시일에서 더한 가상 점검일을 구해. 윤년을 반영하고 공식 일정과 가정을 구분해. 회고회의 질문 3개와 45분 진행안도 써. 표는 버전별 한 행씩.",
+    "sources":[["https://www.python.org/downloads/release/python-3120/","3.12.0 배포일과 성격"],["https://www.python.org/downloads/release/python-3121/","3.12.1 배포일과 성격"],["https://www.python.org/downloads/release/python-3122/","3.12.2 배포일과 성격"]]
+  },
+  "seminar":{
+    "name":"3개 분야 공동 세미나 편성",
+    "instruction":"2024년 물리학·화학·생리의학상 수상자 전원의 이름과 공적, 개인 지분을 표로 만들고 분야마다 60분을 개인 지분에 비례해 분배해. 14시 시작, 분야 사이마다 10분 휴식이다. 수상자별 분량과 시작·종료 시각을 표에 표시하고 종료 시각, 전체 강의 시간과 휴식 합을 검산해. 세 분야를 연결하는 질문 2개와 공지 초안도 써.",
+    "sources":[["https://www.nobelprize.org/prizes/physics/2024/summary/","물리학상 수상자별 공적과 지분"],["https://www.nobelprize.org/prizes/chemistry/2024/summary/","화학상 수상자별 공적과 지분"],["https://www.nobelprize.org/prizes/medicine/2024/summary/","생리의학상 수상자별 공적과 지분"]]
+  }
+}
