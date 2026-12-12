@@ -1,8 +1,8 @@
 # Swann Browser (스완 브라우저)
 
-**Powered by Swann Engine — Self-evolving macOS agent browser connected seamlessly with KANT (iPhone).**
+**Powered by Swann Engine — Self-evolving macOS agent browser connected seamlessly with Swann for iPhone.**
 
-> **스완 브라우저 (Swann Browser)** — 말 한마디로 브라우저 UI와 웹사이트 화면을 즉시 진화시키고, 백그라운드 자율 웹 에이전트·맥 앱 제어·아이폰 KANT 원격 연동까지 물리 샌드박스와 Git 타임머신 위에서 안전하게 실행하는 로컬 우선(Local-First) 오픈소스 브라우저입니다.
+> **스완 브라우저 (Swann Browser)** — 말 한마디로 브라우저 UI와 웹사이트 화면을 즉시 진화시키고, 백그라운드 자율 웹 에이전트·맥 앱 제어·아이폰 스완 원격 연동까지 물리 샌드박스와 Git 타임머신 위에서 안전하게 실행하는 로컬 우선(Local-First) 오픈소스 브라우저입니다.
 > 내부에서는 **Swann Engine**이 매 요청에 맞는 최적의 워크플로우를 탐색합니다.
 
 - Website: [swann.kr/browser](https://swann.kr/browser) · Ecosystem: [swann.kr](https://swann.kr)

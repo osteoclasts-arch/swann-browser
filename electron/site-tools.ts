@@ -1,3 +1,5 @@
+import {workMath} from './work-math';
+import { drafts } from './work-drafts';
 import { execFile } from 'node:child_process';
 
 // 화면 클릭 대신 쓰는 사이트 도구. GitHub는 `gh` CLI를 인자 배열로 호출한다(셸 보간 없음).
@@ -55,15 +57,31 @@ function gh(args: string[]): Promise<string> {
   });
 }
 
+const detailFields = 'number,title,url,state,createdAt,updatedAt,headRefOid,baseRefName,isDraft,mergeable,reviewDecision';
+export async function mergeReviewed(a: Record<string,unknown>, run=gh){
+ const repo=validRepo(a.repo), number=validNumber(a.number), method=validMethod(a.method);
+ const head=a.head;
+ if(typeof head!=='string'||!/^[a-f0-9]{40}$/i.test(head))throw Error('pr_view에서 현재 커밋을 먼저 확인하세요.');
+ const view=['pr','view',number,'--repo',repo,'--json',detailFields];
+ const before=JSON.parse(await run(view));
+ if(before.headRefOid!==head||before.state!=='OPEN'||before.isDraft||before.mergeable!=='MERGEABLE'||['CHANGES_REQUESTED','REVIEW_REQUIRED'].includes(before.reviewDecision))
+    throw Error('커밋 또는 병합 상태가 달라졌습니다. 재검토와 새 승인이 필요합니다.');
+ await run(['pr','checks',number,'--repo',repo]);
+ await run(['pr','merge',number,'--repo',repo,'--'+method,'--match-head-commit',head]);
+ return await run(view);
+}
+
 export const SITE_TOOLS: SiteTool[] = [
+  ...drafts,
+  ...workMath,
   {
     name: 'gh_my_prs',
     description: '내가 만든 열린 GitHub PR과 리뷰 요청받은 PR 목록을 저장소 이름 없이 바로 조회',
     args: {},
     risk: 'low',
     run: async () => {
-      const authored = await gh(['search', 'prs', '--author=@me', '--state=open', '--limit', '20']).catch(() => '');
-      const review = await gh(['search', 'prs', '--review-requested=@me', '--state=open', '--limit', '20']).catch(() => '');
+      const search=(filter:string)=>gh(['search','prs',filter,'--state=open','--sort','created','--order','desc','--json','number,title,url,createdAt','--limit','20']);
+      const [authored,review]=await Promise.all([search('--author=@me'),search('--review-requested=@me')]);
       const sections: string[] = [];
       sections.push(`[내가 만든 열린 PR]\n${authored || '(없음)'}`);
       sections.push(`[리뷰 요청받은 PR]\n${review || '(없음)'}`);
@@ -75,14 +93,14 @@ export const SITE_TOOLS: SiteTool[] = [
     description: 'GitHub 저장소의 열린 PR 목록',
     args: { repo: 'owner/name' },
     risk: 'low',
-    run: (a) => gh(['pr', 'list', '--repo', validRepo(a.repo), '--limit', '30']),
+    run: (a) => gh(['pr', 'list', '--repo', validRepo(a.repo), '--limit', '30','--json','number,title,url,createdAt,headRefOid']),
   },
   {
     name: 'pr_view',
-    description: 'GitHub PR 상세(제목·상태·본문·리뷰)',
+    description: 'GitHub PR 상태·최신 커밋·대상 브랜치·리뷰',
     args: { repo: 'owner/name', number: 'PR 번호' },
     risk: 'low',
-    run: (a) => gh(['pr', 'view', validNumber(a.number), '--repo', validRepo(a.repo)]),
+    run: (a) => gh(['pr', 'view', validNumber(a.number), '--repo', validRepo(a.repo),'--json',detailFields]),
   },
   {
     name: 'pr_checks',
@@ -94,11 +112,8 @@ export const SITE_TOOLS: SiteTool[] = [
   {
     name: 'pr_merge',
     description: 'GitHub PR 머지(되돌리기 어려움, 사용자 승인 필요)',
-    args: { repo: 'owner/name', number: 'PR 번호', method: 'merge|squash|rebase' },
+    args: { repo: 'owner/name', number: 'PR 번호', method: 'merge|squash|rebase', head:'pr_view에서 확인한 headRefOid 40자' },
     risk: 'high',
-    run: (a) => {
-      const method = validMethod(a.method);
-      return gh(['pr', 'merge', validNumber(a.number), '--repo', validRepo(a.repo), `--${method}`]);
-    },
+    run: a=>mergeReviewed(a),
   },
 ];

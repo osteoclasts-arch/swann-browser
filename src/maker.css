@@ -1,0 +1,50 @@
+.maker {
+  position:absolute; inset:0; display:grid;
+  grid-template-columns:clamp(252px,32%,420px) minmax(0,1fr);
+  grid-template-rows:auto minmax(0,1fr);
+  color:#173b37; background:#e7efeb; font:13px/1.55 system-ui,sans-serif;
+  overflow:auto;
+}
+.maker header,.maker-actions,.maker nav { display:flex; align-items:center; gap:8px; flex-wrap:wrap }
+.maker header { grid-column:1/-1; padding:12px 18px; background:#fff; border-bottom:1px solid #d9e3dc }
+.maker strong { font:bold 22px Georgia,serif; letter-spacing:-1px; margin-right:12px }
+.maker i { font:600 13px system-ui; letter-spacing:0 }
+.maker header input { flex:1; width:116px; min-width:80px; max-width:360px; border:1px solid #d3dfda; border-radius:8px; padding:8px 10px; color:inherit; background:#fafbf9; font:inherit }
+.maker header span,.maker-actions b { margin-right:auto }
+.maker header span { color:#516e65; font-size:12px }
+.maker button { display:inline-flex; align-items:center; justify-content:center; border:1px solid #cadad3; border-radius:9px; font:600 12px/1.4 system-ui; background:#fff; color:#194b41; padding:8px 11px; cursor:pointer }
+.maker button:disabled { opacity:.46; cursor:default }
+.maker button:hover:enabled { filter:brightness(.94) }
+.maker :focus-visible { outline:2px solid #48b894; outline-offset:2px }
+.maker .primary,.maker button[aria-pressed=true] { background:#146659; color:#fff; border-color:transparent }
+.maker-side { background:linear-gradient(160deg,#192f31,#1d262b); color:#f4faf7; padding:18px; margin:0; min-width:0; overflow:auto; border:0; display:flex; flex-direction:column; gap:10px }
+.maker-side > * { flex-shrink:0 }
+.maker-side nav { gap:3px; background:#142322; border-radius:10px; padding:4px; margin-bottom:10px }
+.maker-side button { color:inherit; background:#ffffff0a; border-color:#ffffff24 }
+.maker-side nav button { flex:1; padding:8px 2px; border:0; background:transparent; white-space:nowrap }
+.maker-side button[aria-pressed=true],.maker-side button.primary { background:#dceee7; color:#173a34 }
+.maker-side h2,.maker h3,.maker p { margin:0 }
+.maker-side h2 { font-size:19px; letter-spacing:-.04em }
+.maker-side h3 { font-size:12px; color:#a3caba; margin:14px 0 2px }
+.maker-side p { color:#c0d2d0; word-break:keep-all; margin-bottom:6px }
+.maker-side .sample { justify-content:space-between; text-align:left; overflow-wrap:anywhere; gap:8px; padding:13px; font-size:13px }
+.maker-side .sample span { color:#a9c8bc; font-size:11px; white-space:nowrap }
+.maker-side textarea { display:block; box-sizing:border-box; width:100%; min-height:140px; resize:vertical; background:#f7faf9; padding:12px; border:0; border-radius:10px; font:inherit; color:#173b37 }
+.maker-side textarea.maker-code { min-height:180px; flex:1 0 200px; background:#101e21; color:#cee4d9; font:12px/1.65 ui-monospace,monospace; tab-size:2 }
+.maker-side .maker-actions { justify-content:flex-end }
+.maker-source { display:flex; align-items:flex-start; gap:8px; padding:9px 3px; border-bottom:1px solid #ffffff21; cursor:pointer; overflow-wrap:anywhere }
+.maker-source input { accent-color:#146659 }
+.maker-source small { display:block; color:#a3caba }
+.maker-versions { margin-top:auto; display:flex; flex-wrap:wrap; gap:6px }
+.maker-versions h3 { width:100% }
+.maker-preview { display:grid; grid-template-rows:auto minmax(160px,1fr) auto; padding:16px; gap:13px; min-width:0; min-height:0; overflow:auto }
+.maker-preview p { font-size:12px; color:#3d5d53; overflow-wrap:anywhere }
+.maker-preview p.maker-error { color:#922c24 }
+.maker-canvas { display:flex; justify-content:center; min-height:0 }
+.maker iframe { width:100%; height:100%; background:white; border:0; border-radius:12px; box-shadow:0 2px 10px #19383212 }
+.viewport-container:has(.maker) { container-type:inline-size }
+@container (max-width:650px) {
+  .maker { grid-template-rows:auto auto minmax(380px,1fr) }
+  .maker-side { grid-column:1/-1; max-height:245px; min-height:140px }
+  .maker-preview { grid-column:1/-1; min-height:380px }
+}

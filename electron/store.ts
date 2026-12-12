@@ -103,6 +103,7 @@ const DEFAULT_MODELS: Record<LLMProvider, string> = {
   gemini: 'auto',
   anthropic: 'auto',
   openai: 'auto',
+  swann: 'deepseek-flash',
   deepseek: 'auto',
   ollama: 'auto',
   antigravity: 'auto',
@@ -1155,7 +1156,7 @@ export async function checkForOpenSourceUpdate(
 // --- Coding & Agent API Usage Aggregation ---
 
 function getModelRatesPerMillion(provider: LLMProvider, model: string): { input: number; output: number } {
-  if (provider === 'ollama' || provider === 'antigravity' || provider === 'demo') return { input: 0, output: 0 };
+  if (provider === 'swann' || provider === 'ollama' || provider === 'antigravity' || provider === 'demo') return { input: 0, output: 0 };
   const m = model.toLowerCase();
   if (provider === 'anthropic') {
     if (m.includes('opus')) return { input: 15, output: 75 };

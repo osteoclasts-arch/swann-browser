@@ -135,15 +135,15 @@ export function computeProactiveSuggestions(input: ObserverInput): ProactiveSugg
     });
   }
 
-  // 6. Tab Clutter (>= 6 open tabs)
-  if (tabs.length >= 6 && !geneIds.has('vertical-project-tabs')) {
+  // Only count pages eligible for native grouping.
+  const groupable = tabs.filter(t => !t.incognito && !t.pinned && /^https?:\/\//i.test(t.url));
+  if (groupable.length >= 6 && !geneIds.has('vertical-project-tabs')) {
     pushIfNew({
       id: 'proactive-vertical-tabs',
       badge: '탭 정리',
-      title: `열린 탭 ${tabs.length}개를 프로젝트별로 묶을까요?`,
-      description: '도메인·주제별로 자동 분류되는 좌측 수직 탭바(접기 지원)로 전환합니다.',
-      prompt: '왼쪽에 프로젝트별로 자동 분류되고 접기 버튼으로 완전히 숨길 수 있는 수직 탭바 만들어줘',
-      targetSlot: 'left-rail',
+      title: `웹 탭 ${groupable.length}개를 정리할까요?`,
+      description: '사이트별로 묶거나 작업 이름을 정하고, 현재 탭바에서 접어 보세요.',
+      prompt: '탭을 사이트별로 묶어줘',
       reason: 'tab-clutter',
     });
   }
@@ -171,7 +171,7 @@ export async function getProactiveSuggestionsWithAI(
 
   const blocked = getBlockedDomains();
   const safeTabs = input.tabs.filter(
-    (t) => /^https?:\/\//i.test(t.url) && !isSensitiveDomain(t.url, blocked)
+    (t) => !t.incognito && /^https?:\/\//i.test(t.url) && !isSensitiveDomain(t.url, blocked)
   );
   if (safeTabs.length < 3) return [];
 

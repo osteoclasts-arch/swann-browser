@@ -16,7 +16,7 @@ const HELP = `swann — Swann 브라우저를 터미널에서 조종 (사용자 
   swann use <tab>                   탭 앞으로 가져오기
   swann close [tab]                 탭 닫기
   swann back | forward | reload
-  swann snapshot                    누를 수 있는 요소 목록(ref)과 본문 앞부분
+  swann snapshot [--find 이름]       누를 수 있는 요소 목록(ref)과 본문 앞부분
   swann text                        본문 전체 텍스트
   swann click <ref>                 요소 클릭 (snapshot의 ref, 예: e12)
   swann type <ref> <text> [--submit] 입력 (--submit: Enter로 제출, 권한 창 거침)
@@ -25,9 +25,9 @@ const HELP = `swann — Swann 브라우저를 터미널에서 조종 (사용자 
   swann screenshot [path]           보이는 탭을 PNG로 저장하고 경로 출력
   swann memory [query]              장기 메모리 검색/조회 (--domain <host>)
   swann history [query]             방문 기록 검색
-  swann exec "<할 일>" [--url u]     Swann 웹 에이전트에게 통째로 맡기기(숨은 창, 수 분)
+  swann exec "<할 일>" [--url u] [--steps 1..40]     Swann 웹 에이전트에게 통째로 맡기기(숨은 창, 수 분)
   swann research "<질문>"           Swann 리서치 엔진으로 출처 대조 보고서(수 분)
-  swann send-to-phone <파일…> [--note "메모"]  아이폰 KANT로 파일/메모 보내기(25MB, 10개까지)
+  swann send-to-phone <파일…> [--note "메모"]  아이폰 스완으로 파일/메모 보내기(25MB, 10개까지)
   swann mcp                         stdio MCP 서버 모드로 실행 (JSON-RPC 2.0)
 
 공통: --tab <id> 로 활성 탭 대신 다른 탭을 지정. --json 으로 원본 JSON 출력.`;
@@ -38,10 +38,11 @@ Swann 브라우저는 사용자의 실제 브라우저다. 로그인·쿠키가 
 앱이 켜져 있어야 한다. 꺼져 있으면 \`open -a "Swann Browser"\` 후 몇 초 기다린다.
 
 ## 두 가지 방법
-1. 통째로 맡기기 — \`swann exec "할 일"\`: Swann의 웹 에이전트가 숨은 창에서 끝까지 하고 요약을 돌려준다. 여러 단계짜리 일에 먼저 쓴다.
+1. 통째로 맡기기 — \`swann exec "할 일"\`: Swann의 웹 에이전트가 숨은 창에서 끝까지 하고 요약을 돌려준다. 기본 15단계. --steps 1..40으로 한도를 지정할 수 있다.
    조사·비교·출처가 필요한 질문은 \`swann research "질문"\` (몇 분 걸리니 백그라운드로 돌리고 기다린다).
 2. 직접 조종 — 화면과 요소를 직접 보며 한 단계씩:
    swann open https://example.com     # 새 탭, 로딩까지 기다림
+   swann snapshot --find 이름         # 긴 목록에서 요소를 찾고 새 ref를 사용한다
    swann snapshot                     # 'e12 button "로그인"' 같은 줄. ref는 매 snapshot마다 바뀐다
    swann click e12
    swann snapshot                     # 행동 뒤엔 다시 읽어 결과를 확인한다
@@ -139,7 +140,10 @@ const MCP_TOOLS = [
     description: 'Inspect interactive elements (refs like e1, f1e2) and text excerpt of the active or specified tab.',
     inputSchema: {
       type: 'object',
-      properties: { tab: { type: 'string', description: 'Optional tab id' } },
+      properties: {
+        find: { type: 'string', maxLength: 120, description: 'Filter interactive elements by label, including deep in long lists.' },
+        tab: { type: 'string', description: 'Optional tab id' },
+      },
     },
   },
   {
@@ -225,6 +229,7 @@ const MCP_TOOLS = [
       properties: {
         goal: { type: 'string', description: 'Goal description' },
         url: { type: 'string', description: 'Optional starting URL' },
+        maxSteps: { type: 'integer', minimum: 1, maximum: 40, description: 'Optional step budget. Default 15.' },
       },
       required: ['goal'],
     },
@@ -268,7 +273,7 @@ const MCP_TOOLS = [
   {
     name: 'swann_send_to_phone',
     cmd: 'send-to-phone',
-    description: 'Send files or a note/URL to the user phone via KANT (requires Computer Control Mode for files).',
+    description: 'Send files or a note/URL to the user phone via Swann for iPhone (requires Computer Control Mode for files).',
     inputSchema: {
       type: 'object',
       properties: {
@@ -380,6 +385,7 @@ async function main() {
   const body = { cmd, tab: flags.tab };
   if (cmd === 'open') Object.assign(body, { url: rest[0], here: flags.here });
   else if (cmd === 'use' || cmd === 'close') body.tab = rest[0] || flags.tab;
+  else if (cmd === 'snapshot') body.find = flags.find;
   else if (cmd === 'click') body.ref = rest[0];
   else if (cmd === 'type') Object.assign(body, { ref: rest[0], text: rest.slice(1).join(' '), submit: flags.submit });
   else if (cmd === 'press') body.key = rest[0];
@@ -387,7 +393,14 @@ async function main() {
   else if (cmd === 'screenshot') body.path = rest[0] && path.resolve(rest[0]);
   else if (cmd === 'memory') Object.assign(body, { q: rest.join(' '), domain: flags.domain, limit: flags.limit });
   else if (cmd === 'history') Object.assign(body, { q: rest.join(' '), limit: flags.limit });
-  else if (cmd === 'exec') Object.assign(body, { goal: rest.join(' '), url: flags.url });
+  else if (cmd === 'exec') {
+    Object.assign(body, { goal: rest.join(' '), url: flags.url });
+    if (Object.hasOwn(flags, 'steps')) {
+      const limit = Number(flags.steps);
+      if (!Number.isInteger(limit) || limit < 1 || limit > 40) throw Error('--steps must be an integer between 1 and 40');
+      body.maxSteps = limit;
+    }
+  }
   else if (cmd === 'research') body.q = rest.join(' ');
   else if (cmd === 'send-to-phone') {
     const isFile = (a) => { try { return fs.statSync(a).isFile(); } catch { return false; } };

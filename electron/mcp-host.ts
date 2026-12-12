@@ -233,11 +233,11 @@ const BUILTIN_TOOLS: McpToolInfo[] = [
     serverName: BUILTIN_SERVER_CONFIG.name,
     name: 'send_to_phone',
     description:
-      '연결된 사용자의 아이폰 KANT 앱으로 링크(URL)·메시지·메모(또는 컴퓨터 제어 모드가 켜진 경우 로컬 파일)를 바로 보냅니다. 사용자가 "내 폰으로 보내줘", "폰으로 링크 보내줘", "KANT로 보내줘"라고 하면 다른 앱을 되묻지 말고 바로 이 도구를 호출하세요.',
+      '연결된 사용자의 아이폰 스완 앱으로 링크(URL)·메시지·메모(또는 컴퓨터 제어 모드가 켜진 경우 로컬 파일)를 바로 보냅니다. 사용자가 "내 폰으로 보내줘", "폰으로 링크 보내줘", "스완으로 보내줘"라고 하면 다른 앱을 되묻지 말고 바로 이 도구를 호출하세요.',
     inputSchema: {
       type: 'object',
       properties: {
-        text: { type: 'string', description: '아이폰 KANT로 보낼 메시지·메모 또는 링크' },
+        text: { type: 'string', description: '아이폰 스완으로 보낼 메시지·메모 또는 링크' },
         url: { type: 'string', description: '보낼 웹페이지 URL (선택)' },
         filePath: { type: 'string', description: '함께 보낼 로컬 파일 경로 (선택, 제어 모드 켜짐 필요)' },
       },

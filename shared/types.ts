@@ -101,12 +101,13 @@ export interface TimeMachineEntry {
   date: string;
 }
 
-export type LLMProvider = 'gemini' | 'anthropic' | 'openai' | 'deepseek' | 'ollama' | 'antigravity' | 'demo';
+export type LLMProvider = 'swann' | 'gemini' | 'anthropic' | 'openai' | 'deepseek' | 'ollama' | 'antigravity' | 'demo';
 
 export type ModelRole = 'plan' | 'evolve' | 'agent' | 'ask' | 'classify' | 'complete';
 export type RoleModels = Partial<Record<ModelRole, string>>;
 
 export interface LLMConfig {
+  plan?: 'pro' | 'max';
   provider: LLMProvider;
   model: string;
   hasApiKey: boolean;
@@ -154,6 +155,16 @@ export interface ApiUsageSummary {
     { calls: number; inputTokens: number; outputTokens: number; costUsd: number }
   >;
   recent: ApiUsageEntry[];
+}
+
+export interface AskIslandState {
+  offset: number;
+  bottom: boolean;
+  message: string;
+  body: string;
+  error: string;
+  reasons: string[];
+  premises: string[];
 }
 
 export interface AskProgress {
@@ -310,6 +321,8 @@ export interface MacCursor {
   step?: string;
 }
 
+export type JobProgress = { id: string; currentUrl?: string; step: WebAgentStep };
+
 export interface BackgroundAgentJob {
   id: string;
   threadId?: string;
@@ -453,6 +466,8 @@ export interface SystemMetrics {
 // --- Phase 2: Web Action Agent ---
 
 export interface PageElementRef {
+  selected?: string;
+  offscreen?: boolean;
   ref: string;
   tag: string;
   role: string;
@@ -549,7 +564,22 @@ export interface WorkPlan {
 
 export type PermissionDecision = 'deny' | 'allow-once' | 'allow-always';
 
+export interface SwannMember { name:string; email:string }
+export type BrowserSource = 'Chrome'|'Safari'|'Edge';
 export interface EmergentBridge {
+  member: {
+    current:()=>Promise<SwannMember|null>;
+    open:(login:boolean)=>Promise<SwannMember|null>;
+    logout:()=>Promise<void>;
+  };
+  maker: {
+    sources: () => Promise<import('./maker').SourceTab[]>;
+    list: () => Promise<import('./maker').Project[]>;
+    save: (draft: import('./maker').Draft, id: string | null, revision: number) => Promise<import('./maker').Project>;
+    generate: (prompt: string, html: string, provider: LLMProvider) => Promise<string>;
+    test: (draft: import('./maker').Draft) => Promise<void>;
+    export: (draft: import('./maker').Draft) => Promise<boolean>;
+  };
   tabs: {
     list: () => Promise<{ tabs: TabInfo[]; activeTabId: string; splitTabId: string | null }>;
     create: (url?: string, options?: { activate?: boolean; incognito?: boolean }) => Promise<TabInfo>;
@@ -571,6 +601,7 @@ export interface EmergentBridge {
     print: (id?: string) => Promise<boolean>;
     savePdf: (id?: string) => Promise<string | null>;
     openDevTools: (id?: string) => Promise<void>;
+    onActivate: (cb: (id: string) => void) => () => void;
     onUpdate: (cb: (state: { tabs: TabInfo[]; activeTabId: string; splitTabId?: string | null }) => void) => () => void;
   };
   vault: {
@@ -594,6 +625,7 @@ export interface EmergentBridge {
     onUpdate: (cb: (status: AdBlockStatus) => void) => () => void;
   };
   history: {
+    importFromBrowser:(source:BrowserSource)=>Promise<{imported:number;full:boolean}>;
     search: (query: string) => Promise<HistoryEntry[]>;
     list: () => Promise<HistoryEntry[]>;
     remove: (url: string) => Promise<HistoryEntry[]>;
@@ -605,7 +637,7 @@ export interface EmergentBridge {
   bookmarks: {
     list: () => Promise<BookmarkEntry[]>;
     toggle: (url: string, title: string) => Promise<{ bookmarked: boolean; bookmarks: BookmarkEntry[] }>;
-    importFromBrowser: () => Promise<{ imported: number; source: string; bookmarks: BookmarkEntry[]; error?: string }>;
+    importFromBrowser: (source?:BrowserSource) => Promise<{ imported: number; source: string; bookmarks: BookmarkEntry[]; error?: string }>;
   };
   viewport: {
     setBounds: (bounds: ViewportBounds) => void;
@@ -630,6 +662,7 @@ export interface EmergentBridge {
     onProgress: (cb: (progress: EvolutionProgress) => void) => () => void;
   };
   shell: {
+    browserMenu: (items: {label: string; group: boolean}[], x: number, y: number) => Promise<number>;
     getOverride: () => Promise<ShellOverrideConfig | null>;
     resetOverride: () => Promise<void>;
     onUpdate: (cb: (override: ShellOverrideConfig | null) => void) => () => void;
@@ -656,9 +689,9 @@ export interface EmergentBridge {
     relaunch: () => Promise<void>;
     onOpenSetupGuide: (cb: () => void) => () => void;
   };
-  attach: { extract: (name: string, base64: string) => Promise<AttachmentInfo> };
+  attach: { describe: (base64: string) => Promise<string>; extract: (name: string, base64: string) => Promise<AttachmentInfo> };
   plan: {
-    assess: (goal: string, history: string) => Promise<{ ok: true; complex: boolean; reason: string } | { ok: false; error: string }>;
+    assess: (goal: string, history: string) => Promise<{ ok: true; evolve: boolean; complex: boolean; reason: string } | { ok: false; error: string }>;
     consensus: (goal: string, history: string) => Promise<{ ok: true; plan: WorkPlan } | { ok: false; error: string }>;
     emergent: (goal: string, history: string) => Promise<{ ok: true; plan: WorkPlan } | { ok: false; error: string }>;
   };
@@ -694,6 +727,7 @@ export interface EmergentBridge {
     highlightText: (text: string) => Promise<number>;
     scrollTo: (y: number) => Promise<void>;
     onAgentStep: (cb: (step: WebAgentStep) => void) => () => void;
+    onJobProgress: (cb: (update: JobProgress) => void) => () => void;
     onBackgroundJobsUpdate: (cb: (jobs: BackgroundAgentJob[]) => void) => () => void;
     onPageSelection: (cb: (sel: PageSelectionEvent) => void) => () => void;
     onContextEvolve: (cb: (picked: PickedDomElement) => void) => () => void;
@@ -731,6 +765,8 @@ export interface EmergentBridge {
     rollback: (hash?: string) => Promise<{ ok: boolean; genes: CompiledGene[]; error?: string }>;
   };
   ask: {
+    island: (state: AskIslandState | null) => void;
+    onAction: (cb: (action: 'close' | 'connect') => void) => () => void;
     run: (question: string, context?: string) => Promise<{ ok: true; result: AskResult } | { ok: false; error: string }>;
     onProgress: (cb: (progress: AskProgress) => void) => () => void;
   };

@@ -495,6 +495,8 @@ export default function VerticalProjectTabs({ sdk }: { sdk: any }) {
       }
       return '*://*/*';
     })();
+    // No generic focus recipe yet. Never substitute a site-wide color inversion.
+    if (!isYoutube && !/(다크\s*모드|dark\s*mode|색상?\s*반전)/i.test(p)) return null;
     const urlPattern = isYoutube ? '*://*.youtube.com/*' : activeHost;
     const css = isYoutube
       ? `ytd-rich-section-renderer, ytd-reel-shelf-renderer, ytd-rich-shelf-renderer[is-shorts], a[title="Shorts"], ytd-mini-guide-entry-renderer[aria-label="Shorts"], #related, #secondary, #secondary-inner, #comments, .ytp-ce-element, .ytp-endscreen-content { display: none !important; }\nytd-watch-flexy #columns { justify-content: center !important; }\nytd-watch-flexy #primary { max-width: 1280px !important; width: 100% !important; margin: 0 auto !important; padding-right: 0 !important; }`

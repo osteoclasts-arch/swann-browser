@@ -1,7 +1,4 @@
-@import url("https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600&family=Geist+Mono:wght@400;500&display=swap");
-
 :root {
-  /* shortcut: 글꼴은 Google Fonts 에서 받아옴(오프라인이면 시스템 글꼴). 오프라인 일관성이 필요해지면 폰트 파일 번들 */
   /* swann.kr 과 같은 토큰: 회색 바탕 위 흰 카드, 가는 선, 초록 포인트 */
   --bg: #f6f6f6;
   --surface: #ffffff;
@@ -1399,15 +1396,6 @@ pre {
 .mode-switch button{font:inherit;font-size:11px;font-weight:550;padding:2px 9px;border:0;border-radius:999px;background:transparent;color:var(--muted);cursor:pointer}
 .mode-switch button.on{background:var(--glass-bg);color:var(--text);box-shadow:var(--glass-shadow-sm)}
 .url-capsule.ask-on{box-shadow:0 0 0 2px rgba(34,197,94,.35)}
-.ask-panel{margin:0 12px 8px;padding:12px 14px;border-radius:16px;background:rgba(255,255,255,.92);backdrop-filter:var(--glass-blur);-webkit-backdrop-filter:var(--glass-blur);border:.5px solid var(--border);box-shadow:var(--glass-shadow);max-height:42vh;overflow:auto;flex-shrink:0;font-size:12.5px}
-.ask-head{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px}
-.ask-close{border:0;background:transparent;font-size:16px;cursor:pointer;color:var(--muted)}
-.ask-status{color:var(--muted)}.ask-err{color:var(--danger)}
-.ask-cons,.ask-cons-box ul{margin:6px 0 0;padding-left:18px;color:var(--muted)}
-.ask-meta{display:flex;flex-wrap:wrap;gap:10px;color:var(--muted);margin-bottom:8px}.ask-meta b{color:var(--text)}
-.ask-body{white-space:pre-wrap;font:inherit;line-height:1.6;margin:0}
-.ask-cons-box{margin-top:10px;color:var(--muted)}.ask-cons-box summary{cursor:pointer}
-
 /* Site Agent side panel */
 .site-agent{width:320px;flex:none;display:flex;flex-direction:column;border-radius:18px;border:0.5px solid var(--border);background:rgba(255,255,255,.62);backdrop-filter:blur(20px);overflow:hidden}
 .site-agent-head{display:flex;justify-content:space-between;align-items:center;padding:12px 14px;border-bottom:1px solid var(--border-subtle)}
@@ -1423,7 +1411,7 @@ pre {
 .app-shell { background: var(--bg); }
 .internal-page { background: var(--surface); }
 .viewport-container, .rail-gene-card, .site-agent, .card, .gene-card:hover, .bottom-gene-bar,
-.omnibox-dropdown, .ask-panel, .proactive-ribbon, .toast-ribbon, .slot-pick-card, .vibe-modal {
+.omnibox-dropdown, .proactive-ribbon, .toast-ribbon, .slot-pick-card, .vibe-modal {
   background: var(--surface);
   border: 1px solid var(--border);
   backdrop-filter: none;
@@ -1536,6 +1524,8 @@ pre {
 .plan-actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 8px; }
 
 /* work 모드 첨부 칩 */
+.work-step-limit { display: inline-flex; gap: 4px; align-items: center; font-size: 12px; white-space: nowrap; cursor: pointer; }
+.work-step-limit input { accent-color: currentColor; margin: 0; }
 .attach-chips { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 6px; }
 .attach-chip { font-size: 12px; padding: 4px 8px; border-radius: 999px; background: rgba(89,194,106,.16); display: inline-flex; gap: 6px; align-items: center; }
 .attach-chip.bad { background: rgba(220,120,60,.18); }
@@ -1586,3 +1576,11 @@ pre {
 .history-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border-radius: 11px; border: 1px solid var(--border); background: var(--surface); cursor: pointer; text-align: left; }
 .history-row:hover { background: var(--well-bg); }
 .more-tools-bar { margin: 0 10px 8px; padding: 6px 10px; border-radius: 14px; background: var(--surface); border: 1px solid var(--border); display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex-shrink: 0; }
+
+.sw-layout { border:0; min-width:0; display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:8px 14px; margin:0 10px 8px; background:#e0eee8; color:#164c41; border-radius:12px; font-size:12px; -webkit-app-region:no-drag }
+.sw-layout span { margin-right:auto }
+.sw-layout :is(button,input,select), .sw-group { padding:6px 9px; border:1px solid #c3d9d0; background:#fff; color:#174f42; font:inherit; border-radius:8px }
+.sw-layout .apply { background:#146659; color:white }
+.sw-group { flex:none; display:flex; align-items:center; justify-content:flex-start; gap:5px; height:28px; font-size:11px; font-weight:600; background:#e1eee8; cursor:pointer; margin:3px; white-space:nowrap; -webkit-app-region:no-drag }
+.sw-group span { max-width:120px; overflow:hidden; text-overflow:ellipsis }
+.sw-group:hover { background:#c4e1d6 }

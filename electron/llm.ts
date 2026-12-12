@@ -1,3 +1,5 @@
+import { tabRequest } from '../shared/tabLayout';
+import { createHash } from 'node:crypto';
 import { execFile, spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -13,9 +15,7 @@ import {
   saveGene,
   saveMemory,
   saveShellOverride,
-  saveTabBarMode,
   searchMemory,
-  toggleGene,
 } from './store';
 import {
   buildDemoGene,
@@ -39,7 +39,6 @@ import type {
   ShellOverrideConfig,
   SiteReaBlueprint,
   SlotName,
-  TabBarMode,
 } from '../shared/types';
 
 function formatReaBlueprintPrompt(bp?: SiteReaBlueprint): string {
@@ -74,7 +73,7 @@ PRODUCT PURPOSE & OUTCOME VERIFICATION (CRITICAL):
 - UI Genes & Layout:
   * Match the swann.kr design system: clean white/surface cards (--surface, --bg, 1px solid --border, --text, --muted, --accent), crisp 4px spacing scale, zero AI-slop (no neon/purple gradients, no decorative buzzword badges, no redundant filler text).
   * If a sidebar/panel can collapse, ALWAYS call \`sdk.ui.setRailCollapsed(collapsed)\` and listen to \`sdk.bus.on('rail:expand', ...)\` so the host rail actually hides (0px) and the webpage expands.
-  * If the user asks to switch between top tab bar and vertical tab bar, use the Tier 2 Shell action with \`"tabBarMode": "top" | "vertical"\` rather than inventing a duplicate tab bar.
+  * Tab orientation is managed separately by the host. Never include tabBarMode in shell actions.
 
 Turn the user's request into ONE of:
 (A) a Tier 1 UI Gene (React + TypeScript) running inside an isolated <iframe sandbox="allow-scripts">,
@@ -86,7 +85,7 @@ Output format — ALWAYS use TWO separate fenced blocks (NEVER embed TSX code in
 
 1) First, a short \`\`\`json metadata block:
 - Delete: { "action": "delete", "deleteIds": ["gene-id"] }
-- Tier 2 Shell: { "action": "shell", "shell": { "reset": false, "themeName": "...", "layoutMode": "default"|"bottom-nav"|"zen-compact", "tabBarMode": "top"|"vertical", "customCss": "..." } }
+- Tier 2 Shell: { "action": "shell", "shell": { "reset": false, "themeName": "...", "layoutMode": "default"|"bottom-nav"|"zen-compact", "customCss": "..." } }
 - Upsert Gene:
 \`\`\`json
 {
@@ -154,6 +153,7 @@ SANDBOX & LAYOUT RULES (CRITICAL):
 const FALLBACK_LATEST_MODELS: Record<LLMProvider, string[]> = {
   gemini: ['gemini-4-neon', 'gemini-4-carbon', 'gemini-3.8-flash', 'gemini-2.5-flash'],
   anthropic: ['claude-sonnet-5-5', 'claude-opus-5-5', 'claude-haiku-5-5', 'claude-sonnet-4-5'],
+  swann: ['deepseek-flash'],
   deepseek: ['deepseek-flash'],
   openai: ['gpt-6.2-sol', 'gpt-6.2-astra', 'gpt-6-luna', 'gpt-6.1-terra', 'gpt-5', 'gpt-4.1'],
   ollama: ['qwen2.5-coder:7b', 'llama3.3'],
@@ -198,8 +198,20 @@ function listAgyModels(): Promise<string[]> {
   });
 }
 
-const chatUrl = (p: LLMProvider) => (p === 'deepseek' ? 'https://api.deepseek.com/chat/completions' : 'https://api.openai.com/v1/chat/completions');
+export async function verifySwannPlan(key:string):Promise<'pro'|'max'> {
+  if(!key.startsWith('swk_'))throw new Error('Swann 구독 키를 입력해 주세요.');
+  const result=await fetch('https://swann.kr/api/chat',{
+    headers:{'x-license-key':key},redirect:'error',signal:AbortSignal.timeout(12000)
+  });
+  if(!result.ok)throw new Error('요금제 확인에 실패했습니다.');
+  const {plan}=await result.json() as {plan?:string};
+  if(plan!=='pro'&&plan!=='max')throw new Error('유효한 구독 키가 필요합니다.');
+  return plan;
+}
 
+const chatUrl = (p: LLMProvider) => (p==='swann'?'https://swann.kr/api/v1/chat/completions':p === 'deepseek' ? 'https://api.deepseek.com/chat/completions' : 'https://api.openai.com/v1/chat/completions');
+
+const discoveringModels = new Map<string, Promise<string>>();
 const resolvedAutoModelCache = new Map<string, { model: string; expiresAt: number }>();
 
 export async function fetchAvailableModels(
@@ -212,6 +224,8 @@ export async function fetchAvailableModels(
 
   const cfg = getLLMConfig();
   const apiKey = (explicitApiKey ?? '').trim() || getResolvedApiKey(undefined, provider);
+  if(provider==='swann') return {models:fallback,recommended:fallback[0]};
+  if(apiKey.startsWith('swk_'))return {models:[],recommended:'',error:'Swann 요금제를 선택하세요.'};
   const ollamaUrl = (explicitOllamaUrl || cfg.ollamaUrl || 'http://localhost:11434').replace(/\/$/, '');
 
   try {
@@ -293,15 +307,21 @@ export async function fetchAvailableModels(
 }
 
 async function resolveModelName(provider: LLMProvider, configuredModel: string, apiKey: string, ollamaUrl?: string): Promise<string> {
+  if (provider==='swann')return 'deepseek-flash';
   if (configuredModel && configuredModel !== 'auto') return configuredModel;
-  const cacheKey = `${provider}:${apiKey.slice(-6)}:${ollamaUrl || ''}`;
+  const cacheKey = `${provider}:${createHash('sha256').update(apiKey).digest('hex')}:${ollamaUrl || ''}`;
   const cached = resolvedAutoModelCache.get(cacheKey);
   if (cached && cached.expiresAt > Date.now()) return cached.model;
-  const discovered = await fetchAvailableModels(provider, apiKey, ollamaUrl);
-  if (!discovered.error) {
-    resolvedAutoModelCache.set(cacheKey, { model: discovered.recommended, expiresAt: Date.now() + 10 * 60_000 });
-  }
-  return discovered.recommended;
+  const pending = discoveringModels.get(cacheKey);
+  if (pending) return pending;
+  const lookup = fetchAvailableModels(provider, apiKey, ollamaUrl).then(discovered => {
+    if (!discovered.error) {
+      resolvedAutoModelCache.set(cacheKey, { model: discovered.recommended, expiresAt: Date.now() + 10 * 60_000 });
+    }
+    return discovered.recommended;
+  }).finally(() => discoveringModels.delete(cacheKey));
+  discoveringModels.set(cacheKey, lookup);
+  return lookup;
 }
 
 function supportsCustomTemperature(provider: LLMProvider, model: string): boolean {
@@ -323,6 +343,7 @@ async function fetchOpenAICompat(
   const send = () =>
     fetch(url, {
       method: 'POST',
+      redirect:'error',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
       body: JSON.stringify(payload),
       signal: AbortSignal.timeout(120_000),
@@ -408,6 +429,7 @@ export interface LLMImageAttachment {
 }
 
 export interface LLMCallMeta {
+  modelOverride?: string;
   operation?: ApiUsageOperation;
   label?: string;
   images?: LLMImageAttachment[];
@@ -573,7 +595,7 @@ async function invokeProviderStream(
     return { text, usage };
   }
 
-  if (provider === 'openai' || provider === 'deepseek') { // DeepSeek은 OpenAI 형식 API
+  if (provider === 'openai' || provider === 'deepseek' || provider === 'swann') {
     if (!apiKey) throw new Error(`${provider} API key is not configured.`);
     const userContent =
       imgs.length > 0
@@ -830,7 +852,7 @@ export async function callLLMStream(
   if (cfg.provider === 'demo') throw new Error('DEMO_MODE');
 
   const roleModel = meta?.operation && !meta.noRoleModel ? (cfg.roleModels as Record<string, string> | undefined)?.[meta.operation] : undefined;
-  const effectiveModel = await resolveModelName(cfg.provider, roleModel || cfg.model, apiKey, cfg.ollamaUrl);
+  const effectiveModel = await resolveModelName(cfg.provider, meta?.modelOverride || roleModel || cfg.model, apiKey, cfg.ollamaUrl);
   try {
     const out = await invokeProviderStream(cfg.provider, effectiveModel, apiKey, cfg.ollamaUrl, systemPrompt, userPrompt, onToken, meta?.images);
     finalizeAndRecordUsage(cfg.provider, effectiveModel, systemPrompt, userPrompt, out.text, out.usage, meta);
@@ -873,7 +895,8 @@ export async function callLLMVision(
   userPrompt: string,
   imageBase64?: string,
   mimeType: 'image/jpeg' | 'image/png' = 'image/jpeg',
-  modelOverride?: string
+  modelOverride?: string,
+  requireImage = false
 ): Promise<string> {
   const cfg = getLLMConfig();
   if (cfg.provider === 'antigravity') {
@@ -890,7 +913,14 @@ export async function callLLMVision(
     });
     if (fast) return fast;
   }
-  if (!imageBase64) return callLLM(systemPrompt, userPrompt);
+  const textOnly = () => {
+    if (requireImage) throw Error("이미지 입력을 지원하는 모델이 필요합니다.");
+    return callLLM(systemPrompt, userPrompt, {
+      operation: 'agent', label: 'dom-step',
+      modelOverride: cfg.provider === 'antigravity' ? cfg.stepModel : modelOverride,
+    });
+  };
+  if (!imageBase64) return textOnly();
 
   const apiKey = getResolvedApiKey();
   if (cfg.provider === 'demo') throw new Error('DEMO_MODE');
@@ -1057,10 +1087,10 @@ export async function callLLMVision(
   } catch (err) {
     // 비전 미지원(4xx 요청 오류)일 때만 텍스트로 재시도. 429·5xx·네트워크 오류는 재호출하면 요금만 두 번 나간다
     if (!/\((400|415|422)\)/.test(err instanceof Error ? err.message : String(err))) throw err;
-    return callLLM(systemPrompt, userPrompt);
+    return textOnly();
   }
 
-  return callLLM(systemPrompt, userPrompt);
+  return textOnly();
 }
 
 const PATCH_RE = /<<<<<<< SEARCH\r?\n([\s\S]*?)\r?\n=======\r?\n([\s\S]*?)\r?\n?>>>>>>> REPLACE/g;
@@ -1418,26 +1448,6 @@ export async function planEvolution(
   }
 }
 
-function matchDirectTabBarSwitch(prompt: string): TabBarMode | null {
-  const p = (prompt || '').trim();
-  if (!p) return null;
-  const hasCustomFeatureRequest = /(검색|그룹|분류|메모리|자동\s*정리|추가|개선|수정|접기|펼치|테마|색상|다크|라이트|커스텀)/i.test(p);
-  if (hasCustomFeatureRequest) return null;
-  if (
-    /(수직\s*탭|세로\s*탭|사이드\s*탭|왼쪽\s*탭|vertical\s*tab)/i.test(p) &&
-    /(전환|바꿔|바꾸|변경|켜|사용|보여|쓰고|모드|해줘|switch|enable|use)/i.test(p)
-  ) {
-    return 'vertical';
-  }
-  if (
-    /(상단\s*탭|가로\s*탭|위쪽\s*탭|기본\s*탭|top\s*tab|horizontal\s*tab)/i.test(p) &&
-    /(전환|바꿔|바꾸|변경|켜|돌려|복원|사용|보여|모드|해줘|switch|restore|use)/i.test(p)
-  ) {
-    return 'top';
-  }
-  return null;
-}
-
 export async function evolveGene(
   req: EvolutionRequest,
   onProgress: (p: EvolutionProgress) => void
@@ -1450,22 +1460,13 @@ export async function evolveGene(
 
   onProgress({ stage: 'planning', message: 'Analyzing intent & browser capabilities...' });
 
+  // Native tab changes belong to the interactive preview, never the Gene Git rollback stack.
   if (!existing) {
-    const directMode = matchDirectTabBarSwitch(req.prompt);
-    if (directMode) {
-      const saved = saveTabBarMode(directMode);
-      if (saved === 'top') {
-        for (const g of existingGenes) {
-          if (g.manifest.enabled && g.manifest.slots.hide?.includes('tab-strip')) {
-            await toggleGene(g.manifest.id, false);
-          }
-        }
-      }
-      onProgress({
-        stage: 'done',
-        message: saved === 'vertical' ? '수직 탭바로 전환했습니다.' : '상단 탭바로 전환했습니다.',
-      });
-      return { ok: true, action: 'shell', tabBarMode: saved };
+    const request = tabRequest(req.prompt);
+    if (request === 'keep' || (request?.mode && !request.by)) {
+      const error = request === 'keep' ? '탭 표시를 변경하지 않았습니다.' : '탭 정리에서 위치를 미리 보고 적용하세요.';
+      onProgress({ stage: 'error', message: error });
+      return { ok: false, error };
     }
   }
 
@@ -1612,6 +1613,9 @@ export async function evolveGene(
       const payload = parseEvolutionResponse(raw);
 
       if (payload.action === 'shell' && payload.shell) {
+        if ('tabBarMode' in payload.shell) {
+          return { ok: false, error: '탭 위치는 탭 정리에서 미리 보고 적용하세요.' };
+        }
         onProgress({ stage: 'committing', message: 'Applying Tier 2 shell mutation & Git snapshot...' });
         if (payload.shell.reset) {
           resetShellOverride();
@@ -1625,20 +1629,8 @@ export async function evolveGene(
           prompt: req.prompt,
           updatedAt: new Date().toISOString(),
         });
-        let nextTabMode: TabBarMode | undefined;
-        const requestedTabMode = (payload.shell as { tabBarMode?: TabBarMode }).tabBarMode;
-        if (requestedTabMode === 'top' || requestedTabMode === 'vertical') {
-          nextTabMode = saveTabBarMode(requestedTabMode);
-          if (nextTabMode === 'top') {
-            for (const g of existingGenes) {
-              if (g.manifest.enabled && g.manifest.slots.hide?.includes('tab-strip')) {
-                await toggleGene(g.manifest.id, false);
-              }
-            }
-          }
-        }
         onProgress({ stage: 'done', message: `Tier 2 shell updated: ${savedShell.themeName}` });
-        return { ok: true, action: 'shell', shellOverride: savedShell, tabBarMode: nextTabMode, usedDemo: false };
+        return { ok: true, action: 'shell', shellOverride: savedShell, usedDemo: false };
       }
 
       if (payload.action === 'delete') {

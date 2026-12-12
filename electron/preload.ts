@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 import type {
   AdBlockStatus,
   BackgroundAgentJob,
+  JobProgress,
   CompiledGene,
   DownloadItemInfo,
   DownloadNotice,
@@ -30,6 +31,14 @@ import type {
 } from '../shared/types';
 
 const api: EmergentBridge = {
+  maker: {
+    sources: () => ipcRenderer.invoke('maker:sources'),
+    list: () => ipcRenderer.invoke('maker:list'),
+    save: (draft, id, revision) => ipcRenderer.invoke('maker:save', draft, id, revision),
+    generate: (prompt, html, provider) => ipcRenderer.invoke('maker:generate', prompt, html, provider),
+    test: draft => ipcRenderer.invoke('maker:test', draft),
+    export: draft => ipcRenderer.invoke('maker:export', draft),
+  },
   tabs: {
     list: () => ipcRenderer.invoke('tabs:list'),
     create: (url?: string, options?: { activate?: boolean; incognito?: boolean }) => ipcRenderer.invoke('tabs:create', url, options),
@@ -52,6 +61,11 @@ const api: EmergentBridge = {
     print: (id?: string) => ipcRenderer.invoke('tabs:print', id),
     savePdf: (id?: string) => ipcRenderer.invoke('tabs:savePdf', id),
     openDevTools: (id?: string) => ipcRenderer.invoke('tabs:openDevTools', id),
+    onActivate: (cb: (id: string) => void) => {
+      const listener = (_: Electron.IpcRendererEvent, id: string) => cb(id);
+      ipcRenderer.on('tabs:active', listener);
+      return () => ipcRenderer.removeListener('tabs:active', listener);
+    },
     onUpdate: (cb: (state: { tabs: TabInfo[]; activeTabId: string; splitTabId?: string | null }) => void) => {
       const listener = (_: Electron.IpcRendererEvent, state: { tabs: TabInfo[]; activeTabId: string; splitTabId?: string | null }) => cb(state);
       ipcRenderer.on('tabs:updated', listener);
@@ -86,7 +100,13 @@ const api: EmergentBridge = {
       return () => ipcRenderer.removeListener('adblock:updated', listener);
     },
   },
+  member:{
+    current:()=>ipcRenderer.invoke('member:current'),
+    open:(login)=>ipcRenderer.invoke('member:open',login),
+    logout:()=>ipcRenderer.invoke('member:logout'),
+  },
   history: {
+    importFromBrowser:(source)=>ipcRenderer.invoke('history:importFromBrowser',source),
     search: (query: string) => ipcRenderer.invoke('history:search', query),
     list: () => ipcRenderer.invoke('history:list'),
     remove: (url: string) => ipcRenderer.invoke('history:remove', url),
@@ -99,7 +119,7 @@ const api: EmergentBridge = {
   bookmarks: {
     list: () => ipcRenderer.invoke('bookmarks:list'),
     toggle: (url: string, title: string) => ipcRenderer.invoke('bookmarks:toggle', url, title),
-    importFromBrowser: () => ipcRenderer.invoke('bookmarks:importFromBrowser'),
+    importFromBrowser: (source) => ipcRenderer.invoke('bookmarks:importFromBrowser',source),
   },
   viewport: {
     setBounds: (bounds: ViewportBounds) => ipcRenderer.send('viewport:setBounds', bounds),
@@ -134,6 +154,7 @@ const api: EmergentBridge = {
     },
   },
   shell: {
+    browserMenu: (items, x, y) => ipcRenderer.invoke('shell:browserMenu', items, x, y),
     getOverride: () => ipcRenderer.invoke('shell:getOverride'),
     resetOverride: () => ipcRenderer.invoke('shell:resetOverride'),
     onUpdate: (cb: (override: ShellOverrideConfig | null) => void) => {
@@ -169,7 +190,7 @@ const api: EmergentBridge = {
       return () => ipcRenderer.removeListener('kant:openSetupGuide', listener);
     },
   },
-  attach: { extract: (name: string, base64: string) => ipcRenderer.invoke('attach:extract', name, base64) },
+  attach: { describe: (base64: string) => ipcRenderer.invoke('attach:describe', base64), extract: (name: string, base64: string) => ipcRenderer.invoke('attach:extract', name, base64) },
   plan: {
     assess: (goal: string, history: string) => ipcRenderer.invoke('plan:assess', goal, history),
     consensus: (goal: string, history: string) => ipcRenderer.invoke('plan:consensus', goal, history),
@@ -211,6 +232,11 @@ const api: EmergentBridge = {
       const listener = (_: Electron.IpcRendererEvent, step: WebAgentStep) => cb(step);
       ipcRenderer.on('web:agentStep', listener);
       return () => ipcRenderer.removeListener('web:agentStep', listener);
+    },
+    onJobProgress: (cb: (update: JobProgress) => void) => {
+      const listener = (_: Electron.IpcRendererEvent, update: JobProgress) => cb(update);
+      ipcRenderer.on('web:jobProgress', listener);
+      return () => ipcRenderer.removeListener('web:jobProgress', listener);
     },
     onBackgroundJobsUpdate: (cb: (jobs: BackgroundAgentJob[]) => void) => {
       const listener = (_: Electron.IpcRendererEvent, jobs: BackgroundAgentJob[]) => cb(jobs);
@@ -278,6 +304,12 @@ const api: EmergentBridge = {
     rollback: (hash?: string) => ipcRenderer.invoke('timemachine:rollback', hash),
   },
   ask: {
+    island: state => ipcRenderer.send('ask:island', state),
+    onAction: cb => {
+      const listener = (_: Electron.IpcRendererEvent, action: 'close' | 'connect') => cb(action);
+      ipcRenderer.on('ask:action', listener);
+      return () => ipcRenderer.removeListener('ask:action', listener);
+    },
     run: (question: string, context?: string) => ipcRenderer.invoke('ask:run', question, context),
     onProgress: (cb: (progress: AskProgress) => void) => {
       const listener = (_: Electron.IpcRendererEvent, progress: AskProgress) => cb(progress);

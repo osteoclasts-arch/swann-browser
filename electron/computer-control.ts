@@ -345,7 +345,7 @@ const tool = (name: string, description: string, properties: Record<string, unkn
 export const KANT_BRIDGE_TOOLS: McpToolInfo[] = [
   tool(
     'computer_ask_phone',
-    '로그인 아이디/비밀번호 입력(login=true), 로그인 방법 선택지(options 배열, 예: QR 로그인/일회용 번호/다시 입력), 인증번호(OTP·SMS·이메일, placeholder+ttl_seconds), 또는 카카오/PASS 본인인증 완료 확인이 필요할 때 아이폰 KANT 채팅에 보안 카드를 띄우고 사용자의 선택이나 입력을 받아온다. 답을 받으면 바로 이어서 절차를 끝까지 완료한다.',
+    '로그인 아이디/비밀번호 입력(login=true), 로그인 방법 선택지(options 배열, 예: QR 로그인/일회용 번호/다시 입력), 인증번호(OTP·SMS·이메일, placeholder+ttl_seconds), 또는 카카오/PASS 본인인증 완료 확인이 필요할 때 아이폰 스완 채팅에 보안 카드를 띄우고 사용자의 선택이나 입력을 받아온다. 답을 받으면 바로 이어서 절차를 끝까지 완료한다.',
     {
       title: { type: 'string', description: '카드 제목(예: 네이버 로그인 방법 선택, 서울대학교 통합로그인 인증번호)' },
       prompt: { type: 'string', description: '안내 문구(예: 아이디 또는 비밀번호가 맞지 않습니다. 어떤 방법으로 로그인할까요?)' },
@@ -363,7 +363,7 @@ export const COMPUTER_MCP_TOOLS: McpToolInfo[] = [
   tool('computer_list', '폴더의 파일 목록(이름·크기·수정일). "~/Desktop" 같은 경로 가능.', { path: { type: 'string' } }, ['path']),
   tool('computer_find', '파일 이름(일부)으로 맥 전체에서 파일 검색(Spotlight). 바탕화면·문서 등에서 찾을 때.', { name: { type: 'string' }, dir: { type: 'string', description: '검색 시작 폴더(선택)' } }, ['name']),
   tool('computer_read', '텍스트 파일 내용을 읽는다(최대 200KB).', { path: { type: 'string' } }, ['path']),
-  tool('computer_send_file', '완성 파일(PSD, XLSX, PPTX, PDF, PNG 등)을 사용자의 KANT 채팅으로 보낸다(폰에서 열람·다운로드). KANT에서 온 일 또는 연결 시 동작.', { path: { type: 'string' }, paths: { type: 'array', items: { type: 'string' }, description: '여러 파일을 한 번에 보낼 때 사용' } }),
+  tool('computer_send_file', '완성 파일(PSD, XLSX, PPTX, PDF, PNG 등)을 사용자의 스완 채팅으로 보낸다(폰에서 열람·다운로드). 스완에서 온 일 또는 연결 시 동작.', { path: { type: 'string' }, paths: { type: 'array', items: { type: 'string' }, description: '여러 파일을 한 번에 보낼 때 사용' } }),
   tool('computer_write', '파일을 쓴다(없으면 만들고 있으면 덮어씀).', { path: { type: 'string' }, content: { type: 'string' } }, ['path', 'content']),
   tool('computer_shell', '셸 명령을 실행한다(zsh, 60초 제한). 위험한 명령은 사용자 승인을 거친다.', { command: { type: 'string' }, cwd: { type: 'string' } }, ['command']),
   tool('computer_screenshot', '지금 맥 화면 전체를 캡처한다. 다음 단계에서 화면이 첨부되어 직접 볼 수 있다. 파일 경로도 돌려주니 computer_send_file로 폰에 보낼 수 있다.', {}),
@@ -1928,7 +1928,7 @@ export async function callComputerTool(
 ): Promise<{ ok: boolean; content?: unknown; error?: string }> {
   if (name === 'computer_ask_phone') {
     const ctx = jobContext.getStore();
-    if (!ctx) return { ok: false, error: 'KANT에서 맡긴 일이 아니라서 폰에 물어볼 곳이 없어요.' };
+    if (!ctx) return { ok: false, error: '스완에서 맡긴 일이 아니라서 폰에 물어볼 곳이 없어요.' };
     try {
       const value = await ctx.ask({
         title: String(args.title ?? '').trim() || '인증이 필요해요',

@@ -93,7 +93,7 @@ export async function loadPersona(): Promise<Persona> {
       for (let i = 0; i < 20 && !fs.existsSync(FILE); i++) await new Promise((r) => setTimeout(r, 500));
     }
     if (!fs.existsSync(FILE)) {
-      throw new Error('아직 폰의 클론을 받지 못했어요. 아이폰에서 KANT를 한 번 열면(같은 Apple ID·iCloud Drive 켬) 여기로 넘어와요.');
+      throw new Error('아직 폰의 클론을 받지 못했어요. 아이폰에서 스완을 한 번 열면(같은 Apple ID·iCloud Drive 켬) 여기로 넘어와요.');
     }
   }
   const p = JSON.parse(fs.readFileSync(FILE, 'utf8')) as Persona;
@@ -160,7 +160,7 @@ export function teach(add: { lines?: StyleLine[]; notes?: string[] }) {
 }
 
 export const editLine = (draft: string, final: string, audience = ''): StyleLine => ({
-  text: `초안:\n${draft}\n→ 내가 고친 글:\n${final}`, // KANT BrainWriter.learn과 같은 모양
+  text: `초안:\n${draft}\n→ 내가 고친 글:\n${final}`, // Swann BrainWriter.learn과 같은 모양
   kind: 'edit',
   audience,
 });

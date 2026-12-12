@@ -77,7 +77,15 @@ let powerExplicitPending = false;
 let loopAbort: AbortController | null = null;
 let sleepAbort: (() => void) | null = null;
 let powerHooksRegistered = false;
-let capsCache: { at: number; womp: boolean; powernap: boolean } | null = null;
+type SystemPowerCaps = {
+  womp: boolean;
+  wompBattery: boolean;
+  powernap: boolean;
+  lowPowerMode: boolean;
+  disableSleep: boolean;
+};
+let capsCache: { at: number; caps: SystemPowerCaps } | null = null;
+let hwMacsCache: { at: number; macs: string[] } | null = null;
 
 export function isPreventSleep(): boolean {
   try {
@@ -173,28 +181,40 @@ export function wakeMacDisplay(boostMs = 60_000): void {
   deps?.onWake?.();
 }
 
-export async function getSystemPowerCaps(force = false): Promise<{ womp: boolean; powernap: boolean }> {
-  if (process.platform !== 'darwin') return { womp: false, powernap: false };
+export async function getSystemPowerCaps(force = false): Promise<SystemPowerCaps> {
+  const empty: SystemPowerCaps = { womp: false, wompBattery: false, powernap: false, lowPowerMode: false, disableSleep: false };
+  if (process.platform !== 'darwin') return empty;
   if (!force && capsCache && Date.now() - capsCache.at < 30_000) {
-    return { womp: capsCache.womp, powernap: capsCache.powernap };
+    return capsCache.caps;
   }
   try {
-    const { stdout } = await execFileAsync('/usr/bin/pmset', ['-g'], { timeout: 2000 });
-    const womp = /\bwomp\s+1\b/.test(stdout);
-    const powernap = /\bpowernap\s+1\b/.test(stdout);
-    capsCache = { at: Date.now(), womp, powernap };
-    return { womp, powernap };
+    const [{ stdout: cur }, { stdout: custom }] = await Promise.all([
+      execFileAsync('/usr/bin/pmset', ['-g'], { timeout: 2000 }),
+      execFileAsync('/usr/bin/pmset', ['-g', 'custom'], { timeout: 2000 }).catch(() => ({ stdout: '' })),
+    ]);
+    const battSection = custom.match(/Battery Power:([\s\S]*?)(?=AC Power:|$)/)?.[1] || '';
+    const acSection = custom.match(/AC Power:([\s\S]*)$/)?.[1] || cur;
+    const caps: SystemPowerCaps = {
+      womp: /\bwomp\s+1\b/.test(cur) || /\bwomp\s+1\b/.test(acSection),
+      wompBattery: /\bwomp\s+1\b/.test(battSection),
+      powernap: /\bpowernap\s+1\b/.test(cur),
+      lowPowerMode: /\blowpowermode\s+1\b/.test(acSection),
+      disableSleep: /\bSleepDisabled\s+1\b/i.test(cur),
+    };
+    capsCache = { at: Date.now(), caps };
+    return caps;
   } catch {
-    return { womp: false, powernap: false };
+    return empty;
   }
 }
 
-export async function enableNetworkWake(): Promise<{ ok: boolean; womp: boolean; powernap: boolean; error?: string }> {
-  if (process.platform !== 'darwin') return { ok: false, womp: false, powernap: false, error: 'macOS 전용 기능이에요.' };
+export async function enableNetworkWake(): Promise<{ ok: boolean; error?: string } & SystemPowerCaps> {
+  const empty: SystemPowerCaps = { womp: false, wompBattery: false, powernap: false, lowPowerMode: false, disableSleep: false };
+  if (process.platform !== 'darwin') return { ok: false, ...empty, error: 'macOS 전용 기능이에요.' };
   try {
     await execFileAsync(
       '/usr/bin/osascript',
-      ['-e', 'do shell script "pmset -a womp 1 powernap 1 tcpkeepalive 1" with administrator privileges'],
+      ['-e', 'do shell script "pmset -a womp 1 powernap 1 tcpkeepalive 1 && pmset -c sleep 0 lowpowermode 0" with administrator privileges'],
       { timeout: 60_000 }
     );
     const caps = await getSystemPowerCaps(true);
@@ -206,6 +226,49 @@ export async function enableNetworkWake(): Promise<{ ok: boolean; womp: boolean;
   }
 }
 
+/** 덮개를 닫아도 잠들지 않도록 macOS disablesleep 설정을 토글한다 (충전 중 책상 위 원격 대기용). */
+export async function setLidCloseStandby(on: boolean): Promise<{ ok: boolean; error?: string } & SystemPowerCaps> {
+  const empty: SystemPowerCaps = { womp: false, wompBattery: false, powernap: false, lowPowerMode: false, disableSleep: false };
+  if (process.platform !== 'darwin') return { ok: false, ...empty, error: 'macOS 전용 기능이에요.' };
+  const val = on ? '1' : '0';
+  const cmd = on
+    ? 'pmset -a disablesleep 1 womp 1 powernap 1 tcpkeepalive 1 && pmset -c sleep 0 lowpowermode 0'
+    : 'pmset -a disablesleep 0';
+  try {
+    await execFileAsync(
+      '/usr/bin/osascript',
+      ['-e', `do shell script "${cmd}" with administrator privileges`],
+      { timeout: 60_000 }
+    );
+    const caps = await getSystemPowerCaps(true);
+    interruptPollLoop();
+    return { ok: caps.disableSleep === (val === '1'), ...caps };
+  } catch (e) {
+    const caps = await getSystemPowerCaps(true);
+    return { ok: false, ...caps, error: e instanceof Error ? e.message : String(e) };
+  }
+}
+
+async function getHardwareMacAddresses(): Promise<string[]> {
+  if (process.platform !== 'darwin') return [];
+  if (hwMacsCache && Date.now() - hwMacsCache.at < 5 * 60_000) return hwMacsCache.macs;
+  try {
+    const { stdout } = await execFileAsync('/usr/sbin/networksetup', ['-listallhardwareports'], { timeout: 2000 });
+    const blocks = stdout.split(/\n\s*\n/);
+    const macs: string[] = [];
+    for (const block of blocks) {
+      if (!/Hardware Port:\s*(Wi-Fi|AirPort|Ethernet|USB|Thunderbolt Ethernet)/i.test(block)) continue;
+      const m = /Ethernet Address:\s*([0-9a-f]{2}(?::[0-9a-f]{2}){5})/i.exec(block);
+      const addr = m?.[1]?.toLowerCase();
+      if (addr && addr !== '00:00:00:00:00:00' && !macs.includes(addr)) macs.push(addr);
+    }
+    hwMacsCache = { at: Date.now(), macs };
+    return macs;
+  } catch {
+    return hwMacsCache?.macs || [];
+  }
+}
+
 function ipv4Broadcast(ip: string, mask: string): string | null {
   const a = ip.split('.').map(Number);
   const m = mask.split('.').map(Number);
@@ -214,7 +277,7 @@ function ipv4Broadcast(ip: string, mask: string): string | null {
   return b.join('.');
 }
 
-function collectNetInterfaces(): { macs: string[]; ips: string[]; broadcasts: string[] } {
+function collectNetInterfaces(extraMacs: string[] = []): { macs: string[]; ips: string[]; broadcasts: string[] } {
   const macs: string[] = [];
   const ips: string[] = [];
   const broadcasts: string[] = [];
@@ -233,6 +296,10 @@ function collectNetInterfaces(): { macs: string[]; ips: string[]; broadcasts: st
     }
   } catch {
     // ignore
+  }
+  for (const m of extraMacs) {
+    const clean = m.toLowerCase();
+    if (isValidMac(clean) && !macs.includes(clean)) macs.push(clean);
   }
   return { macs: macs.slice(0, 6), ips: ips.slice(0, 6), broadcasts: broadcasts.slice(0, 6) };
 }
@@ -410,7 +477,7 @@ const pairPage = (qr: string) => {
   ${!screenOk ? '<div class="relaunch-bar"><a class="btn primary" href="swann-action://relaunch">화면 기록 켰다면 지금 재시작</a> <a class="btn" href="swann-action://refresh">상태 새로고침</a></div>' : ''}
 </div>`
     : '';
-  return `<!doctype html><meta charset="utf-8"><title>KANT 연결</title>
+  return `<!doctype html><meta charset="utf-8"><title>Swann 앱 연결</title>
 <style>:root{color-scheme:light dark}body{margin:0;font:14px -apple-system,sans-serif;text-align:center;padding:22px 20px;background:Canvas;color:CanvasText}
 img{width:220px;height:220px;background:#fff;padding:10px;border-radius:14px}h1{font-size:18px;margin:0 0 14px}p{opacity:.78;line-height:1.45;margin:12px 0 0;font-size:13px}
 .guide{margin-top:16px;text-align:left;border:1px solid color-mix(in srgb,CanvasText 14%,transparent);border-radius:12px;padding:12px 13px;background:color-mix(in srgb,CanvasText 4%,transparent)}
@@ -424,8 +491,8 @@ img{width:220px;height:220px;background:#fff;padding:10px;border-radius:14px}h1{
 .btn.primary{background:#2563eb;color:#fff;border-color:#2563eb}
 .relaunch-bar{margin-top:8px;padding-top:8px;border-top:1px solid color-mix(in srgb,CanvasText 9%,transparent);display:flex;gap:6px;justify-content:flex-end}
 </style>
-<h1>아이폰으로 이 QR을 찍어 주세요</h1><img src="${qr}" alt="KANT 연결 QR 코드">
-<p>아이폰 기본 카메라로 비추면 KANT가 열려요.<br>KANT에서 <b>연결</b>을 누르면 이 창이 닫혀요.</p>${setupChecklist}`;
+<h1>아이폰으로 이 QR을 찍어 주세요</h1><img src="${qr}" alt="Swann 앱 연결 QR 코드">
+<p>아이폰 기본 카메라로 비추면 스완이 열려요.<br>스완에서 <b>연결</b>을 누르면 이 창이 닫혀요.</p>${setupChecklist}`;
 };
 
 /** 메뉴·사이드 패널에서: 이 맥이 키를 직접 만들고 그 해시만 QR로 보인다. 폰이 해시를 자기 계정에 묶으면 이 키가 통하기 시작한다.
@@ -439,7 +506,7 @@ export async function pairWithQR(): Promise<boolean> {
   const hash = crypto.createHash('sha256').update(key).digest('hex');
   const qr = await QRCode.toDataURL(`kant://pair?h=${hash}`, { margin: 1, width: 520 });
   const winHeight = process.platform === 'darwin' ? 680 : 520;
-  const win = (pairing = new BrowserWindow({ width: 440, height: winHeight, resizable: false, title: 'KANT 연결', webPreferences: { sandbox: true, contextIsolation: true } }));
+  const win = (pairing = new BrowserWindow({ width: 440, height: winHeight, resizable: false, title: 'Swann 앱 연결', webPreferences: { sandbox: true, contextIsolation: true } }));
   const loadGuideHTML = () => win.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(pairPage(qr))).catch(() => {});
   win.webContents.on('will-navigate', (e, url) => {
     if (!url.startsWith('swann-action://')) return;
@@ -460,7 +527,7 @@ export async function pairWithQR(): Promise<boolean> {
         fs.writeFileSync(keyFile(), JSON.stringify({ key }), { mode: 0o600 });
         handleDeletedThreads(deletedThreads);
         if (job) void handle(job);
-        void dialog.showMessageBox({ type: 'info', message: 'KANT와 연결했어요', detail: '이 브라우저가 켜져 있는 동안 KANT가 맡긴 조사와 웹 작업을 여기서 실행해요.' });
+        void dialog.showMessageBox({ type: 'info', message: '스완 앱과 연결했어요', detail: '이 브라우저가 켜져 있는 동안 스완이 맡긴 조사와 웹 작업을 여기서 실행해요.' });
         if (deps) startKantBridge(deps);
         return true;
       } catch {
@@ -477,12 +544,17 @@ export function startKantBridge(d: BridgeDeps): void {
   deps = d;
   if (!powerHooksRegistered) {
     powerHooksRegistered = true;
-    const onWakeBack = () => {
+    powerMonitor.on('resume', () => {
       wakeMacDisplay(30_000);
+      consecutivePollFailures = 0;
+      // Give Wi-Fi ~1.2s to re-associate after wake before reconnecting the long-poll
+      setTimeout(() => interruptPollLoop(), 1200);
+    });
+    powerMonitor.on('unlock-screen', () => {
+      wakeMacDisplay(30_000);
+      consecutivePollFailures = 0;
       interruptPollLoop();
-    };
-    powerMonitor.on('resume', onWakeBack);
-    powerMonitor.on('unlock-screen', onWakeBack);
+    });
   }
   syncPowerAssertions();
   if (started || !readKey()) return;
@@ -569,8 +641,8 @@ export async function deleteRemoteThread(threadId: string): Promise<boolean> {
   }
 }
 
-async function call(route: string, body: unknown, key = readKey(), extSignal?: AbortSignal): Promise<any> {
-  const sig = extSignal ? AbortSignal.any([AbortSignal.timeout(60_000), extSignal]) : AbortSignal.timeout(60_000);
+async function call(route: string, body: unknown, key = readKey(), extSignal?: AbortSignal, timeoutMs = 60_000): Promise<any> {
+  const sig = extSignal ? AbortSignal.any([AbortSignal.timeout(timeoutMs), extSignal]) : AbortSignal.timeout(timeoutMs);
   const r = await fetch(`${RELAY}${route}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', 'x-mac-key': key },
@@ -592,21 +664,27 @@ type PollResp = {
 let lastCatalogCheckAt = 0;
 let lastCatalogSentAt = 0;
 let lastCatalogSig = '';
+let pendingAppCatalog: Record<string, unknown> | undefined;
+let catalogRefreshInFlight = false;
+let consecutivePollFailures = 0;
 
-async function maybeAppCatalogPayload(): Promise<Record<string, unknown> | undefined> {
+function scheduleAppCatalogRefresh(): void {
   const now = Date.now();
-  if (lastCatalogCheckAt > 0 && now - lastCatalogCheckAt < 45_000) return undefined;
+  if (catalogRefreshInFlight || (lastCatalogCheckAt > 0 && now - lastCatalogCheckAt < 45_000)) return;
   lastCatalogCheckAt = now;
-  try {
-    const snap = await collectMacAppCatalog();
-    const sig = JSON.stringify({ f: snap.frontmost || '', a: snap.apps, d: snap.folders.map((x) => x.path) });
-    if (sig === lastCatalogSig && now - lastCatalogSentAt < 5 * 60_000) return undefined;
-    lastCatalogSig = sig;
-    lastCatalogSentAt = now;
-    return snap as unknown as Record<string, unknown>;
-  } catch {
-    return undefined;
-  }
+  catalogRefreshInFlight = true;
+  void collectMacAppCatalog()
+    .then((snap) => {
+      const sig = JSON.stringify({ f: snap.frontmost || '', a: snap.apps, d: snap.folders.map((x) => x.path) });
+      if (sig === lastCatalogSig && Date.now() - lastCatalogSentAt < 5 * 60_000) return;
+      lastCatalogSig = sig;
+      lastCatalogSentAt = Date.now();
+      pendingAppCatalog = snap as unknown as Record<string, unknown>;
+    })
+    .catch(() => {})
+    .finally(() => {
+      catalogRefreshInFlight = false;
+    });
 }
 
 async function loop(): Promise<void> {
@@ -616,14 +694,18 @@ async function loop(): Promise<void> {
     const wasExplicit = powerExplicitPending;
     const wasWakeAck = wakeAckPending;
     try {
-      const caps = await getSystemPowerCaps();
-      const net = collectNetInterfaces();
-      const appCatalog = await maybeAppCatalogPayload();
+      const [caps, hwMacs] = await Promise.all([getSystemPowerCaps(), getHardwareMacAddresses()]);
+      const net = collectNetInterfaces(hwMacs);
+      scheduleAppCatalogRefresh();
+      const appCatalog = pendingAppCatalog;
       const payload: Record<string, unknown> = {
         power: {
           preventSleep: isPreventSleep(),
           womp: caps.womp,
+          wompBattery: caps.wompBattery,
           powernap: caps.powernap,
+          lowPowerMode: caps.lowPowerMode,
+          disableSleep: caps.disableSleep,
           loginLaunch: getLoginLaunch(),
           ...net,
         },
@@ -632,7 +714,10 @@ async function loop(): Promise<void> {
       if (wasExplicit) payload.powerExplicit = true;
       if (wasWakeAck) payload.wakeAck = true;
 
-      const { job, deletedThreads, powerCommand, wakePeers } = (await call('/mac/next', payload, key, loopAbort.signal)) as PollResp;
+      // Server holds /mac/next for 25s; keep client timeout tight (38s) so dead sockets recover well inside KANT's online window
+      const { job, deletedThreads, powerCommand, wakePeers } = (await call('/mac/next', payload, key, loopAbort.signal, 38_000)) as PollResp;
+      consecutivePollFailures = 0;
+      if (appCatalog && pendingAppCatalog === appCatalog) pendingAppCatalog = undefined;
       if (wasExplicit) powerExplicitPending = false;
       if (wasWakeAck) wakeAckPending = false;
       handleDeletedThreads(deletedThreads);
@@ -665,11 +750,13 @@ async function loop(): Promise<void> {
         syncPowerAssertions();
         return;
       }
+      const delays = [1500, 3000, 5000, 10_000];
+      const waitMs = delays[Math.min(consecutivePollFailures++, delays.length - 1)];
       await new Promise<void>((r) => {
         const t = setTimeout(() => {
           sleepAbort = null;
           r();
-        }, 15_000);
+        }, waitMs);
         sleepAbort = () => {
           clearTimeout(t);
           sleepAbort = null;
@@ -717,12 +804,12 @@ async function uploadFile(jobId: string, file: string): Promise<string> {
     signal: AbortSignal.timeout(120_000),
   });
   if (!r.ok) throw new Error(`서버가 파일을 받지 않았어요 (${r.status})`);
-  return `${path.basename(file)} 을(를) KANT 채팅으로 보냈어요.`;
+  return `${path.basename(file)} 을(를) 스완 채팅으로 보냈어요.`;
 }
 
 /** 폰이 시키지 않아도 이 맥이 먼저 KANT로 파일·링크·메모를 보낸다(swann send-to-phone, send_to_phone). 서버에 일을 하나 만들고, 필요하면 파일을 붙인 뒤 끝낸다. */
 export async function sendToPhone(files: string[], note = ''): Promise<string> {
-  if (!readKey()) throw new Error('아직 KANT와 연결되지 않았어요. "KANT 연결해줘"라고 말하거나 메뉴 Swann Browser → "KANT 연결"로 먼저 연결해 주세요.');
+  if (!readKey()) throw new Error('아직 스완과 연결되지 않았어요. "Swann 앱 연결해줘"라고 말하거나 메뉴 Swann Browser → "Swann 앱 연결"로 먼저 연결해 주세요.');
   const cleanNote = note.trim();
   if (!files.length && !cleanNote) throw new Error('보낼 링크·메시지나 파일을 하나 이상 주세요.');
   if (files.length > 10) throw new Error('한 번에 10개까지 보낼 수 있어요.');
@@ -731,7 +818,7 @@ export async function sendToPhone(files: string[], note = ''): Promise<string> {
   try {
     ({ id } = (await call('/mac/push', { note: cleanNote })) as { id: string });
   } catch (e: any) {
-    if (e?.unlinked) throw new Error('KANT 연결이 해제되었어요. "KANT 연결해줘"라고 말하거나 메뉴 Swann Browser → "KANT 연결"로 다시 연결해 주세요.');
+    if (e?.unlinked) throw new Error('Swann 앱 연결이 해제되었어요. "Swann 앱 연결해줘"라고 말하거나 메뉴 Swann Browser → "Swann 앱 연결"로 다시 연결해 주세요.');
     throw e;
   }
   let out: Run = { ok: true, result: cleanNote };
@@ -742,8 +829,8 @@ export async function sendToPhone(files: string[], note = ''): Promise<string> {
   }
   await call(`/mac/result/${encodeURIComponent(String(id || ''))}`, out);
   if (!out.ok) throw new Error(out.result);
-  if (!files.length) return '아이폰 KANT로 보냈어요.';
-  return `${files.map((f) => path.basename(f)).join(', ')} 을(를) KANT로 보냈어요.`;
+  if (!files.length) return '아이폰 스완으로 보냈어요.';
+  return `${files.map((f) => path.basename(f)).join(', ')} 을(를) 스완으로 보냈어요.`;
 }
 
 /** 폰 KANT 채팅에 보안 입력 카드(인증번호·비밀번호·본인인증 확인)를 띄우고 답이 올 때까지 기다린다. */
@@ -1028,7 +1115,7 @@ let checking = false;
 async function askHuman(url: string, engine: string) {
   if (checking) return;
   checking = true;
-  const win = new BrowserWindow({ width: 1000, height: 800, title: 'Swann · KANT 조사: 사람 확인을 한 번 풀어 주세요' });
+  const win = new BrowserWindow({ width: 1000, height: 800, title: 'Swann Browser · 웹 조사: 사람 확인을 한 번 풀어 주세요' });
   try {
     await win.loadURL(url).catch(() => {});
     const end = Date.now() + 10 * 60_000;

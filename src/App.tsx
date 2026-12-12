@@ -1,6 +1,11 @@
+import { mergeJobProgress } from './jobProgress';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { collectParentCssVars, emitEmergentEvent, GeneHost, listRegisteredCommands } from './GeneHost';
 import { getInitialLocale, t, type Locale } from './i18n';
+import { useTabLayout } from './useTabLayout';
+import { SwannHome, jobStatus, type HomePanel } from './SwannHome';
+import { FirstRun, welcomeKey } from './FirstRun';
+import { SwannMenu } from './SwannMenu';
 import { StudioView } from './StudioView';
 import type {
   AdBlockStatus,
@@ -33,6 +38,8 @@ import type {
   WorkPlan,
   AttachmentInfo,
 } from '../shared/types';
+
+const Maker = React.lazy(() => import('./Maker').then(m => ({ default: m.Maker })));
 
 function getSlotLabels(locale: Locale): Record<SlotName, { title: string; desc: string }> {
   return {
@@ -70,9 +77,10 @@ const QUICK_PROVIDER_LABELS: Record<Exclude<LLMProvider, 'demo'>, string> = {
   gemini: 'Gemini',
   anthropic: 'Claude',
   openai: 'OpenAI',
+  swann: 'Swann 요금제',
   deepseek: 'DeepSeek',
   ollama: 'Ollama (로컬)',
-  antigravity: 'Antigravity CLI (로컬)',
+  antigravity: 'Antigravity CLI (agy)',
 };
 
 // 에이전트 답의 ##제목·**굵게**·목록을 표시한다. 먼저 HTML을 이스케이프하므로 페이지 글이 태그로 해석되지 않는다
@@ -130,20 +138,8 @@ const CopyBtn: React.FC<{ text: string; label?: string }> = ({ text, label = '�
   );
 };
 
-const SparkleIcon: React.FC<{ size?: number }> = ({ size = 16 }) => (
-  <svg width={size} height={size} viewBox="0 0 24 24" fill="none" aria-hidden="true">
-    <defs>
-      <linearGradient id="liquid-sparkle-grad" x1="3" y1="3" x2="21" y2="21" gradientUnits="userSpaceOnUse">
-        <stop offset="0%" stopColor="#22c55e" />
-        <stop offset="52%" stopColor="#4ade80" />
-        <stop offset="100%" stopColor="#a3e635" />
-      </linearGradient>
-    </defs>
-    <path
-      d="M12 2.4C13.2 8.0 16.0 10.8 21.6 12C16.0 13.2 13.2 16.0 12 21.6C10.8 16.0 8.0 13.2 2.4 12C8.0 10.8 10.8 8.0 12 2.4Z"
-      fill="url(#liquid-sparkle-grad)"
-    />
-  </svg>
+const SwannIcon: React.FC<{ size?: number }> = ({ size = 16 }) => (
+  <span className="swanMark" aria-hidden="true" style={{width:size, height:size}} />
 );
 
 const IconSvg: React.FC<{ size?: number; children: React.ReactNode }> = ({ size = 15, children }) => (
@@ -187,12 +183,81 @@ function mockupSrcDoc(html: string, slot: SlotName): string {
   return `<!doctype html><html><head><meta charset="utf-8"/><style>:root{${vars}}*{box-sizing:border-box}body{margin:0;padding:12px;background:var(--bg, #f6f6f6);color:var(--text, #0a0a0a);font-family:-apple-system,BlinkMacSystemFont,'Pretendard',sans-serif;font-size:12px}</style></head><body><div style="${frame}">${html}</div></body></html>`;
 }
 
+// IPC clones TabInfo on every broadcast. Pass only visible fields so unchanged rows can skip work.
+const BrowserTab = React.memo(function BrowserTab({
+  id, label, active, split, vertical, incognito, loading, pinned, audible, muted,
+  locale, drag, onMenu, onSelect,
+}: Pick<TabInfo, 'id' | 'incognito' | 'loading' | 'pinned' | 'audible' | 'muted'> & {
+  label: string; active: boolean; split: boolean; vertical: boolean; locale: Locale;
+  drag: React.MutableRefObject<string | null>;
+  onMenu: (e: React.MouseEvent, id: string) => void;
+  onSelect: (e: React.MouseEvent, id: string) => void;
+}) {
+  const closeClass = vertical ? 'builtin-vtab-close' : 'tab-pill-close';
+  const muteLabel = t(locale, muted ? 'tabUnmute' : 'tabMute');
+  return (
+    <div draggable role="button" tabIndex={0} aria-current={active ? 'page' : undefined}
+      className={`${vertical ? 'builtin-vtab-row' : 'tab-pill'} ${active ? 'active' : ''} ${incognito ? 'incognito' : ''}`}
+      style={{
+        ...(pinned && !vertical ? { minWidth: 38, maxWidth: 88, padding: '0 8px' } : {}),
+        ...(split ? { boxShadow: '0 0 0 1.5px var(--accent)' } : {}),
+      }}
+      title={`${label}\n(우클릭으로 탭 메뉴 열기)`}
+      onDragStart={() => { drag.current = id; }}
+      onDragOver={e => e.preventDefault()}
+      onDrop={e => {
+        e.preventDefault();
+        if (drag.current && drag.current !== id) window.emergent.tabs.reorder(drag.current, id);
+        drag.current = null;
+      }}
+      onDragEnd={() => { drag.current = null; }}
+      onContextMenu={e => onMenu(e, id)}
+      onMouseDown={e => { if (e.button === 1) e.preventDefault(); }}
+      onAuxClick={e => {
+        if (e.button !== 1 || pinned) return;
+        e.preventDefault();
+        e.stopPropagation();
+        window.emergent.tabs.close(id);
+      }}
+      onKeyDown={e => {
+        if (e.target === e.currentTarget && (e.key === 'Enter' || e.key === ' ')) {
+          e.preventDefault();
+          e.currentTarget.click();
+        }
+      }}
+      onClick={e => onSelect(e, id)}
+    >
+      {loading ? <span className="tab-spinner" aria-hidden="true" /> :
+        pinned && !vertical ? <span style={{ fontSize: 10 }}>📌</span> :
+        <span className={vertical ? 'builtin-vtab-dot' : 'tab-pill-dot'} />}
+      {incognito && <span className="incognito-tag" title={t(locale,'incognito')}>{t(locale,'incognito')}</span>}
+      <span className={vertical ? 'builtin-vtab-title' : 'tab-pill-title'}>
+        {pinned && vertical ? '📌 ' : ''}{split ? '◫ ' : ''}{label}
+      </span>
+      {(audible || muted) && (
+        <button type="button" className={closeClass} title={muteLabel} aria-label={muteLabel}
+          style={{ opacity: 0.9, fontSize: 11, marginRight: vertical ? undefined : 2 }}
+          onClick={e => { e.stopPropagation(); window.emergent.tabs.toggleMute(id); }}>
+          {muted ? '🔇' : '🔊'}
+        </button>
+      )}
+      {!pinned && (
+        <button type="button" className={closeClass} title={t(locale,'tabClose')}
+          aria-label={`${t(locale,'tabClose')}: ${label}`}
+          onClick={e => { e.stopPropagation(); window.emergent.tabs.close(id); }}>
+          {vertical ? '×' : <IconSvg size={12}><path d="M18 6L6 18M6 6l12 12" /></IconSvg>}
+        </button>
+      )}
+    </div>
+  );
+});
+
 export const App: React.FC = () => {
   const [locale, setLocale] = useState<Locale>(getInitialLocale);
   const [tabs, setTabs] = useState<TabInfo[]>([]);
   const [activeTabId, setActiveTabId] = useState('');
   const [splitTabId, setSplitTabId] = useState<string | null>(null);
-  const [draggingTabId, setDraggingTabId] = useState<string | null>(null);
+  const draggingTabId = useRef<string | null>(null);
   const [downloads, setDownloads] = useState<DownloadItemInfo[]>([]);
   const [downloadsOpen, setDownloadsOpen] = useState(false);
   const [vaultOpen, setVaultOpen] = useState(false);
@@ -224,6 +289,7 @@ export const App: React.FC = () => {
   const [urlFocused, setUrlFocused] = useState(false);
   const [omniboxActiveIdx, setOmniboxActiveIdx] = useState(-1);
   const [askMode, setAskMode] = useState(false);
+  const [askHidden, setAskHidden] = useState(false);
   const [askBusy, setAskBusy] = useState(false);
   const [askProgress, setAskProgress] = useState<AskProgress | null>(null);
   const [askResult, setAskResult] = useState<AskResult | null>(null);
@@ -234,6 +300,13 @@ export const App: React.FC = () => {
   const [historyList, setHistoryList] = useState<HistoryEntry[]>([]);
   const [historyQuery, setHistoryQuery] = useState('');
   const [confirmClearHistory, setConfirmClearHistory] = useState(false);
+  const [welcome,setWelcome]=useState(()=>localStorage.getItem(welcomeKey)!=='1');
+  const [homePanel, setHomePanel] = useState<HomePanel | null>(null);
+  const [dark, setDark] = useState(() => localStorage.getItem('swann.appearance') === 'dark');
+  const toggleTheme = () => {
+    localStorage.setItem('swann.appearance', dark ? 'light' : 'dark');
+    setDark(!dark);
+  };
   const [moreMenuOpen, setMoreMenuOpen] = useState(false);
   const [tabContextMenu, setTabContextMenu] = useState<{ tabId: string; x: number; y: number } | null>(null);
   const [zoomOverrides, setZoomOverrides] = useState<Record<string, number>>({});
@@ -477,14 +550,26 @@ export const App: React.FC = () => {
   };
   const [planDraft, setPlanDraft] = useState<PlanDraft | null>(null);
   // work 모드 첨부: 글자로 바꿔서 에이전트에 넘긴다(최대 5개, 파일당 15MB)
-  const [workFiles, setWorkFiles] = useState<AttachmentInfo[]>([]);
+  const [workFiles, setWorkFiles] = useState<(AttachmentInfo & { photo?: string })[]>([]);
   const [attachBusy, setAttachBusy] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const describePhoto = async (file: typeof workFiles[number]) => {
+    if (!file.photo || attachBusy || !window.confirm('사진을 축소해 연결된 모델로 보냅니다. 모델 요금이 발생할 수 있습니다. 분석할까요?')) return;
+    setAttachBusy(true);
+    try {
+      const description = await window.emergent.attach.describe(file.photo);
+      setWorkFiles(files => files.map(f => f !== file ? f : {
+        name:f.name,kind:f.kind,note:'사진 분석됨', text:'[사진 관찰] '+description+'\n[문자 인식] '+f.text,
+      }));
+    } catch (error) {
+      setWorkFiles(files => files.map(f => f !== file ? f : {...f,note:'사진 분석 실패 · 모델 또는 파일 형식 확인'}));
+    } finally { setAttachBusy(false); }
+  };
   const addFiles = async (list: FileList | File[]) => {
     const files = Array.from(list).slice(0, Math.max(0, 5 - workFiles.length));
     if (files.length === 0) return;
     setAttachBusy(true);
-    const done: AttachmentInfo[] = [];
+    const done: typeof workFiles = [];
     for (const f of files) {
       if (f.size > 15 * 1024 * 1024) {
         done.push({ name: f.name, kind: 'unsupported', text: '', note: '15MB보다 커서 읽지 못했어요' });
@@ -496,11 +581,13 @@ export const App: React.FC = () => {
         r.onerror = () => res('');
         r.readAsDataURL(f);
       });
-      done.push(await window.emergent.attach.extract(f.name || 'image.png', b64));
+      const info = await window.emergent.attach.extract(f.name || 'image.png', b64);
+      done.push(info.kind === 'image' ? { ...info, photo:b64 } : info);
     }
     setWorkFiles((p) => [...p, ...done].slice(0, 5));
     setAttachBusy(false);
   };
+  const [longTask, setLongTask] = useState(false);
   const [autoPlan, setAutoPlan] = useState(() => localStorage.getItem('swann.autoPlan') !== '0');
   const [pastTurns, setPastTurns] = useState<Array<{ goal: string; summary: string; idea?: AskResult }>>([]);
   const lastDraftRef = useRef<{ text: string; audience: string } | null>(null); // 내 말투 초안: 바로 다음 "고친 거: …"가 말투 학습이 된다
@@ -545,7 +632,12 @@ export const App: React.FC = () => {
   const changeTabBarMode = useCallback(async (mode: TabBarMode) => {
     const saved = await window.emergent.shell.setTabBarMode(mode);
     setTabBarMode(saved);
+    if (saved === 'vertical') {
+      setLeftRailHidden(false);
+      setLeftRailWidth(null);
+    }
     try {
+      if (saved === 'vertical') localStorage.setItem('emergent:leftRailHidden', '0');
       localStorage.setItem('emergent:tabBarMode', saved);
     } catch {
       // ignore
@@ -593,6 +685,8 @@ export const App: React.FC = () => {
     () => tabs.find((t) => t.id === activeTabId),
     [tabs, activeTabId]
   );
+
+  useEffect(() => setHomePanel(null), [activeTabId, activeTab?.url]);
 
   const clearNavHoldTimer = useCallback(() => {
     if (navHoldTimerRef.current) {
@@ -721,6 +815,7 @@ export const App: React.FC = () => {
     refreshConfig();
     window.emergent.system.isSafeMode().then(setSafeMode);
 
+    const offActive = window.emergent.tabs.onActivate(setActiveTabId);
     const offTabs = window.emergent.tabs.onUpdate((s) => {
       setTabs(s.tabs);
       setActiveTabId(s.activeTabId);
@@ -803,6 +898,9 @@ export const App: React.FC = () => {
     const offHabit = window.emergent.habits.onSuggestion((s) => {
       setHabitSuggestion(s);
     });
+    const offJobProgress = window.emergent.web.onJobProgress(update => {
+      setBgJobs(jobs => mergeJobProgress(jobs, update));
+    });
     const offBgJobs = window.emergent.web.onBackgroundJobsUpdate((jobs) => {
       for (const j of jobs) {
         const prevStatus = prevBgStatusRef.current.get(j.id);
@@ -828,6 +926,7 @@ export const App: React.FC = () => {
       .catch(() => {});
 
     return () => {
+      offActive();
       offTabs();
       offFindResult();
       offDownloads();
@@ -846,6 +945,7 @@ export const App: React.FC = () => {
       offGoogleAuth();
       offPageSel();
       offHabit();
+      offJobProgress();
       offBgJobs();
     };
   }, [refreshConfig, showToast, openEvolution]);
@@ -929,6 +1029,7 @@ export const App: React.FC = () => {
   // Wire native macOS Application Menu shortcuts
   useEffect(() => {
     const offShortcut = window.emergent.system.onShortcut((action) => {
+      if(welcome) return;
       if (action === 'focus-url') {
         urlInputRef.current?.focus();
         urlInputRef.current?.select();
@@ -996,11 +1097,11 @@ export const App: React.FC = () => {
       }
     });
     return offShortcut;
-  }, [triggerDomPicker, openEvolution, loadHistoryDrawer, toggleBookmarksBar, handleZoom, activeTabId, activeTab, findBarOpen, findQuery, showToast]);
+  }, [welcome, triggerDomPicker, openEvolution, loadHistoryDrawer, toggleBookmarksBar, handleZoom, activeTabId, activeTab, findBarOpen, findQuery, showToast]);
 
   useEffect(() => {
     if (activeTab && !urlFocused && !askMode) {
-      setAddressInput(activeTab.url);
+      setAddressInput(activeTab.url === 'emergent://newtab' ? '' : activeTab.url);
     }
   }, [activeTab?.id, activeTab?.url, urlFocused, askMode]);
 
@@ -1013,6 +1114,10 @@ export const App: React.FC = () => {
           setMacSetupOpen(false);
         } else if (commandPaletteOpen) {
           setCommandPaletteOpen(false);
+        } else if (homePanel) {
+          setHomePanel(null);
+        } else if (moreMenuOpen) {
+          setMoreMenuOpen(false);
         } else if (findBarOpen) {
           setFindBarOpen(false);
           setFindQuery('');
@@ -1062,7 +1167,7 @@ export const App: React.FC = () => {
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('mouseup', onMouseUp, true);
     };
-  }, [tabContextMenu, macSetupOpen, commandPaletteOpen, inspectMode, vibeModal.open, evolving, planning, vibeAgentRunning, findBarOpen, domPicking, closeVibeModal, activeTab]);
+  }, [homePanel, moreMenuOpen, tabContextMenu, macSetupOpen, commandPaletteOpen, inspectMode, vibeModal.open, evolving, planning, vibeAgentRunning, findBarOpen, domPicking, closeVibeModal, activeTab]);
 
   // Phase 3: Emit live browser lifecycle events onto EmergentBus for cross-Gene emergence
   useEffect(() => {
@@ -1101,6 +1206,7 @@ export const App: React.FC = () => {
     [genes]
   );
 
+  const isMaker = activeTab?.url === 'emergent://build';
   // Phase 3: Proactive Observer Agent (100% local pattern observation -> inline evolution card)
   const dismissSuggestion = useCallback((id: string) => {
     setProactiveCard(null);
@@ -1116,7 +1222,7 @@ export const App: React.FC = () => {
   }, []);
 
   useEffect(() => {
-    if (vibeModal.open || inspectMode || permissionReq) return;
+    if (isMaker || vibeModal.open || inspectMode || permissionReq) return;
     let alive = true;
     const timer = window.setTimeout(() => {
       window.emergent.observer
@@ -1132,7 +1238,7 @@ export const App: React.FC = () => {
       alive = false;
       window.clearTimeout(timer);
     };
-  }, [tabs, activeTabId, genes, dismissedSuggestions, vibeModal.open, inspectMode, permissionReq]);
+  }, [tabs, activeTabId, genes, dismissedSuggestions, vibeModal.open, inspectMode, permissionReq, isMaker]);
 
   const googleAuthKey = googleAuthNotice ? `${googleAuthNotice.reason}:${googleAuthNotice.openUrl}` : '';
   const showGoogleAuthRibbon = Boolean(
@@ -1146,14 +1252,14 @@ export const App: React.FC = () => {
   // Hide native WebContentsView whenever an HTML overlay blocks it
   useEffect(() => {
     const overlayBlocking =
-      inspectMode ||
+      welcome || inspectMode ||
       vibeModal.open ||
       Boolean(permissionReq) ||
       macSetupOpen ||
       commandPaletteOpen ||
-      Boolean(tabContextMenu);
+      Boolean(tabContextMenu) || Boolean(homePanel);
     window.emergent.viewport.setVisible(!overlayBlocking);
-  }, [inspectMode, vibeModal.open, permissionReq, macSetupOpen, commandPaletteOpen, tabContextMenu]);
+  }, [welcome, inspectMode, vibeModal.open, permissionReq, macSetupOpen, commandPaletteOpen, tabContextMenu, homePanel]);
 
   useEffect(() => {
     if (!urlFocused || askMode) {
@@ -1162,7 +1268,11 @@ export const App: React.FC = () => {
       return;
     }
     setOmniboxActiveIdx(-1);
-    window.emergent.history.search(addressInput).then(setHistorySuggestions).catch(() => {});
+    let current = true;
+    window.emergent.history.search(addressInput).then(items => {
+      if (current) setHistorySuggestions(prev => !items.length && !prev.length ? prev : items);
+    }).catch(() => {});
+    return () => { current = false; };
   }, [urlFocused, addressInput, askMode]);
 
   useEffect(() => {
@@ -1211,14 +1321,6 @@ export const App: React.FC = () => {
     };
   }, [activeGenes.length, findBarOpen, Boolean(proactiveCard), Boolean(habitSuggestion), Boolean(availableUpdate), showGoogleAuthRibbon, Boolean(toast), historySuggestions.length, showBookmarksBar, bookmarks.length, bookmarksExpanded, downloadsOpen, downloads.length, vaultOpen, confirmDeleteVaultId, historyOpen, moreMenuOpen, leftRailWidth, rightRailWidth, tabBarMode, leftRailHidden, siteAgentOpen]);
 
-  const hiddenSlots = useMemo(() => {
-    const set = new Set<SlotName>();
-    for (const g of activeGenes) {
-      g.manifest.slots.hide?.forEach((s) => set.add(s));
-    }
-    return set;
-  }, [activeGenes]);
-
   const genesForSlot = useCallback(
     (slot: SlotName) =>
       activeGenes.filter(
@@ -1228,6 +1330,25 @@ export const App: React.FC = () => {
       ),
     [activeGenes]
   );
+
+  // A replacement hides native rows, never the slot that mounts it.
+  const replacesTabs = (g: CompiledGene) => g.manifest.slots.hide?.includes('tab-strip');
+  const canReplaceTabs = (g: CompiledGene) => replacesTabs(g) && !g.error && !!g.bundle;
+  const topReplacement = genesForSlot('tab-strip').find(canReplaceTabs);
+  const leftReplacement = genesForSlot('left-rail').find(canReplaceTabs);
+  const layout = useTabLayout(tabs, activeTabId, tabBarMode, changeTabBarMode, showToast, {
+    top: topReplacement?.manifest, vertical: leftReplacement?.manifest,
+  });
+  useEffect(() => {
+    document.querySelector('.tab-pill.active, .builtin-vtab-row.active')?.scrollIntoView({block:'nearest',inline:'nearest'});
+  }, [activeTabId, layout.mode, layout.custom, layout.grouped, leftRailHidden]);
+
+  const [makerPrompt, setMakerPrompt] = useState('');
+  const makerTab = tabs.find(t => t.url === 'emergent://build' && !t.incognito);
+  const openMaker = () => {
+    if (makerTab) void window.emergent.tabs.activate(makerTab.id);
+    else void window.emergent.tabs.create('emergent://build');
+  };
 
   const openStudioTab = useCallback(() => {
     const existing = tabs.find((t) => t.url === 'emergent://studio');
@@ -1352,6 +1473,10 @@ export const App: React.FC = () => {
       ? `${basePrompt}\n\n[시안 수정 요청]: ${reviseFeedback.trim()}`
       : basePrompt;
     if (!combinedPrompt || planning || evolving) return;
+    if (!reviseFeedback && !vibeModal.existingGeneId && !vibeModal.pickedElement && !attachments.length && layout.start(basePrompt)) {
+      closeVibeModal();
+      return;
+    }
 
     setPlanning(true);
     manualEvolutionActiveRef.current = true;
@@ -1396,6 +1521,11 @@ export const App: React.FC = () => {
   }) => {
     const prompt = (override?.prompt ?? vibeModal.prompt).trim();
     if (!prompt || evolving || planning) return;
+    if (!(override?.existingGeneId ?? vibeModal.existingGeneId) && !(override?.pickedElement ?? vibeModal.pickedElement)
+      && !attachments.length && !draftPlan && !override?.approvedPlan && layout.start(prompt)) {
+      closeVibeModal();
+      return;
+    }
 
     setEvolving(true);
     manualEvolutionActiveRef.current = true;
@@ -1496,13 +1626,7 @@ export const App: React.FC = () => {
     }
   };
 
-  const classifyAsk = async (text: string): Promise<'task' | 'idea' | 'evolve'> => {
-    const out = await window.emergent.ai.complete(
-      `다음 요청을 분류해 글자 하나만 답하세요.\nA: 브라우저에서 클릭·입력·이동·정리·요약처럼 실제 작업을 해 달라는 요청\nB: 페이지나 웹에서 사실·정보를 찾아 달라는 질문\nC: 아이디어·전략·해결책·의견처럼 생각을 발전시켜 달라는 질문\nD: 브라우저나 이 사이트의 화면·기능을 바꾸거나 새로 만들어 달라는 요청(예: 세로 탭 바 만들어줘, 광고 숨겨줘)\n요청: ${text}`
-    );
-    return /^\s*C/i.test(out) ? 'idea' : /^\s*D/i.test(out) ? 'evolve' : 'task';
-  };
-
+  const siteRun = useRef(0);
   useEffect(() => {
     const el = siteLogRef.current;
     if (el) el.scrollTop = el.scrollHeight;   // 대화가 길어져도 새 질문·답이 보이게
@@ -1531,18 +1655,20 @@ export const App: React.FC = () => {
       setSiteAgentGoal('');
       return;
     }
+    if (attachBusy) return;
+    const runId = ++siteRun.current;
     archiveTurn();
     setPlanDraft(null);
     // work 모드 첨부(글자로 바꾼 것). 에이전트가 단계마다 목표를 다시 읽으니 전체 12,000자까지만 붙인다
     const filesBlock =
       opts?.files ??
-      (sideMode === 'work' ? workFiles.filter((f) => f.text).map((f) => `[첨부 파일: ${f.name}]\n${f.text.slice(0, 6000)}`).join('\n\n').slice(0, 12000) : '');
+      (sideMode === 'work' ? workFiles.filter((f) => f.text).map((f) => `[첨부 파일: ${f.name}]\n${f.text.length <= 6000 ? f.text : f.text.slice(0, 3600) + '\n[중간 생략]\n' + f.text.slice(-2350)}`).join('\n\n').slice(0, 12000) : '');
     const fileNames = opts?.files === undefined && sideMode === 'work' ? workFiles.map((f) => f.name).join(', ') : '';
     const goalForPlan = filesBlock ? `${goal}\n\n[첨부 파일 내용 일부]\n${filesBlock.slice(0, 3000)}` : goal;
-    // "KANT 연결해줘"는 에이전트를 돌리지 않고 QR 창을 띄워 바로 연결한다
-    // 아이폰 연결 = KANT 앱 연결. 블루투스·에어드롭·USB로 연결하라는 말이면 제외
+    // "스완 앱 연결해줘"는 에이전트를 돌리지 않고 QR 창을 띄워 바로 연결한다
+    // 아이폰 연결 = 스완 앱 연결. 블루투스·에어드롭·USB로 연결하라는 말이면 제외
     if (
-      /(kant|칸트|아이폰|iphone|폰)/i.test(goal) &&
+      /(kant|칸트|swann\s*(?:앱|app)|스완\s*앱|아이폰|iphone|폰)/i.test(goal) &&
       /(연결|붙여|페어링|\blink\b)/i.test(goal) &&
       !/(보내|전송|전달|공유|send|share|블루투스|bluetooth|에어드롭|airdrop|usb|케이블|미러링)/i.test(goal)
     ) {
@@ -1551,9 +1677,9 @@ export const App: React.FC = () => {
       setAgentSteps([]);
       setSideIdea(null);
       setSideSuggest([]);
-      setAgentSummary('QR 창을 띄웠어요. 아이폰 기본 카메라로 찍고 KANT에서 "연결"을 눌러 주세요.');
+      setAgentSummary('QR 창을 띄웠어요. 아이폰 기본 카메라로 찍고 스완에서 "연결"을 눌러 주세요.');
       const ok = await window.emergent.kant.link();
-      setAgentSummary(ok ? 'KANT와 연결했어요. 이제 아이폰 KANT가 맡긴 조사·웹 작업을 이 브라우저에서 실행해요.' : '연결하지 않고 QR 창이 닫혔어요. 다시 시키면 새 QR을 띄워요.');
+      setAgentSummary(ok ? '스완 앱과 연결했어요. 이제 아이폰 스완이 맡긴 조사·웹 작업을 이 브라우저에서 실행해요.' : '연결하지 않고 QR 창이 닫혔어요. 다시 시키면 새 QR을 띄워요.');
       return;
     }
     // 내 클론(KANT 두뇌·말투): 초안 → "고친 거: …"는 폰의 말투 학습으로, "기억해: …"는 폰의 두뇌로 간다(iCloud Drive)
@@ -1569,12 +1695,12 @@ export const App: React.FC = () => {
       if (fixed && lastDraftRef.current) {
         const ok = await window.emergent.persona.learnEdit(lastDraftRef.current.text, fixed[1].trim(), lastDraftRef.current.audience);
         lastDraftRef.current = null;
-        setAgentSummary(ok ? '고친 글을 내 말투로 배워 두라고 KANT에 보냈어요. 폰에서 KANT를 열면 반영되고, 이 브라우저 초안에는 지금부터 써요.' : '고친 글을 KANT로 보내지 못했어요.');
+        setAgentSummary(ok ? '고친 글을 내 말투로 배워 두라고 스완에 보냈어요. 폰에서 스완을 열면 반영되고, 이 브라우저 초안에는 지금부터 써요.' : '고친 글을 스완으로 보내지 못했어요.');
         return;
       }
       if (memo) {
         const ok = await window.emergent.persona.remember(memo[1].trim());
-        setAgentSummary(ok ? 'KANT 클론에 넣으라고 보냈어요. 폰에서 KANT를 열면 두뇌에 정리돼요.' : 'KANT로 보내지 못했어요.');
+        setAgentSummary(ok ? '스완 클론에 넣으라고 보냈어요. 폰에서 스완을 열면 두뇌에 정리돼요.' : '스완으로 보내지 못했어요.');
         return;
       }
       setAgentRunning(true);
@@ -1611,11 +1737,23 @@ export const App: React.FC = () => {
     setSideAsked(fileNames ? `${goal}\n📎 ${fileNames}` : goal);
     setSiteAgentGoal('');
     setSideStatus(sideMode === 'search' ? '검색하는 중' : sideMode === 'ask' ? '' : '요청을 파악하는 중');
-    // ask는 "질문"과 "작업 요청" 두 뜻을 모두 받는다: 아이디어·전략 질문이면 창발 엔진, 그 밖(작업·사실 확인)은 에이전트
-    // 모드는 사용자가 고른다: 리서치=읽고 찾아 출처와 답 / ask=창발적 아이디어 / work=대신 해내기(복잡하면 계획부터)
-    const kind: 'search' | 'idea' | 'task' | 'evolve' =
-      sideMode === 'search' ? 'search' : sideMode === 'ask' ? 'idea' : opts?.plan !== undefined ? 'task' : (await classifyAsk(goal)) === 'evolve' ? 'evolve' : 'task';
-    setSideStatus(kind === 'idea' ? '' : kind === 'evolve' ? '' : '에이전트가 작업하는 중');
+    const assessment = sideMode === 'work' && opts?.plan === undefined
+      ? await window.emergent.plan.assess(autoPlan && !forcePlan ? goalForPlan : goal,
+          autoPlan && !forcePlan ? buildHistory() : '')
+      : null;
+    if (siteRun.current !== runId) return;
+    if (assessment && !assessment.ok) {
+      setAgentRunning(false);
+      setSideStatus('');
+      setSiteAgentGoal(forcePlan ? '계획: ' + goal : goal);
+      if (opts?.files === undefined) setWorkFiles(workFiles);
+      setSiteAgentNeedsKey(llmConfig.provider === 'demo' || !llmConfig.hasApiKey);
+      setAgentSummary(assessment.error === 'DEMO_MODE' ? '작업을 시작하려면 에이전트를 연결해 주세요.' : assessment.error);
+      return;
+    }
+    const kind = sideMode === 'search' ? 'search' : sideMode === 'ask' ? 'idea' :
+      assessment?.evolve ? 'evolve' : 'task';
+    setSideStatus(kind === 'idea' || kind === 'evolve' ? '' : '에이전트가 작업하는 중');
     if (kind === 'evolve') {
       setAgentRunning(false);
       const msg = 'UI 진화 창에서 이어서 진행합니다. 원하는 변경 내용을 확인하고 적용해 주세요.';
@@ -1628,6 +1766,7 @@ export const App: React.FC = () => {
       setSideIdeaBusy(true);
       const hist = buildHistory();
       const r = await window.emergent.ask.run(goal, hist);
+      if (siteRun.current !== runId) return;
       setSideIdeaBusy(false);
       setAgentRunning(false);
       if (r.ok) {
@@ -1640,26 +1779,20 @@ export const App: React.FC = () => {
       }
       return;
     }
-    // 복잡한 일이면 먼저 계획을 세워 보여 준다(판정은 Flash). 사용자가 고르고 고쳐서 확정하면 그 계획으로 다시 이 함수가 돈다
-    if (kind === 'task' && opts?.plan === undefined && (forcePlan || autoPlan)) {
-      let reason = '직접 계획을 요청하셨어요';
-      if (!forcePlan) {
-        setSideStatus('계획이 필요한 일인지 판단하는 중');
-        const a = await window.emergent.plan.assess(goalForPlan, buildHistory());
-        if (a.ok && !a.complex) reason = '';
-        else if (a.ok) reason = a.reason;
-        else reason = '';   // 판정이 실패하면 계획 없이 바로 실행(막지 않는다)
-      }
+    // Reuse the routing decision so Work starts after one model round trip.
+    if (kind === 'task' && assessment) {
+      const reason = forcePlan ? '직접 계획을 요청하셨어요'
+        : autoPlan && assessment.complex ? assessment.reason || '여러 단계가 필요한 작업입니다.' : '';
       if (reason) {
         setAgentRunning(false);
         setSideStatus('');
         const hist = buildHistory();
         setPlanDraft({ files: filesBlock, goal, reason, consensus: null, emergent: null, emergentBusy: true, error: '', picked: 'consensus', text: '' });
         void window.emergent.plan.consensus(goalForPlan, hist).then((r) => {
-          setPlanDraft((d) => (d && d.goal === goal ? (r.ok ? { ...d, consensus: r.plan, text: d.text || r.plan.steps.join('\n') } : { ...d, error: r.error }) : d));
+          setPlanDraft((d) => (siteRun.current === runId && d && d.goal === goal ? (r.ok ? { ...d, consensus: r.plan, text: d.text || r.plan.steps.join('\n') } : { ...d, error: r.error }) : d));
         });
         void window.emergent.plan.emergent(goalForPlan, hist).then((r) => {
-          setPlanDraft((d) => (d && d.goal === goal ? { ...d, emergentBusy: false, emergent: r.ok ? r.plan : null, error: r.ok ? d.error : d.error || r.error } : d));
+          setPlanDraft((d) => (siteRun.current === runId && d && d.goal === goal ? { ...d, emergentBusy: false, emergent: r.ok ? r.plan : null, error: r.ok ? d.error : d.error || r.error } : d));
         });
         return;
       }
@@ -1678,7 +1811,8 @@ export const App: React.FC = () => {
         : opts?.plan
           ? `${goalWithFiles}\n\n[사용자가 확정한 작업 계획: 이 순서와 방식을 따르되, 막히면 조정하고 바꾼 이유를 요약에 남기세요]\n${opts.plan}`
           : goalWithFiles;
-    const steps = kind === 'search' ? 8 : opts?.plan ? 22 : 15;
+    const steps = kind === 'search' ? 8 : longTask ? 40 : opts?.plan ? 22 : 15;
+    setLongTask(false);
     const history = buildHistory();
     let res;
     activeAgentSourceRef.current = 'site';
@@ -1687,11 +1821,12 @@ export const App: React.FC = () => {
         res = await window.emergent.web.runAgent(task, steps, history || undefined);
       } else {
         res = await window.emergent.web.runAgentBackground(task, steps, history || undefined);
-        if (res.finalUrl && /^https?:/i.test(res.finalUrl)) setBgResultUrl(res.finalUrl);
+        if (runId === siteRun.current && res.finalUrl && /^https?:/i.test(res.finalUrl)) setBgResultUrl(res.finalUrl);
       }
     } finally {
-      if (activeAgentSourceRef.current === 'site') activeAgentSourceRef.current = null;
+      if (runId === siteRun.current && activeAgentSourceRef.current === 'site') activeAgentSourceRef.current = null;
     }
+    if (siteRun.current !== runId) return;
     setAgentRunning(false);
     setSideStatus('');
     if (!res.ok) setSiteAgentGoal(goal);
@@ -1703,7 +1838,20 @@ export const App: React.FC = () => {
     }
   };
 
+  const stopSiteRun = () => {
+    ++siteRun.current;
+    if (activeAgentSourceRef.current === 'site') {
+      activeAgentSourceRef.current = null;
+      void window.emergent.web.stopAgent();
+    }
+    setAgentRunning(false);
+    setSideIdeaBusy(false);
+    setSideStatus('');
+    setAgentSummary('작업을 중지했습니다.');
+  };
+
   const newSideChat = () => {
+    stopSiteRun();
     setSelectedSessionId(null);
     setSessionsViewOpen(false);
     setSessionReplyText('');
@@ -1711,8 +1859,6 @@ export const App: React.FC = () => {
     siteTurnsRef.current = [];
     setPastTurns([]);
     setSteerSent([]);
-    if (agentRunning) window.emergent.web.stopAgent();
-    setAgentRunning(false);
     setAgentSteps([]);
     setAgentSummary('');
     setSideIdea(null);
@@ -1733,13 +1879,14 @@ export const App: React.FC = () => {
   const handleQuickConnectKey = async (e: React.FormEvent) => {
     e.preventDefault();
     if (quickProvider !== 'ollama' && quickProvider !== 'antigravity' && !quickApiKey.trim()) return;
-    await window.emergent.ai.saveConfig({
+    try { await window.emergent.ai.saveConfig({
       provider: quickProvider,
       model: quickModel || 'auto',
       apiKey: quickApiKey.trim() || undefined,
       ollamaUrl: quickProvider === 'ollama' ? quickOllamaUrl : undefined,
       stepModel: quickStepModel ?? undefined,
     });
+    }catch{showToast('키와 연결 상태를 확인해 주세요. 설정은 저장되지 않았습니다.');return;}
     setQuickApiKey('');
     setShowKeyConnect(false);
     await refreshConfig();
@@ -1772,13 +1919,15 @@ export const App: React.FC = () => {
     if (askMode) {
       const q = addressInput.trim();
       if (!q || askBusy) return;
+      setAskHidden(false);
       setAskBusy(true);
       setAskResult(null);
       setAskError('');
-      setAskProgress({ stage: 'probe', message: '여러 관점의 뻔한 답을 모으는 중' });
+      setAskProgress({ stage: 'probe', message: '요청을 살펴보고 있어요' });
       window.emergent.ask.run(q).then((res) => {
         if (res.ok) setAskResult(res.result);
         else setAskError(res.error);
+      }).catch(() => setAskError('요청을 처리하지 못했어요. 다시 시도해 주세요.')).finally(() => {
         setAskBusy(false);
         setAskProgress(null);
       });
@@ -1849,19 +1998,34 @@ export const App: React.FC = () => {
   const isInternalNewTab = activeTab?.url === 'emergent://newtab';
   const isLiveWebPage = Boolean(activeTab && !activeTab.url.startsWith('emergent://'));
 
-  const leftGenes = genesForSlot('left-rail');
+  const leftGenes = genesForSlot('left-rail').filter(g => !replacesTabs(g) ||
+    (layout.mode==='vertical' && layout.custom && g===leftReplacement));
   const rightGenes = genesForSlot('right-rail');
   const bottomGenes = genesForSlot('bottom-bar');
   const topGenes = genesForSlot('top-bar');
-  const tabStripGenes = genesForSlot('tab-strip');
+  const tabStripGenes = genesForSlot('tab-strip').filter(g=>!replacesTabs(g));
   const overlayGenes = genesForSlot('overlay');
   const newTabGenes = genesForSlot('new-tab');
   const activeWebGenesCount = activeGenes.filter((g) => Boolean(g.manifest.web)).length;
   const hasLeftTabGene = leftGenes.some((g) => g.manifest.slots.hide?.includes('tab-strip'));
-  const showBuiltinVerticalTabs = tabBarMode === 'vertical' && !hasLeftTabGene;
-  const showDefaultTabStrip = tabBarMode === 'top' && !hiddenSlots.has('tab-strip');
+  const showBuiltinVerticalTabs = layout.mode === 'vertical' && !hasLeftTabGene;
+  const showTopTabs = layout.mode === 'top';
+  const [focusView, setFocusView] = useState(false);
+  const selectTab = useCallback((event: React.MouseEvent, id: string) => {
+    if (layout.mode === 'vertical') event.stopPropagation();
+    else if (inspectMode) return; // Bubble to the tab-strip picker.
+    setHomePanel(null);
+    window.emergent.tabs.activate(id);
+  }, [layout.mode, inspectMode]);
+  const tabRows = useMemo(() => layout.rows((tab: TabInfo) => (
+    <BrowserTab key={tab.id} id={tab.id} label={tab.title || tab.url}
+      vertical={layout.mode === 'vertical'} active={tab.id === activeTabId} split={tab.id === splitTabId}
+      incognito={tab.incognito} loading={tab.loading} pinned={tab.pinned} audible={tab.audible}
+      muted={tab.muted} locale={locale} drag={draggingTabId} onSelect={selectTab} onMenu={openTabContextMenu} />
+  )), [layout.rows, layout.mode, activeTabId, splitTabId, locale, draggingTabId, selectTab, openTabContextMenu]);
+  useEffect(() => setFocusView(false), [activeTabId, layout.mode, layout.preview]);
   const showLeftRail = leftGenes.length > 0 || showBuiltinVerticalTabs;
-  const isLeftRailHidden = showLeftRail && (leftRailHidden || leftRailWidth === 0);
+  const isLeftRailHidden = showLeftRail && !layout.preview && (focusView || leftRailHidden || leftRailWidth === 0);
   const effectiveLeftRailWidth = leftGenes.length > 0 && leftRailWidth && leftRailWidth > 0 ? leftRailWidth : null;
   const isLeftRailCollapsed =
     effectiveLeftRailWidth !== null && effectiveLeftRailWidth > 0 && effectiveLeftRailWidth < 120;
@@ -1870,24 +2034,100 @@ export const App: React.FC = () => {
     rightRailWidth !== null && rightRailWidth > 0 && rightRailWidth < 120;
 
   const isBottomNav = shellOverride?.layoutMode === 'bottom-nav';
+  useEffect(() => window.emergent.ask.onAction(action => {
+    setAskHidden(true);
+    if (action === 'connect') openKeyConnect();
+  }), [openKeyConnect]);
+
+  const showAsk = askMode && !askHidden && (askBusy || !!askResult || !!askError) &&
+    !welcome && !inspectMode && !vibeModal.open && !permissionReq && !macSetupOpen &&
+    !commandPaletteOpen && !tabContextMenu && !homePanel;
+  useEffect(() => {
+    const bar = urlInputRef.current?.closest('.top-bar');
+    if (!showAsk || !bar) {
+      window.emergent.ask.island(null);
+      return;
+    }
+    const render = () => {
+      const rect = bar.getBoundingClientRect();
+      window.emergent.ask.island({
+        bottom: isBottomNav,
+        offset: Math.round(isBottomNav ? window.innerHeight - rect.top : rect.bottom),
+        message: askBusy ? (askProgress?.message || '분석 중') : 'Swann Engine' + (askResult ? ' · ' + askResult.seconds + '초' : ''),
+        body: askResult?.best.body ?? '',
+        error: askError,
+        reasons: (askResult?.consensus ?? (askBusy ? askProgress?.consensus : undefined) ?? []).map(c => c.text),
+        premises: askResult?.premises ?? [],
+      });
+    };
+    const observer = new ResizeObserver(render);
+    observer.observe(bar);
+    return () => observer.disconnect();
+  }, [showAsk, askBusy, askProgress, askResult, askError, isBottomNav]);
   const activeZoomLevel = activeTab ? (zoomOverrides[activeTab.id] ?? activeTab.zoomLevel ?? 0) : 0;
   const slotLabels = useMemo(() => getSlotLabels(locale), [locale]);
+  const openWork = (job?: BackgroundAgentJob) => {
+    setHomePanel(null);
+    setSiteAgentOpen(true);
+    if (job) {
+      if (selectedSessionId !== job.id) setSessionReplyText('');
+      setSelectedSessionId(job.id);
+      setSessionsViewOpen(false);
+    } else {
+      setSessionsViewOpen(bgJobs.length > 0);
+      if (!bgJobs.length && !agentRunning && !sideAsked && !siteAgentGoal) setSideMode('work');
+    }
+  };
+  const makePage = () => { setHomePanel(null); openMaker(); };
+  const requestChange = () => { setHomePanel(null); openEvolution(undefined, '', undefined, 'evolve'); };
+  const organize = () => { setHomePanel(null); layout.start(); };
+  const tabSettings = () => {
+    setHomePanel(null);
+    setMoreMenuOpen(false);
+    if (!layout.preview) layout.previewPosition();
+  };
+  const openWelcome=()=>{setHomePanel(null);setMoreMenuOpen(false);setWelcome(true);};
+  const taskButton = (
+    <button className="sw-task" aria-expanded={siteAgentOpen} title={t(locale, 'siteChat')}
+      onClick={e=>{e.stopPropagation();setSiteAgentOpen(open=>!open);}}>
+      <span className="swanMark" aria-hidden="true"/>
+      {locale === 'ko' ? '작업' : 'Tasks'}{bgJobs.length > 0 && !activeTab?.incognito && <span>{bgJobs.length}</span>}
+    </button>
+  );
   const hasActiveSecondaryTool =
     computerMode || domPicking || inspectMode || Boolean(splitTabId) || vaultOpen;
 
   return (
     <div
-      className={`app-shell ${inspectMode ? 'inspect-mode' : ''}`}
+      className={`app-shell wall ${dark ? 'night' : ''} ${inspectMode ? 'inspect-mode' : ''}`}
       data-shell-layout={shellOverride?.layoutMode || 'default'}
     >
+      {welcome && <FirstRun locale={locale} dark={dark} mode={tabBarMode}
+        custom={layout.preview} config={llmConfig} setConfig={setLlmConfig}
+        providers={QUICK_PROVIDER_LABELS} setBookmarks={setBookmarks}
+        onFinish={async(action,changes)=>{
+          if(changes){
+            if(changes.mode!==tabBarMode && !layout.preview) await changeTabBarMode(changes.mode);
+            if(changes.dark!==dark) toggleTheme();
+            if(changes.locale!==locale) toggleLocale();
+          }
+          localStorage.setItem(welcomeKey,'1');
+          setWelcome(false);
+          if(action==='tabs')organize();
+          if(action==='work')openWork();
+          if(action==='make')makePage();
+          if(action==='evolve')requestChange();
+
+        }}/>}
       {/* Phase 3: Tier 2 Core Shell Live CSS Override (Git Time Machine tracked!) */}
       {shellOverride?.customCss && (
         <style id="emergent-tier2-shell">{shellOverride.customCss}</style>
       )}
-      {/* Floating Liquid Glass Horizontal Tab Strip */}
-      {showDefaultTabStrip && (
+      {/* Tab strip with user layout and extension slots */}
+      {showTopTabs && (
         <div
           className="tab-strip inspect-target"
+          style={focusView && !layout.preview ? {display:"none"} : undefined}
           data-slot="tab-strip"
           onClick={(e) => handleSlotPick('tab-strip', e)}
         >
@@ -1899,125 +2139,26 @@ export const App: React.FC = () => {
               }
             }}
           >
-            {tabs.map((tab) => (
-              <div
-                key={tab.id}
-                draggable
-                onDragStart={() => setDraggingTabId(tab.id)}
-                onDragOver={(e) => e.preventDefault()}
-                onDrop={(e) => {
-                  e.preventDefault();
-                  if (draggingTabId && draggingTabId !== tab.id) {
-                    window.emergent.tabs.reorder(draggingTabId, tab.id);
-                  }
-                  setDraggingTabId(null);
-                }}
-                onDragEnd={() => setDraggingTabId(null)}
-                onContextMenu={(e) => openTabContextMenu(e, tab.id)}
-                onMouseDown={(e) => {
-                  if (e.button === 1) e.preventDefault();
-                }}
-                onAuxClick={(e) => {
-                  if (e.button === 1 && !tab.pinned) {
-                    e.preventDefault();
-                    e.stopPropagation();
-                    window.emergent.tabs.close(tab.id);
-                  }
-                }}
-                className={`tab-pill ${tab.id === activeTabId ? 'active' : ''} ${tab.incognito ? 'incognito' : ''}`}
-                style={{
-                  ...(tab.pinned ? { minWidth: 38, maxWidth: 88, padding: '0 8px' } : {}),
-                  ...(tab.id === splitTabId ? { boxShadow: '0 0 0 1.5px var(--accent)' } : {}),
-                }}
-                onClick={(e) => {
-                  if (inspectMode) {
-                    handleSlotPick('tab-strip', e);
-                    return;
-                  }
-                  window.emergent.tabs.activate(tab.id);
-                }}
-                title={`${tab.title || tab.url}\n(우클릭으로 탭 메뉴 열기)`}
-              >
-                {tab.loading ? (
-                  <span className="tab-spinner" aria-hidden="true" />
-                ) : tab.pinned ? (
-                  <span style={{ fontSize: 10 }}>📌</span>
-                ) : (
-                  <span className="tab-pill-dot" />
-                )}
-                {tab.incognito && (
-                  <span className="incognito-tag" title={t(locale, 'incognito')}>
-                    {t(locale, 'incognito')}
-                  </span>
-                )}
-                <span className="tab-pill-title">
-                  {tab.id === splitTabId ? '◫ ' : ''}
-                  {tab.title || tab.url}
-                </span>
-                {(tab.audible || tab.muted) && (
-                  <button
-                    className="tab-pill-close"
-                    style={{ opacity: 0.9, fontSize: 11, marginRight: 2 }}
-                    title={tab.muted ? t(locale, 'tabUnmute') : t(locale, 'tabMute')}
-                    aria-label={tab.muted ? t(locale, 'tabUnmute') : t(locale, 'tabMute')}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      window.emergent.tabs.toggleMute(tab.id);
-                    }}
-                  >
-                    {tab.muted ? '🔇' : '🔊'}
-                  </button>
-                )}
-                {!tab.pinned && (
-                  <button
-                    className="tab-pill-close"
-                    aria-label={`${t(locale, 'tabClose')}: ${tab.title || tab.url}`}
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      window.emergent.tabs.close(tab.id);
-                    }}
-                  >
-                    <IconSvg size={12}>
-                      <path d="M18 6L6 18M6 6l12 12" />
-                    </IconSvg>
-                  </button>
-                )}
+            {layout.custom && topReplacement ? (
+              <div className="sw-tab-replacement">
+                <GeneHost key={topReplacement.manifest.id} gene={topReplacement} ctx={hostCtx} />
               </div>
-            ))}
-            <button
-              className="icon-btn"
-              style={{ width: 28, height: 28 }}
-              title={t(locale, 'newTab')}
-              aria-label={t(locale, 'newTab')}
-              onClick={() => window.emergent.tabs.create('emergent://newtab')}
-            >
-              <IconSvg size={14}>
-                <path d="M12 5v14M5 12h14" />
-              </IconSvg>
-            </button>
-            <button
-              className="icon-btn"
-              style={{ width: 28, height: 28 }}
-              title={t(locale, 'newIncognitoTab')}
-              aria-label={t(locale, 'newIncognitoTab')}
-              onClick={() => window.emergent.tabs.create(undefined, { incognito: true })}
-            >
-              <IconSvg size={13}>
-                <path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6z" />
-                <circle cx="12" cy="12" r="2.5" />
-                <path d="M4 4l16 16" />
-              </IconSvg>
-            </button>
+            ) : tabRows}
           </div>
+          <button className="icon-btn sw-new-tab" title={t(locale, 'newTab')}
+            aria-label={t(locale, 'newTab')} onClick={() => window.emergent.tabs.create('emergent://newtab')}>
+            <IconSvg size={18}><path d="M12 5v14M5 12h14" /></IconSvg>
+          </button>
+          {taskButton}
           {tabStripGenes.map((g) => (
-            <GeneHost key={g.manifest.id} gene={g} ctx={hostCtx} />
+            <div key={g.manifest.id} className="sw-tab-extra"><GeneHost gene={g} ctx={hostCtx} /></div>
           ))}
         </div>
       )}
 
-      {/* Apple Tahoe Unified Liquid Glass Top Bar */}
+      {/* Navigation and commands */}
       <header
-        className={`top-bar inspect-target ${!showDefaultTabStrip && !isBottomNav ? 'with-mac-inset' : ''}`}
+        className={`top-bar inspect-target ${!isBottomNav ? 'with-mac-inset' : ''}`}
         data-slot="top-bar"
         onClick={(e) => handleSlotPick('top-bar', e)}
       >
@@ -2028,8 +2169,8 @@ export const App: React.FC = () => {
             title={t(locale, 'back')}
             aria-label={t(locale, 'back')}
           >
-            <IconSvg size={15}>
-              <path d="M15 18l-6-6 6-6" />
+            <IconSvg size={18}>
+              <path d="M15 5l-7 7 7 7" />
             </IconSvg>
           </button>
           <button
@@ -2038,8 +2179,8 @@ export const App: React.FC = () => {
             title={t(locale, 'forward')}
             aria-label={t(locale, 'forward')}
           >
-            <IconSvg size={15}>
-              <path d="M9 18l6-6-6-6" />
+            <IconSvg size={18}>
+              <path d="M9 5l7 7-7 7" />
             </IconSvg>
           </button>
           <button
@@ -2060,9 +2201,8 @@ export const App: React.FC = () => {
                 <path d="M18 6L6 18M6 6l12 12" />
               </IconSvg>
             ) : (
-              <IconSvg size={13.5}>
-                <path d="M21 12a9 9 0 1 1-2.64-6.36" />
-                <path d="M21 3v6h-6" />
+              <IconSvg size={17}>
+                <path d="M20 10a8 8 0 1 0-1 6M20 4v6h-6" />
               </IconSvg>
             )}
           </button>
@@ -2095,7 +2235,7 @@ export const App: React.FC = () => {
                 onClick={() => {
                   setAskMode(false);
                   if (!addressInput.trim() && activeTab) {
-                    setAddressInput(activeTab.url);
+                    setAddressInput(activeTab.url === 'emergent://newtab' ? '' : activeTab.url);
                   }
                 }}
               >
@@ -2109,6 +2249,7 @@ export const App: React.FC = () => {
                 title="Swann Engine · 최적의 워크플로우와 해법 탐색"
                 onClick={() => {
                   setAskMode(true);
+                  setAskHidden(false);
                   if (activeTab && addressInput === activeTab.url) {
                     setAddressInput('');
                   }
@@ -2140,7 +2281,7 @@ export const App: React.FC = () => {
               }}
             >
               {activeTab?.url.startsWith('emergent://') ? (
-                <SparkleIcon size={13} />
+                <IconSvg size={15}><circle cx="10" cy="10" r="6.5"/><path d="M15 15l6 6"/></IconSvg>
               ) : activeTab?.url.startsWith('http://') ? (
                 <IconSvg size={13}>
                   <path d="M12 3L2 20h20L12 3z" />
@@ -2196,7 +2337,7 @@ export const App: React.FC = () => {
                   urlInputRef.current?.blur();
                 }
               }}
-              placeholder={t(locale, askMode ? 'askPlaceholder' : 'urlPlaceholder')}
+              placeholder={askMode ? t(locale,'askPlaceholder') : (locale==='ko'?'검색 또는 웹 주소 입력':'Search or enter web address')}
             />
             {isLiveWebPage && Math.abs(activeZoomLevel) > 0.01 && (
               <span className="url-zoom-group">
@@ -2244,31 +2385,21 @@ export const App: React.FC = () => {
               </span>
             )}
             {safeMode && <span className="badge danger">Safe</span>}
-            {isLiveWebPage && activeTab && (
-              <button
-                type="button"
-                className="capsule-icon-btn"
-                style={{ width: 24, height: 24 }}
-                title="Bookmark"
-                aria-label="Bookmark"
-                onClick={async (e) => {
-                  e.stopPropagation();
-                  const res = await window.emergent.bookmarks.toggle(activeTab.url, activeTab.title);
-                  setBookmarks(res.bookmarks);
-                  showToast(res.bookmarked ? `Bookmarked: ${activeTab.title}` : 'Bookmark removed');
-                }}
-              >
-                {bookmarks.some((b) => b.url === activeTab.url) ? (
-                  <svg width="13" height="13" viewBox="0 0 24 24" fill="var(--accent)" stroke="var(--accent)" strokeWidth="1.5" aria-hidden="true">
-                    <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
-                  </svg>
-                ) : (
-                  <IconSvg size={13}>
-                    <polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2" />
-                  </IconSvg>
-                )}
-              </button>
-            )}
+            <button type="button" className="capsule-icon-btn" style={{width:24,height:25}}
+              title={isLiveWebPage ? (locale==='ko'?'북마크 전환':'Toggle bookmark') : (locale==='ko'?'보관함':'Bookmarks')}
+              aria-label={isLiveWebPage ? 'Bookmark' : (locale==='ko'?'보관함':'Bookmarks')}
+              onClick={async (e) => {
+                e.stopPropagation();
+                if (!isLiveWebPage || !activeTab) {
+                  setHomePanel(p=>p==='bookmarks'?null:'bookmarks');
+                  return;
+                }
+                const res = await window.emergent.bookmarks.toggle(activeTab.url,activeTab.title);
+                setBookmarks(res.bookmarks);
+                showToast(res.bookmarked ? `Bookmarked: ${activeTab.title}` : 'Bookmark removed');
+              }}>
+              <IconSvg size={16}><path d="M6 4h12v17l-6-4-6 4Z" fill={isLiveWebPage && bookmarks.some(b=>b.url===activeTab?.url) ? 'currentColor':'none'} /></IconSvg>
+            </button>
           </div>
         </form>
 
@@ -2276,60 +2407,28 @@ export const App: React.FC = () => {
           <GeneHost key={g.manifest.id} gene={g} ctx={hostCtx} />
         ))}
 
-        {/* 사이트 채팅 */}
-        <button
-          className={`ask-agents-pill ${siteAgentOpen ? 'active-mode' : ''}`}
-          onClick={(e) => {
-            e.stopPropagation();
-            setSiteAgentOpen((o) => !o);
-          }}
-          title={t(locale, 'siteChat')}
-        >
-          <span className="glass-orb">
-            <SparkleIcon size={14} />
-          </span>
-          <span>{t(locale, 'siteChat')}</span>
-        </button>
-
+        {!showTopTabs && taskButton}
         {/* Compact Primary Utility Capsule (keeps .url-form generous at 960px) */}
         <div className="toolbar-capsule">
-          <button
-            className={`capsule-action-btn ${isInternalStudio ? 'active' : ''}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              openStudioTab();
-            }}
-            title="Evolution Studio · Emergence Graph · MCP · Time Machine"
-            aria-label={t(locale, 'studio')}
-          >
-            <IconSvg size={13.5}>
-              <line x1="4" y1="8" x2="20" y2="8" />
-              <line x1="4" y1="16" x2="20" y2="16" />
-              <circle cx="9" cy="8" r="2" fill="currentColor" />
-              <circle cx="15" cy="16" r="2" fill="currentColor" />
-            </IconSvg>
-            <span style={{ fontVariantNumeric: 'tabular-nums' }}>{activeGenes.length}</span>
+          <button className="capsule-icon-btn" aria-label={locale==='ko'?'새 탭 화면':'New tab page'}
+            title={locale==='ko'?'새 탭 화면':'New tab page'} onClick={()=>{
+              setHomePanel(null);
+              const home = tabs.find(tab=>tab.url==='emergent://newtab' && !!tab.incognito===!!activeTab?.incognito);
+              if (home) void window.emergent.tabs.activate(home.id);
+              else void window.emergent.tabs.create('emergent://newtab',{incognito:activeTab?.incognito});
+            }}>
+            <IconSvg size={18}><path d="M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 17h6m-3-3v6"/></IconSvg>
           </button>
-
-          <button
-            className={`capsule-icon-btn ${historyOpen ? 'active' : ''}`}
-            onClick={(e) => {
-              e.stopPropagation();
-              setHistoryOpen((prev) => {
-                const next = !prev;
-                if (next) void loadHistoryDrawer();
-                return next;
-              });
-            }}
-            title={`${t(locale, 'history')} (Cmd+Y)`}
-            aria-label={t(locale, 'history')}
-          >
-            <IconSvg size={14}>
-              <circle cx="12" cy="12" r="9" />
-              <path d="M12 7v5l3 2" />
-            </IconSvg>
+          <button className="capsule-icon-btn" aria-label={locale==='ko'?'탭 모아보기':'Tab Index'}
+            title={locale==='ko'?'탭 모아보기':'Tab Index'} onClick={()=>setHomePanel(p=>p==='all'?null:'all')}>
+            <IconSvg size={18}><path d="M12 3 2 8l10 5 10-5-10-5ZM2 12l10 5 10-5M2 16l10 5 10-5"/></IconSvg>
           </button>
-
+          <button className="capsule-icon-btn sw-focus" aria-label={locale==='ko'?'집중 보기':'Focus view'}
+            aria-pressed={focusView} disabled={layout.preview}
+            title={focusView ? (locale==='ko'?'탭 다시 표시':'Show tabs') : (locale==='ko'?'집중 보기':'Focus view')}
+            onClick={()=>{if(!focusView)setSiteAgentOpen(false);setFocusView(!focusView);}}>
+            <IconSvg size={18}><path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5M9 12h6"/></IconSvg>
+          </button>
           {downloads.length > 0 && (
             <button
               className={`capsule-action-btn ${downloadsOpen ? 'active' : ''}`}
@@ -2344,29 +2443,36 @@ export const App: React.FC = () => {
             </button>
           )}
 
-          <button
-            className={`capsule-action-btn ${moreMenuOpen || hasActiveSecondaryTool ? 'active' : ''}`}
-            style={{ padding: '0 9px', fontSize: 12 }}
-            onClick={(e) => {
-              e.stopPropagation();
-              setMoreMenuOpen((v) => !v);
-            }}
-            title={t(locale, 'moreTools')}
-            aria-label={t(locale, 'moreTools')}
-            aria-expanded={moreMenuOpen}
-          >
-            <span>⋯</span>
-          </button>
+          <SwannMenu locale={locale} native={isLiveWebPage && !homePanel} active={moreMenuOpen || hasActiveSecondaryTool} items={[
+            {ko:'새 탭',en:'New Tab',run:()=>void window.emergent.tabs.create('emergent://newtab'),hint:'+'},
+            {ko:'탭 모아보기',en:'Tab Index',run:()=>setHomePanel('all'),hint:tabs.filter(x=>!!x.incognito===!!activeTab?.incognito && !(x.id===activeTabId && isInternalNewTab)).length},
+            {ko:'탭 배치와 정리',en:'Tab Layout',run:tabSettings,hint:t(locale,layout.mode==='top'?'topTabs':'verticalTabs')},
+            ...(layout.undo ? [{ko:'탭 정리 되돌리기',en:'Undo Layout',run:layout.undo}] : []),
+            {ko:'보관함',en:'Bookmarks',run:()=>setHomePanel('bookmarks'),hint:bookmarks.length},
+            {ko:'새 시크릿 탭',en:'New Private Tab',run:()=>void window.emergent.tabs.create(undefined,{incognito:true})},
+            {ko:'방문 기록',en:'History',run:()=>{setHistoryOpen(!historyOpen);if(!historyOpen)void loadHistoryDrawer();},hint:'⌘Y'},
+            {ko:'작업실',en:'Agent Studio',run:()=>openWork(),group:true},
+            {ko:'앱·사이트 만들기',en:'Build',run:makePage},
+            {ko:'브라우저 진화',en:'Evolve',run:requestChange},
+            {ko:'진화 스튜디오',en:'Evolution Studio',run:()=>{setHomePanel(null);openStudioTab();}},
+            {ko:dark?'밝게':'어둡게',en:dark?'Light':'Dark',run:toggleTheme,hint:<span className="shade"/>,group:true},
+            {ko:'계정과 처음 설정',en:'Account & Setup',run:openWelcome},
+            {ko:'이용 안내',en:'Guide',run:()=>setHomePanel('guide')},
+            {ko:moreMenuOpen?'도구 닫기':'추가 도구',en:moreMenuOpen?'Hide Tools':'More Tools',run:()=>setMoreMenuOpen(v=>!v)}
+          ]}/>
         </div>
       </header>
 
+      {layout.controls}
       {/* Docked Secondary Utility Strip (zero WebContentsView occlusion, zero blanking) */}
       {moreMenuOpen && (
         <div className="more-tools-bar">
+          <button className="pill-btn quiet" onClick={() => { setMoreMenuOpen(false); layout.start(); }}>탭 정리</button>
+          {layout.undo && <button className="pill-btn quiet" onClick={layout.undo}>탭 정리 되돌리기</button>}
           <button
             className={`pill-btn quiet ${computerMode ? 'active-mode' : ''}`}
             onClick={() => void window.emergent.computer.setMode(!computerMode).then(setComputerMode)}
-            title="컴퓨터 제어 모드: 켜면 KANT에서 이 맥의 파일·셸·화면을 쓸 수 있어요"
+            title="컴퓨터 제어 모드: 켜면 스완에서 이 맥의 파일·셸·화면을 쓸 수 있어요"
           >
             {computerMode ? t(locale, 'controlModeOn') : t(locale, 'controlMode')}
           </button>
@@ -2376,14 +2482,14 @@ export const App: React.FC = () => {
               void refreshMacPerms();
               setMacSetupOpen(true);
             }}
-            title="맥 컨트롤 · KANT 초기 권한 설정 가이드 열기"
+            title="맥 컨트롤 · 스완 초기 권한 설정 가이드 열기"
           >
             {macPerms && (!macPerms.screen || !macPerms.accessibility) ? '권한 설정 ⚠' : '맥 설정 가이드'}
           </button>
           <button
             className={`pill-btn quiet ${preventSleep ? 'active-mode' : ''}`}
             onClick={() => void window.emergent.kant.setPreventSleep(!preventSleep).then(setPreventSleep)}
-            title="절전 방지: 켜면 KANT 연결 중 맥이 잠자기 모드로 들어가지 않아요"
+            title="절전 방지: 켜면 Swann 앱 연결 중 맥이 잠자기 모드로 들어가지 않아요"
           >
             {preventSleep ? t(locale, 'preventSleepOn') : t(locale, 'preventSleep')}
           </button>
@@ -2410,13 +2516,14 @@ export const App: React.FC = () => {
             {t(locale, 'slotPicker')}
           </button>
           <button
-            className={`pill-btn quiet ${tabBarMode === 'vertical' || hasLeftTabGene ? 'active-mode' : ''}`}
+            className={`pill-btn quiet ${layout.mode === 'vertical' ? 'active-mode' : ''}`}
             onClick={() => {
-              const nextMode: TabBarMode = tabBarMode === 'vertical' || hasLeftTabGene ? 'top' : 'vertical';
-              void changeTabBarMode(nextMode);
+              const nextMode: TabBarMode = layout.mode === 'vertical' ? 'top' : 'vertical';
+              setMoreMenuOpen(false);
+              layout.previewPosition(nextMode);
             }}
           >
-            {tabBarMode === 'vertical' || hasLeftTabGene ? t(locale, 'topTabs') : t(locale, 'verticalTabs')}
+            {layout.mode === 'vertical' ? t(locale, 'topTabs') : t(locale, 'verticalTabs')}
           </button>
           <button
             className={`pill-btn quiet ${splitTabId ? 'active-mode' : ''}`}
@@ -2686,46 +2793,6 @@ export const App: React.FC = () => {
               ×
             </button>
           </div>
-        </div>
-      )}
-
-      {/* ask 모드 결과 패널: 문서 흐름 안에 두어 WebContentsView에 가려지지 않는다 */}
-      {askMode && (askBusy || askResult || askError) && (
-        <div className="ask-panel">
-          <div className="ask-head">
-            <b>Swann Engine</b>
-            <button type="button" className="ask-close" onClick={() => { setAskResult(null); setAskError(''); }} aria-label="닫기">×</button>
-          </div>
-          {askBusy && <div className="ask-status">{askProgress?.message ?? '분석 중'}…</div>}
-          {askBusy && askProgress?.consensus && (
-            <ul className="ask-cons">
-              {askProgress.consensus.map((c, i) => <li key={i}>{c.text}</li>)}
-            </ul>
-          )}
-          {askError && (
-            <div className="ask-err">
-              {askError}
-              {askError.includes('AI 연결') && (
-                <button type="button" className="btn" style={{ marginTop: 8 }} onClick={openKeyConnect}>API 키 연결하기</button>
-              )}
-            </div>
-          )}
-          {askResult && (
-            <>
-              <div className="ask-meta">
-                <span>Swann Engine</span>
-                <span>{askResult.seconds}초</span>
-              </div>
-              <pre className="ask-body">{askResult.best.body}</pre>
-              <details className="ask-cons-box">
-                <summary>탐색 근거 보기 ({askResult.consensus.length}개 기준 검토)</summary>
-                <ul>
-                  {askResult.consensus.map((c, i) => <li key={i}>{c.text}</li>)}
-                </ul>
-                {askResult.premises.length > 0 && <p>검토한 핵심 조건: {askResult.premises.join(' / ')}</p>}
-              </details>
-            </>
-          )}
         </div>
       )}
 
@@ -3102,7 +3169,8 @@ export const App: React.FC = () => {
       )}
 
       {/* Proactive Observer Inline Ribbon */}
-      {proactiveCard && !vibeModal.open && !inspectMode && !permissionReq && (
+      {proactiveCard && !isMaker && !layout.preview && !(layout.grouped && proactiveCard.reason === 'tab-clutter')
+        && !vibeModal.open && !inspectMode && !permissionReq && (
         <div className="proactive-ribbon">
           <div className="proactive-ribbon-lead">
             <span className="proactive-ribbon-dot" />
@@ -3119,10 +3187,11 @@ export const App: React.FC = () => {
               onClick={() => {
                 const card = proactiveCard;
                 dismissSuggestion(card.id);
-                runEvolution({ prompt: card.prompt, targetSlot: card.targetSlot });
+                if (card.reason === 'tab-clutter') layout.start();
+                else openEvolution(undefined, card.prompt, card.targetSlot);
               }}
             >
-              적용
+              {proactiveCard.reason === 'tab-clutter' ? '미리보기' : '요청 확인'}
             </button>
             <button
               className="btn ghost"
@@ -3136,7 +3205,7 @@ export const App: React.FC = () => {
       )}
 
       {/* Main Workspace: Vertical Crystal Rails + Floating Webpage Pane */}
-      <div className={`main-body ${!showDefaultTabStrip && isBottomNav ? 'with-mac-inset' : ''}`}>
+      <div className={`main-body ${!showTopTabs && isBottomNav ? 'with-mac-inset' : ''}`}>
         {showLeftRail && (
           <div
             className={`rail-slot inspect-target ${isLeftRailCollapsed ? 'collapsed' : ''}`}
@@ -3151,138 +3220,43 @@ export const App: React.FC = () => {
             onClick={(e) => handleSlotPick('left-rail', e)}
           >
             {showBuiltinVerticalTabs && (
-              <div className="rail-gene-card">
+              <div className="rail-gene-card tabRail">
                 <div className="builtin-vtabs">
+                  <div className="railDirectory">
+                    <button onClick={()=>setHomePanel(homePanel==='bookmarks'?null:'bookmarks')} aria-pressed={homePanel==='bookmarks'}>
+                      {locale==='ko'?'북마크':'Bookmarks'} <small>{bookmarks.length}</small>
+                    </button>
+                    <button onClick={()=>openWork()} aria-expanded={siteAgentOpen}>
+                      {locale==='ko'?'작업실':'Agent Studio'} <small>{activeTab?.incognito ? '' : bgJobs.length}</small>
+                    </button>
+                    {!activeTab?.incognito && bgJobs.slice(0,3).map(job=>
+                      <button key={job.id} className="railJob" onClick={()=>openWork(job)} title={job.goal}>
+                        <span>{job.goal}</span><small>{jobStatus[job.status][locale==='ko'?0:1]}</small>
+                      </button>
+                    )}
+                    {!activeTab?.incognito && bgJobs.length>3 && <button className="railJob" onClick={()=>setHomePanel('jobs')}>
+                      {locale==='ko'?'작업 모두 보기':'All tasks'}
+                    </button>}
+                  </div>
                   <div className="builtin-vtabs-head">
-                    <div className="builtin-vtabs-title">
-                      <span>{t(locale, 'tabsLabel')}</span>
-                      <span className="builtin-vtabs-count">{tabs.length}</span>
-                    </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                      <button
-                        type="button"
-                        className="builtin-vtabs-icon-btn"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          window.emergent.tabs.create('emergent://newtab');
-                        }}
-                        title={t(locale, 'newTab')}
-                        aria-label={t(locale, 'newTab')}
-                      >
-                        +
-                      </button>
-                      <button
-                        type="button"
-                        className="builtin-vtabs-icon-btn"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          window.emergent.tabs.create(undefined, { incognito: true });
-                        }}
-                        title={t(locale, 'newIncognitoTab')}
-                        aria-label={t(locale, 'newIncognitoTab')}
-                      >
-                        🕵
-                      </button>
-                      <button
-                        type="button"
-                        className="builtin-vtabs-icon-btn"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          toggleLeftRailHidden();
-                        }}
-                        title={t(locale, 'hideSidebar')}
-                        aria-label={t(locale, 'hideSidebar')}
-                      >
-                        «
-                      </button>
-                    </div>
+                    <button onClick={()=>setHomePanel(homePanel==='tabs'?null:'tabs')} aria-pressed={homePanel==='tabs'}>
+                      {t(locale,'tabsLabel')} <small>{tabs.length}</small>
+                    </button>
+                    <button type="button" className="tabSettings" onClick={tabSettings} aria-expanded={layout.preview}>
+                      {locale==='ko'?'탭 배치':'Layout'}
+                    </button>
+                  </div>
+                  <div className="railCreate">
+                    <button onClick={()=>void window.emergent.tabs.create('emergent://newtab')}>
+                      <IconSvg><path d="M12 4v16M4 12h16"/></IconSvg>{locale==='ko'?'새 탭':'New Tab'}<small>⌘T</small>
+                    </button>
+                    <button title={t(locale,'newIncognitoTab')} aria-label={t(locale,'newIncognitoTab')}
+                      onClick={()=>void window.emergent.tabs.create(undefined,{incognito:true})}>
+                      <IconSvg><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6zM4 4l16 16"/><circle cx="12" cy="12" r="2.5"/></IconSvg>
+                    </button>
                   </div>
                   <div className="builtin-vtabs-list">
-                    {tabs.map((tab) => (
-                      <div
-                        key={tab.id}
-                        role="button"
-                        tabIndex={0}
-                        draggable
-                        onDragStart={() => setDraggingTabId(tab.id)}
-                        onDragOver={(e) => e.preventDefault()}
-                        onDrop={(e) => {
-                          e.preventDefault();
-                          if (draggingTabId && draggingTabId !== tab.id) {
-                            window.emergent.tabs.reorder(draggingTabId, tab.id);
-                          }
-                          setDraggingTabId(null);
-                        }}
-                        onDragEnd={() => setDraggingTabId(null)}
-                        onContextMenu={(e) => openTabContextMenu(e, tab.id)}
-                        onMouseDown={(e) => {
-                          if (e.button === 1) e.preventDefault();
-                        }}
-                        onAuxClick={(e) => {
-                          if (e.button === 1 && !tab.pinned) {
-                            e.preventDefault();
-                            e.stopPropagation();
-                            window.emergent.tabs.close(tab.id);
-                          }
-                        }}
-                        className={`builtin-vtab-row ${tab.id === activeTabId ? 'active' : ''} ${tab.incognito ? 'incognito' : ''}`}
-                        style={tab.id === splitTabId ? { boxShadow: '0 0 0 1.5px var(--accent)' } : undefined}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          window.emergent.tabs.activate(tab.id);
-                        }}
-                        onKeyDown={(e) => {
-                          if (e.key === 'Enter' || e.key === ' ') {
-                            e.preventDefault();
-                            window.emergent.tabs.activate(tab.id);
-                          }
-                        }}
-                        title={`${tab.title || tab.url}\n(우클릭으로 탭 메뉴 열기)`}
-                      >
-                        {tab.loading ? (
-                          <span className="tab-spinner" aria-hidden="true" />
-                        ) : (
-                          <span className="builtin-vtab-dot" />
-                        )}
-                        {tab.incognito && (
-                          <span className="incognito-tag">{t(locale, 'incognito')}</span>
-                        )}
-                        <span className="builtin-vtab-title">
-                          {tab.pinned ? '📌 ' : ''}
-                          {tab.id === splitTabId ? '◫ ' : ''}
-                          {tab.title || tab.url}
-                        </span>
-                        {(tab.audible || tab.muted) && (
-                          <button
-                            type="button"
-                            className="builtin-vtab-close"
-                            style={{ opacity: 0.9, fontSize: 11 }}
-                            title={tab.muted ? t(locale, 'tabUnmute') : t(locale, 'tabMute')}
-                            aria-label={tab.muted ? t(locale, 'tabUnmute') : t(locale, 'tabMute')}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              window.emergent.tabs.toggleMute(tab.id);
-                            }}
-                          >
-                            {tab.muted ? '🔇' : '🔊'}
-                          </button>
-                        )}
-                        {!tab.pinned && (
-                          <button
-                            type="button"
-                            className="builtin-vtab-close"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              window.emergent.tabs.close(tab.id);
-                            }}
-                            title={t(locale, 'tabClose')}
-                            aria-label={`${t(locale, 'tabClose')}: ${tab.title || tab.url}`}
-                          >
-                            ×
-                          </button>
-                        )}
-                      </div>
-                    ))}
+                    {tabRows}
                   </div>
                 </div>
               </div>
@@ -3318,13 +3292,21 @@ export const App: React.FC = () => {
         )}
 
         <main ref={viewportRef} className="viewport-container">
+          {makerTab && (
+            <div hidden={!isMaker || activeTab?.incognito} style={{ position: 'absolute', inset: 0 }}>
+              <React.Suspense fallback={<p>만들기 준비 중…</p>}>
+                <Maker config={llmConfig} openSettings={openKeyConnect} request={makerPrompt} onRequest={setMakerPrompt} />
+              </React.Suspense>
+            </div>
+          )}
+          {isMaker && activeTab?.incognito && <div className="internal-page">일반 창에서 만들기를 열어 주세요.</div>}
           {isInternalStudio && (
             <StudioView
               locale={locale}
               genes={genes}
               shellOverride={shellOverride}
-              tabBarMode={tabBarMode}
-              onChangeTabBarMode={changeTabBarMode}
+              tabBarMode={layout.mode}
+              onChangeTabBarMode={layout.previewPosition}
               llmConfig={llmConfig}
               onRefreshConfig={refreshConfig}
               onOpenEvolution={(geneId, prefill) => openEvolution(geneId, prefill || '')}
@@ -3334,166 +3316,22 @@ export const App: React.FC = () => {
             />
           )}
 
-          {isInternalNewTab &&
-            (newTabGenes.length > 0 ? (
-              newTabGenes.map((g) => <GeneHost key={g.manifest.id} gene={g} ctx={hostCtx} />)
-            ) : (
-              <div className="internal-page">
-                <div
-                  style={{
-                    maxWidth: 800,
-                    margin: '20px auto 0',
-                    display: 'flex',
-                    flexDirection: 'column',
-                    gap: 18,
-                  }}
-                >
-                  <div style={{ textAlign: 'center', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 10 }}>
-                    <span className="badge accent">{t(locale, 'brandBadge')}</span>
-                    <h1 style={{ margin: 0, fontSize: 30, fontWeight: 700, letterSpacing: '-0.025em' }}>
-                      {t(locale, 'heroTitle')}
-                    </h1>
-                    <p style={{ margin: 0, color: 'var(--muted)', fontSize: 13.5 }}>
-                      {t(locale, 'modelLabel')}:{' '}
-                      <strong>
-                        {llmConfig.provider}
-                        {llmConfig.model === 'auto' ? ` (${t(locale, 'autoLatest')})` : ` · ${llmConfig.model}`}
-                      </strong>{' '}
-                      · {t(locale, 'tabsLabel')} {tabs.length} · {t(locale, 'activeGenesLabel')} {activeGenes.length}
-                    </p>
-
-                    <div style={{ marginTop: 6, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', justifyContent: 'center' }}>
-                      <button
-                        className="ask-agents-pill hero-lg"
-                        disabled={evolving}
-                        onClick={() => openEvolution(undefined, '', undefined, 'evolve')}
-                      >
-                        <span className="glass-orb">
-                          <SparkleIcon size={21} />
-                        </span>
-                        <span>{t(locale, 'askAgents')}</span>
-                        <IconSvg size={15}>
-                          <path d="M6 9l6 6 6-6" />
-                        </IconSvg>
-                      </button>
-                      {macPerms?.platform === 'darwin' && (!macPerms.screen || !macPerms.accessibility || !macPerms.linked) && (
-                        <button
-                          className="pill-btn primary"
-                          onClick={() => {
-                            void refreshMacPerms();
-                            setMacSetupOpen(true);
-                          }}
-                        >
-                          {!macPerms.screen || !macPerms.accessibility ? '맥 컨트롤 권한 설정 (1회)' : 'KANT · 맥 연결 가이드'}
-                        </button>
-                      )}
-                    </div>
-                  </div>
-
-                  {/* Instant Try Actions */}
-                  <div className="card" style={{ display: 'flex', flexDirection: 'column', gap: 12 }}>
-                    <div style={{ fontWeight: 700, fontSize: 14.5, display: 'flex', alignItems: 'center', gap: 7 }}>
-                      <SparkleIcon size={16} />
-                      <span>{t(locale, 'quickEvolveTitle')}</span>
-                    </div>
-                    <div className="chip-row">
-                      <button
-                        className="pill-btn primary"
-                        disabled={evolving}
-                        onClick={() => runEvolution({ prompt: EVOLVE_EXAMPLES[0], targetSlot: 'left-rail' })}
-                      >
-                        {t(locale, 'demoTabs')}
-                      </button>
-                      <button
-                        className="pill-btn"
-                        disabled={evolving}
-                        onClick={() => runEvolution({ prompt: EVOLVE_EXAMPLES[1], targetSlot: 'right-rail' })}
-                      >
-                        {t(locale, 'demoBt')}
-                      </button>
-                      <button
-                        className="pill-btn"
-                        disabled={evolving}
-                        onClick={() => runEvolution({ prompt: EVOLVE_EXAMPLES[2], targetSlot: 'bottom-bar' })}
-                      >
-                        {t(locale, 'demoEmergent')}
-                      </button>
-                      <button
-                        className="pill-btn"
-                        disabled={evolving}
-                        onClick={() => runEvolution({ prompt: EVOLVE_EXAMPLES[3] })}
-                      >
-                        {t(locale, 'demoDarkGlass')}
-                      </button>
-                      <button
-                        className="pill-btn"
-                        disabled={evolving}
-                        onClick={() => runEvolution({ prompt: EVOLVE_EXAMPLES[4], targetSlot: 'bottom-bar' })}
-                      >
-                        {t(locale, 'demoRam')}
-                      </button>
-                      <button
-                        className="pill-btn"
-                        onClick={() => openEvolution(undefined, '', undefined, 'agent')}
-                      >
-                        {t(locale, 'demoAgent')}
-                      </button>
-                    </div>
-                  </div>
-
-                  {bookmarks.length > 0 && (
-                    <div className="card">
-                      <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 10, color: 'var(--muted)' }}>
-                        Bookmarks ({bookmarks.length})
-                      </div>
-                      <div className="chip-row">
-                        {bookmarks.map((bm) => (
-                          <button
-                            key={bm.id}
-                            className="chip"
-                            onClick={() => activeTab && window.emergent.tabs.navigate(activeTab.id, bm.url)}
-                          >
-                            {bm.title.slice(0, 28)}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-                  )}
-
-                  {/* Quick Links */}
-                  <div className="card">
-                    <div style={{ fontSize: 12.5, fontWeight: 600, marginBottom: 10, color: 'var(--muted)' }}>
-                      {t(locale, 'quickLinksTitle')}
-                    </div>
-                    <div className="chip-row">
-                      {[
-                        ['React Docs', 'https://react.dev'],
-                        ['Electron Docs', 'https://www.electronjs.org/docs/latest'],
-                        ['Google DeepMind', 'https://deepmind.google'],
-                        ['Hacker News', 'https://news.ycombinator.com'],
-                        ['GitHub', 'https://github.com'],
-                        ['YouTube', 'https://youtube.com'],
-                      ].map(([label, url]) => (
-                        <button
-                          key={url}
-                          className="chip"
-                          onClick={() => activeTab && window.emergent.tabs.navigate(activeTab.id, url)}
-                        >
-                          {label}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-              </div>
-            ))}
+          {isInternalNewTab && newTabGenes.map(g => (
+            <GeneHost key={g.manifest.id} gene={g} ctx={hostCtx} />
+          ))}
+          {activeTab && (homePanel || (isInternalNewTab && !newTabGenes.length)) && (
+            <SwannHome key={activeTab.id} active={activeTab} panel={homePanel} show={setHomePanel}
+              dark={dark} toggleTheme={toggleTheme} locale={locale} tabs={tabs} bookmarks={bookmarks}
+              jobs={activeTab.incognito ? [] : bgJobs} work={openWork} make={makePage} evolve={requestChange}
+              organize={organize} importBookmarks={handleImportBookmarks} welcome={openWelcome} />
+          )}
 
           {/* Browser Shell Slot Picker Overlay */}
           {inspectMode && (
             <div className="slot-pick-grid" onClick={() => setInspectMode(false)}>
               <div style={{ textAlign: 'center', marginBottom: 4 }}>
                 <div style={{ fontSize: 18, fontWeight: 700, display: 'inline-flex', alignItems: 'center', gap: 8 }}>
-                  <SparkleIcon size={20} />
+                  <SwannIcon size={20} />
                   <span>어떤 브라우저 슬롯을 진화시킬까요?</span>
                 </div>
                 <div style={{ fontSize: 13, color: 'var(--muted)', marginTop: 4 }}>
@@ -3628,7 +3466,7 @@ export const App: React.FC = () => {
                           void window.emergent.tabs.create(h.url);
                         }}
                       >
-                        ↗
+                        {t(locale, 'newTab')}
                       </button>
                       <button
                         type="button"
@@ -3654,7 +3492,7 @@ export const App: React.FC = () => {
         {siteAgentOpen && (
           <aside className="site-agent">
             <div className="site-agent-head">
-              <strong>사이트 채팅</strong>
+              <strong>{locale==='ko'?'작업실':'Agent Studio'}</strong>
               <button
                 className="gene-mini-btn"
                 style={{ marginLeft: 'auto', marginRight: 8 }}
@@ -3751,7 +3589,7 @@ export const App: React.FC = () => {
                     </button>
                   </div>
                   {bgJobs.length === 0 ? (
-                    <p className="site-agent-empty">아직 실행한 작업 세션이 없습니다. work 모드에서 일을 시키면 여기에 세션별로 기록됩니다.</p>
+                    <p className="site-agent-empty">시작한 작업이 여기에 모입니다. 작업을 선택하면 이어서 요청할 수 있습니다.</p>
                   ) : (
                     bgJobs.map((job) => {
                       const statusLabel =
@@ -3873,7 +3711,7 @@ export const App: React.FC = () => {
                           onClick={() => window.emergent.tabs.create(selectedJob.currentUrl)}
                           title="이 세션이 보고 있는 페이지 탭으로 열기"
                         >
-                          페이지 ↗
+                          페이지
                         </button>
                       )}
                       {(selectedJob.status === 'running' || selectedJob.status === 'waiting_input' || selectedJob.status === 'waiting_approval') ? (
@@ -3992,10 +3830,10 @@ export const App: React.FC = () => {
               {!sideAsked && agentSteps.length === 0 && !agentSummary && !sideIdea && !sideIdeaBusy && (
                 <p className="site-agent-empty">
                   {sideMode === 'search'
-                    ? '찾을 정보를 적어 보세요. 페이지는 건드리지 않고 읽고 검색만 합니다. 예: "이 제품 최저가가 얼마야?"'
+                    ? '찾을 내용을 입력하세요. 열어 둔 페이지와 웹에서 관련 자료를 찾습니다.'
                     : sideMode === 'ask'
-                      ? '질문하면 Swann Engine이 최적의 워크플로우와 해법을 탐색합니다. 일을 시키려면 work 모드로 바꿔 주세요. 예: "이 서비스로 돈 버는 방법은?"'
-                      : '일을 시키면 대신 해냅니다. 복잡한 일은 기본 계획과 Swann Engine 계획을 먼저 보여 드리고, 화면을 바꿔 달라면 바로 고칩니다. 예: "쿠팡·다나와에서 노트북 가격 비교해서 표로", "이 사이트 광고 숨겨줘"'}
+                      ? '궁금한 점을 물어보세요. 예를 들어 “이 글에서 근거가 약한 부분은 어디야?”'
+                      : '맡길 일을 적어 주세요. 예를 들어 “열어 둔 전시 페이지에서 일정과 입장료를 비교해 줘.”'}
                 </p>
               )}
               {sideIdeaBusy && <div className="site-chat-status"><span className="site-chat-dots" />{askProgress?.message ?? 'Swann Engine이 최적의 워크플로우를 탐색하는 중'}…</div>}
@@ -4114,7 +3952,6 @@ export const App: React.FC = () => {
               {bgResultUrl && !agentRunning && (
                 <button type="button" className="site-open-tab-btn" onClick={() => window.emergent.tabs.create(bgResultUrl)}>
                   <span>작업한 페이지를 탭으로 열기</span>
-                  <span className="site-btn-arrow" aria-hidden="true">↗</span>
                 </button>
               )}
               {!agentRunning && sideSuggest.length > 0 && (
@@ -4122,7 +3959,6 @@ export const App: React.FC = () => {
                   {sideSuggest.map((q) => (
                     <button key={q} type="button" className="site-suggest-chip" onClick={() => runSiteAgent(q)}>
                       <span>{q}</span>
-                      <span className="site-btn-arrow" aria-hidden="true">→</span>
                     </button>
                   ))}
                 </div>
@@ -4195,6 +4031,7 @@ export const App: React.FC = () => {
                   {workFiles.map((f, i) => (
                     <span key={i} className={`attach-chip ${f.text ? '' : 'bad'}`} title={f.note || `${f.text.length.toLocaleString()}자 읽음`}>
                       📎 {f.name}{f.note ? ` · ${f.note}` : ''}
+                      {f.photo && <button type="button" disabled={attachBusy} onClick={() => void describePhoto(f)}>사진 분석</button>}
                       <button type="button" onClick={() => setWorkFiles((p) => p.filter((_, j) => j !== i))} aria-label="첨부 빼기">×</button>
                     </span>
                   ))}
@@ -4246,16 +4083,21 @@ export const App: React.FC = () => {
               />
               <div className="site-agent-form-actions">
                 {agentRunning && (
-                  <button type="button" className="btn danger" onClick={() => window.emergent.web.stopAgent()}>
+                  <button type="button" className="btn danger" onClick={stopSiteRun}>
                     중지
                   </button>
                 )}
                 {sideMode === 'work' && !agentRunning && (
-                  <button type="button" className="btn secondary" disabled={attachBusy || workFiles.length >= 5} onClick={() => fileInputRef.current?.click()} title="파일·사진 첨부(텍스트·PDF·사진, 사진은 글자를 읽어 넘겨요)">
+                  <button type="button" className="btn secondary" disabled={attachBusy || workFiles.length >= 5} onClick={() => fileInputRef.current?.click()} title="파일·사진 첨부 · 사진은 기본으로 글자만 읽고, 사진 분석을 선택하면 모델에 보냅니다">
                     📎 첨부
                   </button>
                 )}
-                <button type="submit" className="btn site-submit-btn" disabled={!siteAgentGoal.trim()}>
+                {sideMode === 'work' && !agentRunning && (
+                  <label className="work-step-limit" title="이번 작업에만 최대 40단계 허용 · 모델 사용량이 늘 수 있습니다">
+                    <input type="checkbox" checked={longTask} onChange={e=>setLongTask(e.target.checked)} /> 최대 40단계
+                  </label>
+                )}
+                <button type="submit" className="btn site-submit-btn" disabled={attachBusy || !siteAgentGoal.trim()}>
                   {activePanelJob?.status === 'waiting_input' ? '답장 보내기' : agentRunning ? '추가 지시' : '실행'}
                 </button>
               </div>
@@ -4364,7 +4206,7 @@ export const App: React.FC = () => {
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 10 }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
                 <span className="glass-orb">
-                  <SparkleIcon size={15} />
+                  <SwannIcon size={15} />
                 </span>
                 <strong style={{ fontSize: 16 }}>{t(locale, 'askAgents')}</strong>
                 {vibeModal.targetSlot && !vibeModal.pickedElement && (
@@ -4443,7 +4285,7 @@ export const App: React.FC = () => {
                   setVibeModal((p) => ({ ...p, mode: 'evolve' }));
                 }}
               >
-                <SparkleIcon size={13} />
+                <SwannIcon size={13} />
                 <span>{t(locale, 'modeEvolve')}</span>
               </button>
               <button
@@ -4457,6 +4299,13 @@ export const App: React.FC = () => {
               >
                 <span>{t(locale, 'modeAgent')}</span>
               </button>
+              <button className="seg-btn" disabled={evolving || planning || vibeAgentRunning || !!attachments.length}
+                title="입력한 요청을 만들기로 가져갑니다. AI에 자동 전송하지 않습니다."
+                onClick={() => {
+                  setMakerPrompt(vibeModal.prompt.trim());
+                  closeVibeModal();
+                  openMaker();
+                }}>앱·웹사이트 만들기</button>
             </div>
 
             {/* REA Site Deconstruction Toggle (evolve mode) */}
@@ -4731,7 +4580,7 @@ export const App: React.FC = () => {
                       value={quickApiKey}
                       onChange={(e) => setQuickApiKey(e.target.value)}
                       onBlur={() => quickApiKey.trim() && refreshQuickModels(quickProvider, quickApiKey.trim())}
-                      placeholder={`${QUICK_PROVIDER_LABELS[quickProvider]} API Key 붙여넣기`}
+                      placeholder={quickProvider==='swann'?'Swann 구독 키 · swk_…':`${QUICK_PROVIDER_LABELS[quickProvider]} API Key 붙여넣기`}
                     />
                   )}
                   <button type="submit" className="pill-btn primary" style={{ height: 34 }}>
@@ -5111,6 +4960,18 @@ export const App: React.FC = () => {
             },
           },
           {
+            id: 'builtin:tab-groups',
+            badge: 'Tabs',
+            label: '탭 정리 · 사이트별 / 작업별 묶기 (Group tabs)',
+            run: () => { setCommandPaletteOpen(false); layout.start(); },
+          },
+          {
+            id: 'builtin:maker',
+            badge: 'Build',
+            label: '만들기 · 앱, 웹사이트, HTML 편집 (Build)',
+            run: () => { setCommandPaletteOpen(false); openMaker(); },
+          },
+          {
             id: 'builtin:studio',
             badge: 'Studio',
             label: 'Open Evolution Studio (Genes · Emergence · MCP · Git)',
@@ -5455,7 +5316,7 @@ export const App: React.FC = () => {
         </div>
       )}
 
-      {/* First-Run / Mac Control Permission & KANT Pairing Setup Guide Modal */}
+      {/* First-Run / Mac Control Permission & Swann Pairing Setup Guide Modal */}
       {macSetupOpen && (
         <div className="vibe-modal-backdrop" style={{ zIndex: 1180 }} onClick={() => setMacSetupOpen(false)}>
           <div
@@ -5468,7 +5329,7 @@ export const App: React.FC = () => {
           >
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
               <div>
-                <strong style={{ fontSize: 16.5 }}>맥 컨트롤 · KANT 초기 설정 가이드</strong>
+                <strong style={{ fontSize: 16.5 }}>맥 컨트롤 · 스완 초기 설정 가이드</strong>
                 <div style={{ fontSize: 12.5, color: 'var(--muted)', marginTop: 3 }}>
                   이 Mac에서 최초 1회만 허용하면 이후 브라우저를 업데이트하거나 재설치해도 설정을 다시 하지 않아도 돼요.
                 </div>
@@ -5535,13 +5396,13 @@ export const App: React.FC = () => {
               <div className="card" style={{ padding: 12, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12 }}>
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 3 }}>
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                    <strong style={{ fontSize: 13.5 }}>3. 컴퓨터 제어 모드 &amp; KANT 연결</strong>
+                    <strong style={{ fontSize: 13.5 }}>3. 컴퓨터 제어 모드 &amp; Swann 앱 연결</strong>
                     <span className={`badge ${macPerms?.computerMode && macPerms?.linked ? 'accent' : ''}`}>
-                      {macPerms?.computerMode ? '제어 켜짐' : '제어 꺼짐'} · {macPerms?.linked ? 'KANT 연결됨' : 'QR 미연결'}
+                      {macPerms?.computerMode ? '제어 켜짐' : '제어 꺼짐'} · {macPerms?.linked ? 'Swann 앱 연결됨' : 'QR 미연결'}
                     </span>
                   </div>
                   <span style={{ fontSize: 12, color: 'var(--muted)', lineHeight: 1.4 }}>
-                    메뉴나 상단 ⋯ 도구에서 컴퓨터 제어 모드와 절전 방지를 켜 두고, 아이폰 KANT QR과 연결하세요.
+                    메뉴나 상단 ⋯ 도구에서 컴퓨터 제어 모드와 절전 방지를 켜 두고, 아이폰 Swann QR과 연결하세요.
                   </span>
                 </div>
                 <div style={{ display: 'flex', gap: 6, flexShrink: 0 }}>

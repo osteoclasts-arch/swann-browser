@@ -1,3 +1,5 @@
+import { mergeJobProgress } from './jobProgress';
+import { StudioRibbon } from './StudioRibbon';
 import React, { useEffect, useState } from 'react';
 import { getRecentEmergentEvents, listLiveCapabilities } from './GeneHost';
 import { t, type Locale } from './i18n';
@@ -36,6 +38,7 @@ const PROVIDER_DEFAULTS: Record<LLMProvider, { label: string; defaultModel: stri
   gemini: { label: 'Google Gemini (BYOK)', defaultModel: 'auto', needsKey: true },
   anthropic: { label: 'Anthropic Claude (BYOK)', defaultModel: 'auto', needsKey: true },
   openai: { label: 'OpenAI (BYOK)', defaultModel: 'auto', needsKey: true },
+  swann: { label: 'Swann 요금제', defaultModel: 'deepseek-flash', needsKey: true },
   deepseek: { label: 'DeepSeek (BYOK)', defaultModel: 'auto', needsKey: true },
   ollama: { label: 'Ollama 로컬 모델', defaultModel: 'auto', needsKey: false },
   antigravity: { label: 'Antigravity CLI (로컬 agy)', defaultModel: 'auto', needsKey: false },
@@ -264,8 +267,11 @@ export const StudioView: React.FC<StudioViewProps> = ({
     window.emergent.genes.listGallery().then(setGalleryGenes).catch(() => {});
     loadUsage();
     loadEmergentState();
+    const offProgress = window.emergent.web.onJobProgress(update => {
+      setBgJobs(jobs => mergeJobProgress(jobs, update));
+    });
     const offBg = window.emergent.web.onBackgroundJobsUpdate(setBgJobs);
-    return () => offBg();
+    return () => { offProgress(); offBg(); };
   }, []);
 
   const handleInstallGallery = async (bundle: GeneExportBundle) => {
@@ -325,7 +331,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
-    await window.emergent.ai.saveConfig({
+    try { await window.emergent.ai.saveConfig({
       provider,
       model,
       apiKey: apiKey || undefined,
@@ -333,6 +339,7 @@ export const StudioView: React.FC<StudioViewProps> = ({
       stepModel,
       roleModels: Object.fromEntries(Object.entries(roleModels).filter(([, v]) => v)),
     });
+    }catch{showToast('키와 연결 상태를 확인해 주세요. 설정은 저장되지 않았습니다.');return;}
     setApiKey('');
     await onRefreshConfig();
     showToast('AI 모델 설정이 안전하게 저장되었습니다 (OS 키체인 암호화).');
@@ -350,13 +357,13 @@ export const StudioView: React.FC<StudioViewProps> = ({
 
   return (
     <div className="internal-page">
-      <div style={{ maxWidth: 920, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 20 }}>
+      <div style={{ maxWidth: 1170, margin: '0 auto', display: 'flex', flexDirection: 'column', gap: 20 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 16 }}>
           <div>
             <h1
               style={{
                 margin: 0,
-                fontSize: 25,
+                fontSize: 22,
                 fontWeight: 700,
                 letterSpacing: '-0.024em',
                 display: 'flex',
@@ -380,14 +387,17 @@ export const StudioView: React.FC<StudioViewProps> = ({
               <span>{t(locale, 'studioTitle')}</span>
               <span style={{ fontSize: 16, fontWeight: 500, color: 'var(--muted)' }}>Evolution Studio</span>
             </h1>
-            <p style={{ margin: '5px 0 0', color: 'var(--muted)', fontSize: 13 }}>
+            {section !== 'genes' && <p style={{ margin: '5px 0 0', color: 'var(--muted)', fontSize: 13 }}>
               {t(locale, 'studioSubtitle')}
-            </p>
+            </p>}
           </div>
-          <button className="pill-btn primary" onClick={() => onOpenEvolution()}>
+          {section !== 'genes' && <button className="pill-btn primary" onClick={() => onOpenEvolution()}>
             {t(locale, 'studioAddFeature')}
-          </button>
+          </button>}
         </div>
+        {section === 'genes' && (
+          <StudioRibbon korean={locale === 'ko'} onCreate={() => onOpenEvolution()} label={t(locale, 'studioAddFeature')} />
+        )}
 
         {/* Apple Segmented Control Sub-nav */}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
@@ -1617,13 +1627,13 @@ export const StudioView: React.FC<StudioViewProps> = ({
 
             {PROVIDER_DEFAULTS[provider].needsKey && (
               <label style={{ display: 'flex', flexDirection: 'column', gap: 6, fontSize: 13 }}>
-                API Key {llmConfig.provider === provider && llmConfig.hasApiKey ? '(이미 저장됨 — 변경 시에만 입력)' : ''}
+                {provider==='swann'?'Swann 구독 키':'API Key'} {llmConfig.provider === provider && llmConfig.hasApiKey ? '(이미 저장됨 — 변경 시에만 입력)' : ''}
                 <input
                   className="url-input"
                   type="password"
                   value={apiKey}
                   onChange={(e) => setApiKey(e.target.value)}
-                  placeholder="API 키를 입력하세요"
+                  placeholder={provider==='swann'?'swk_…':'API 키를 입력하세요'}
                 />
               </label>
             )}

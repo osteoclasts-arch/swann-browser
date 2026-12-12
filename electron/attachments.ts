@@ -57,10 +57,10 @@ export async function extractAttachment(name: string, base64: string): Promise<A
     const done = (kind: AttachmentInfo['kind'], raw: string, empty: string): AttachmentInfo => {
       const text = raw.trim();
       if (!text) return { name: safe, kind, text: '', note: empty };
-      return { name: safe, kind, text: text.slice(0, MAX_CHARS), note: text.length > MAX_CHARS ? `앞 ${MAX_CHARS.toLocaleString()}자만 읽었어요` : '' };
+      return { name: safe, kind, text: text.length > MAX_CHARS ? text.slice(0, MAX_CHARS-3000) + '\n[중간 생략]\n' + text.slice(-2900) : text, note: text.length > MAX_CHARS ? '앞뒤 발췌 · 중간 생략' : '' };
     };
     if (TEXT_EXT.has(ext)) return done('text', bytes.toString('utf8'), '내용이 비어 있어요');
-    if (IMAGE_EXT.has(ext)) return done('image', await jxa(OCR_JS, file), '사진에서 글자를 찾지 못했어요. 글자가 없는 사진은 지금 모델이 내용을 볼 수 없어요');
+    if (IMAGE_EXT.has(ext)) return done('image', await jxa(OCR_JS, file), '사진에서 글자를 찾지 못했어요. 공간이나 사물은 사진 분석을 눌러 확인하세요');
     if (ext === 'pdf') return done('pdf', await jxa(PDF_JS, file), '글자를 읽지 못했어요(스캔한 PDF일 수 있어요). 사진으로 찍어 첨부하면 글자를 인식해요');
     return { name: safe, kind: 'unsupported', text: '', note: `.${ext || '?'} 형식은 아직 읽지 못해요(텍스트·사진·PDF만)` };
   } catch (err) {
