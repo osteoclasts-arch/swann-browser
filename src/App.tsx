@@ -419,6 +419,10 @@ export const App: React.FC = () => {
       <div className="session-approval-card">
         <div className="session-approval-title">{job.pendingApproval.title}</div>
         <div className="session-approval-desc">{job.pendingApproval.description}</div>
+        {job.pendingApproval.details && (
+          <pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',maxHeight:220,overflow:'auto',fontSize:12}}
+            dir="ltr">{job.pendingApproval.details}</pre>
+        )}
         {job.pendingApproval.screenshot && (
           <img
             src={job.pendingApproval.screenshot}
@@ -442,7 +446,7 @@ export const App: React.FC = () => {
             style={{ height: 28, padding: '0 14px', fontSize: 12 }}
             onClick={() => window.emergent.web.approveSession(job.id, true, job.pendingApproval!.id)}
           >
-            확인 ⌘↵
+            한 번 허용
           </button>
         </div>
       </div>

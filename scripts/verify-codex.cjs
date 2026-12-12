@@ -60,6 +60,9 @@ module.exports = async function ({ click, wait, run }) {
         result = { turn: { id: 'turn' } };
         const text = params.input[0].text;
         const answer =
+          text.includes('batch-pin-test') ? {action:'batch',steps:[
+            {action:'type',ref:'e1',text:'first'},{action:'type',ref:'e2',text:'second'}]} :
+          text.includes('public-check') ? {action:'done',summary:'document read',quote:'public-fixture'} :
           text.includes('receipt-check') &&
           text.includes('추가 제출 금지') &&
           text.includes('/success') &&
@@ -169,12 +172,20 @@ module.exports = async function ({ click, wait, run }) {
     await click('.work-step-limit input');
     assert.match(await run("document.querySelector('.work-step-limit').innerText"), /심층 조사/);
     const { app, webContents } = require('electron');
-    let loads = 0;
+    let loads = 0, leaked = 0;
+    const cookies = [];
     const muteChecks = [];
     const observe = (_, wc) => wc.on('did-start-navigation', () => muteChecks.push(wc.isAudioMuted()));
     const server = require('node:http').createServer((req, res) => {
       if (req.url === '/watch') loads++;
       res.setHeader('Content-Type', 'text/html;charset=utf-8');
+      if (req.url === '/fields') return res.end(
+        '<input oninput="const b=this.nextElementSibling;b.replaceWith(b.cloneNode(true))"><input>');
+      if (req.url === '/public') {
+        cookies.push(req.headers.cookie || '');
+        return res.end('<main>public-fixture</main><img src="/leak"><script>document.body.innerText="Wrong";fetch("/leak")</script>');
+      }
+      if (req.url === '/leak') leaked++;
       if (req.url === '/missing') {res.statusCode=404;return res.end('not found');}
       if (req.url === '/success')
         return res.end(
@@ -299,6 +310,12 @@ module.exports = async function ({ click, wait, run }) {
         );
       };
       const submit = (goal) => run(`window.emergent.web.runAgentBackground('${goal}', 3, '', {model:'second'})`);
+      await wc.session.cookies.set({url,name:'private_login',value:'fixture'});
+      const publicRun = await submit('[검색 모드] public-check ' + url.replace('watch','public'));
+      assert.ok(publicRun.ok,JSON.stringify(publicRun));
+      assert.deepEqual(cookies,['']);
+      assert.equal(leaked,0);
+      console.log('PASS public research without profile cookies, scripts or subrequests');
       const firstTask = submit('isolation-test ' + url);
       await waitJob((j) => j.goal.includes('isolation-test') && j.status === 'running');
       const approvalUrl = url.replace('watch', 'approval');
@@ -318,6 +335,21 @@ module.exports = async function ({ click, wait, run }) {
       const stopped = await thirdTask;
       assert.equal(stopped.ok, false);
       assert.match(stopped.summary, /바뀌어/);
+      const sameLabelTask = submit('approval-test ' + approvalUrl);
+      const sameLabel = await waitJob(j => j.status==='waiting_approval');
+      const freshTarget = webContents.getAllWebContents().find(w => w.getURL()===approvalUrl);
+      await freshTarget.executeJavaScript("const b=document.querySelector('button');b.replaceWith(b.cloneNode(true))");
+      assert.ok((await approve(sameLabel,sameLabel.pendingApproval.id)).ok);
+      assert.match((await sameLabelTask).summary,/바뀌어/);
+      console.log('PASS identical-label replacement cannot inherit approval');
+      const batchTask = submit('batch-pin-test ' + url.replace('watch','fields'));
+      const batchApproval = await waitJob(j=>j.status==='waiting_approval');
+      assert.match(batchApproval.pendingApproval.details,/second/);
+      assert.ok((await approve(batchApproval,batchApproval.pendingApproval.id)).ok);
+      const batchResult = await batchTask;
+      assert.equal(batchResult.ok,false);
+      assert.match(batchResult.summary,/일괄 입력 대상이 변경/);
+      console.log('PASS batch stops if a later input was replaced');
       for (const [route, expected] of [
         ['success', true],
         ['approval', false],

@@ -9,8 +9,8 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import { app, type WebContents } from 'electron';
 import type { PermissionDecision, PermissionRequest, TabInfo } from '../shared/types';
-import { inspectWebContents, isSensitiveDomain, maskSensitiveText, markTarget, refScript, trustedClick, withAgentInput, requiresClickApproval, isHumanCheckPage } from './web-agent';
-import { activationKey, AUTH_FIELDS } from './execution';
+import { inspectWebContents, isSensitiveDomain, maskSensitiveText, markTarget, refScript, trustedClick, withAgentInput, targetStamp, isHumanCheckPage } from './web-agent';
+import { AUTH_FIELDS } from './execution';
 import { EMERGENT_HOME, getBlockedDomains, listMemory, searchMemory } from './store';
 import { isComputerMode } from './computer-control';
 import { sendToPhone } from './kant-bridge';
@@ -138,10 +138,7 @@ export function startAgentApi(d: AgentApiDeps): void {
     if (wc.getURL() !== before) throw Error('승인 중 페이지가 변경됐습니다.');
   };
   const elInfo = (wc: WebContents, ref: string) =>
-    wc.executeJavaScript(
-      refScript(ref, `return { href: el.href || el.form?.action || '', text: (el.innerText || el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('placeholder') || el.value || '').replace(/\\s+/g, ' ').trim().slice(0, 120), type: (el.getAttribute('type') || (el.tagName === 'BUTTON' && el.form ? el.type : '')).toLowerCase(), auto: (el.getAttribute('autocomplete') || '').toLowerCase(), form: !!(el.form || el.closest('form')), tag: el.tagName.toLowerCase() };`),
-      true
-    ) as Promise<{ href: string; text: string; type: string; auto: string; form: boolean; tag: string }>;
+    wc.executeJavaScriptInIsolatedWorld(322,[{code:refScript(ref, `return { href: el.href || el.form?.action || '', text: (el.innerText || el.getAttribute('aria-label') || el.getAttribute('title') || el.getAttribute('placeholder') || (el.matches('input[type=button],input[type=submit]') ? el.value : '') || '').replace(/\\s+/g, ' ').trim().slice(0, 120), type: (el.getAttribute('type') || (el.tagName === 'BUTTON' && el.form ? el.type : '')).toLowerCase(), auto: (el.getAttribute('autocomplete') || '').toLowerCase(), form: !!(el.form || el.closest('form')), tag: el.tagName.toLowerCase() };`)}]) as Promise<{ href: string; text: string; type: string; auto: string; form: boolean; tag: string }>;
   const commands: Record<string, (a: Args) => Promise<unknown>> = {
     async tabs() {
       const s = d.state();
@@ -153,9 +150,14 @@ export function startAgentApi(d: AgentApiDeps): void {
       if (!url) throw new Error('url이 필요해요');
       if (!/^https?:\/\//i.test(url) || new URL(url).username || new URL(url).password ||
           isSensitiveDomain(url, getBlockedDomains())) throw new Error(SENSITIVE_MSG);
-      if (requiresClickApproval({text:'',href:url})) await ask(target(a).wc,'open','외부 작업 주소로 이동합니다.',{url});
+      const existing = a.here ? target(a) : null;
+      const decision = await d.requestPermission({
+        title:'터미널에서 웹 주소 열기', description:new URL(url).origin, category:'web-action',
+        riskLevel:2, details:JSON.stringify({url,tab:existing?.id},null,2),scopeKey:'cli:open',
+      });
+      if (decision !== 'allow-once') throw Error('주소 이동을 거부했습니다.');
       let id: string;
-      if (a.here) { id = target(a).id; d.navigate(id, url); }
+      if (existing) { id = existing.id; d.navigate(id, url); }
       else id = d.open(url).id;
       const t = d.wc(id);
       if (!t) {
@@ -205,17 +207,13 @@ export function startAgentApi(d: AgentApiDeps): void {
       const ref = str(a.ref);
       const info = await elInfo(wc, ref);
       const before = wc.getURL();
-      if (requiresClickApproval(info)) {
-        await ask(wc, 'click', `"${info.text}" 버튼을 누르려 해요.`, { ref, ...info });
-        if (before !== wc.getURL() || JSON.stringify(info) !== JSON.stringify(await elInfo(wc, ref))) {
-          throw new Error('승인 중 대상이 변경되었습니다. 다시 확인하세요.');
-        }
-      }
+      const stamp = await targetStamp(wc,[ref]);
+      await ask(wc, 'click', '페이지의 버튼 또는 링크를 실행합니다.', { ref, ...info });
       await markTarget(wc, refScript(ref, `el.scrollIntoView({ block: 'center', behavior: 'instant' }); return __rect(el);`), 'Swann 에이전트 클릭', 1500, 0);
       await guard(wc);
       if (before !== wc.getURL() || JSON.stringify(info) !== JSON.stringify(await elInfo(wc, ref)))
         throw Error('클릭 대상이 변경됐습니다.');
-      const outcome = await trustedClick(wc, ref, undefined, maskSensitiveText(info.text.slice(0,80)), requiresClickApproval(info));
+      const outcome = await trustedClick(wc, ref, undefined, maskSensitiveText(info.text.slice(0,80)), stamp);
       const url = wc.getURL();
       return { clicked: ref, text: maskSensitiveText(info.text), trusted: true, outcome,
         url: isSensitiveDomain(url,getBlockedDomains()) ? '' : url };
@@ -226,12 +224,14 @@ export function startAgentApi(d: AgentApiDeps): void {
       const ref = str(a.ref), text = str(a.text), submit = Boolean(a.submit);
       const info = await elInfo(wc, ref);
       if (info.type === 'password' || /password|one-time-code/.test(info.auto)) throw new Error('비밀번호·인증번호 칸에는 입력하지 않아요. 사용자에게 직접 입력해 달라고 하세요.');
-      if (/^cc-|card/.test(info.auto) || /\b(?:\d[ -]*?){13,19}\b/.test(text)) throw new Error('카드번호 같은 결제 정보는 입력하지 않아요. 사용자에게 맡기세요.');
-      if (submit) await ask(wc, 'submit', `입력하고 제출(Enter)하려 해요: "${text.slice(0, 80)}"`, { ref, ...info, text });
+      if (maskSensitiveText(text)!==text || /^cc-|card/.test(info.auto) || /\b(?:\d[ -]*?){13,19}\b/.test(text)) throw new Error('카드번호 같은 결제 정보는 입력하지 않아요. 사용자에게 맡기세요.');
+      const stamp = await targetStamp(wc,[ref]);
+      await ask(wc, submit ? 'submit' : 'type', submit ? '입력하고 제출합니다.' : '페이지에 입력합니다.', { ref, ...info, text });
       const ordinary = !submit && (info.tag === 'input' || info.tag === 'textarea');
       await markTarget(wc, refScript(ref, `el.scrollIntoView({ block: 'center', behavior: 'instant' }); return __rect(el);`),
         'Swann 에이전트가 입력하는 곳', 1500, ordinary ? 0 : 90);
       await guard(wc);
+      if (await targetStamp(wc,[ref]) !== stamp) throw Error('승인 후 입력 대상이 변경됐습니다.');
       const useInsertText = (await wc.executeJavaScript(
         refScript(ref, `if (el.matches(':disabled,[readonly]') || el.closest('[inert],[aria-disabled="true"]'))
             return '비활성 또는 읽기 전용 입력란입니다.';
@@ -274,14 +274,17 @@ export function startAgentApi(d: AgentApiDeps): void {
         });
         if (submit) await waitLoad(wc, 8000);
       }
-      return { typed: ref, submitted: submit, url: wc.getURL() };
+      const url = wc.getURL();
+      return { typed: ref, submitted: submit, url: isSensitiveDomain(url,getBlockedDomains()) ? '' : url };
     },
     async press(a) {
       const { wc } = target(a);
       await guard(wc);
       const key = str(a.key) || 'Enter';
       const k = key === 'Enter' ? 'Return' : key;
-      if (activationKey(key)) await ask(wc, 'submit', '현재 선택한 항목을 실행할 수 있는 키입니다.', { key });
+      const stamp = await targetStamp(wc,[]);
+      await ask(wc, 'press', '페이지에 키 입력을 보냅니다.', { key });
+      if (await targetStamp(wc,[]) !== stamp) throw Error('승인 후 입력 대상이 변경됐습니다.');
       await withAgentInput(wc, async () => {
         wc.sendInputEvent({ type: 'keyDown', keyCode: k });
         if (k === 'Return') wc.sendInputEvent({ type: 'char', keyCode: '\r' });
@@ -317,12 +320,20 @@ export function startAgentApi(d: AgentApiDeps): void {
         throw new Error('실행 단계는 1~40 사이 정수로 지정하세요.');
       const url = str(a.url);
       if (url && (!/^https?:\/\//i.test(url) || isSensitiveDomain(url,getBlockedDomains()))) throw Error(SENSITIVE_MSG);
-      if (url && requiresClickApproval({text:'',href:url})) await ask(target(a).wc,'exec','외부 작업 주소에서 시작합니다.',{url});
+      if (await d.requestPermission({
+        title:'터미널에서 Work 실행', description:'작업과 시작 주소를 확인하세요.', category:'web-action',
+        riskLevel:2, details:JSON.stringify({goal,url,limit},null,2),scopeKey:'cli:exec',
+      }) !== 'allow-once') throw Error('작업 실행을 거부했습니다.');
       return d.exec(goal, url || undefined, limit);
     },
     async research(a) {
       const q = str(a.q);
       if (!q) throw new Error('질문이 필요해요');
+      if (maskSensitiveText(q) !== q) throw Error(SENSITIVE_MSG);
+      if (await d.requestPermission({
+        title:'터미널에서 외부 검색', description:'검색에 보낼 질문을 확인하세요.', category:'web-action',
+        riskLevel:2, details:q, scopeKey:'cli:research',
+      }) !== 'allow-once') throw Error('검색을 거부했습니다.');
       return d.research(q);
     },
     async memory(a) {
@@ -367,6 +378,7 @@ export function startAgentApi(d: AgentApiDeps): void {
     async 'send-to-phone'(a) {
       const files = Array.isArray(a.files) ? a.files.map(str).filter(Boolean) : [];
       const note = str(a.note);
+      if (maskSensitiveText(note) !== note) throw Error(SENSITIVE_MSG);
       if (files.length > 0) {
         if (!isComputerMode()) {
           throw new Error('로컬 파일을 폰으로 보내려면 Swann 메뉴에서 "컴퓨터 제어 모드"를 켜야 해요.');

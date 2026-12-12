@@ -1,9 +1,5 @@
 import type { PlannedAgentAction } from './web-agent';
 
-export function activationKey(key: string) {
-  return /^(?:(?:ctrl|control|meta|cmd|shift|alt)\+)*(?:enter|return|numpadenter|space|spacebar| |\r|\n)$/i.test(key);
-}
-
 function required(value: unknown, field: string) {
   if (typeof value !== 'string' || !value.trim()) throw Error(field + ' 값이 필요합니다.');
 }
@@ -24,6 +20,9 @@ export function validateDecision(p: PlannedAgentAction) {
   ] as const) {
     if (p[field] !== undefined && typeof p[field] !== 'string') throw Error('잘못된 문자열: ' + field);
   }
+  if (p.submit !== undefined && typeof p.submit !== 'boolean') throw Error('잘못된 제출 옵션입니다.');
+  if (p.args !== undefined && (!p.args || typeof p.args !== 'object' || Array.isArray(p.args)))
+    throw Error('도구 인자는 객체여야 합니다.');
   if (p.risk !== undefined && p.risk !== 'low' && p.risk !== 'high') throw Error('잘못된 위험 등급');
   switch (p.action) {
     case 'done':
@@ -76,9 +75,7 @@ export function validateDecision(p: PlannedAgentAction) {
         throw Error('일괄 실행은 1~5개 동작만 가능합니다.');
       for (const sub of p.steps) {
         if (
-          !['type', 'click', 'select', 'wait', 'pressKey'].includes(sub.action) ||
-          sub.submit ||
-          (sub.action === 'pressKey' && activationKey(sub.key || ''))
+          !['type', 'select', 'wait'].includes(sub.action) || sub.submit || sub.risk === 'high'
         )
           throw Error('제출과 외부 도구 실행은 개별 단계로 요청하세요.');
         validateDecision({ ...sub, thought: '' });
@@ -179,7 +176,9 @@ export const AUTH_FIELDS = `Array.from(document.querySelectorAll(
 )).some(el => el.getClientRects().length && getComputedStyle(el).visibility !== 'hidden')`;
 
 export function hasAuthToken(u: URL) {
-  return Boolean(u.username || u.password || (u.searchParams.has('code') &&
+  const secretKey = /^(?:access_token|id_token|refresh_token|otp|token|password|api[-_]?key|sessionid|auth_token|secret)$/i;
+  return Boolean(u.username || u.password || [...u.searchParams.keys(), ...new URLSearchParams(u.hash.slice(1)).keys()]
+    .some(key => secretKey.test(key)) || (u.searchParams.has('code') &&
     (u.searchParams.has('state') || /callback|oauth/i.test(u.pathname))) ||
     /[?&#](?:access_token|id_token|refresh_token|otp)=[^&]+/i.test(u.search + u.hash));
 }
@@ -192,4 +191,31 @@ export function authPage(url: string, text = '') {
         /^\/(?:login|log-in|signin|sign-in|oauth2?\/authorize|auth\/login|mfa|2fa)(?:\/|$)/i.test(u.pathname)) return true;
   } catch { /* A session-expired overlay can still be detected by text. */ }
   return /session (?:has )?expired|please (?:log|sign) in again|세션이?\s*만료|다시\s*로그인해|로그인(?:이|을)?\s*필요|인증번호를?\s*입력|enter (?:your |the )?(?:verification|security) code/i.test(text.slice(0, 800));
+}
+
+// Only the user's request can authorize a destination. Files, plans and prior
+// model output are data, even when they contain URLs or tool instructions.
+export function originalRequest(goal: string) {
+  return goal.split(/\n\n\[/, 1)[0].replace(/^\[검색 모드\][^\n]*\n요청:\s*/, '').trim();
+}
+
+export function requestedUrl(request: string, href: string) {
+  const dest = new URL(href);
+  return (request.match(/https?:\/\/[^\s"'<>)\]]+/gi) || []).some(raw => {
+    try { return new URL(raw).href === dest.href; } catch { return false; }
+  });
+}
+
+// Search is the only generated URL in public research. Rebuild it from the
+// exact request instead of forwarding model-controlled parameters or fragments.
+export function publicSearch(request: string) {
+  if (!request || request.length > 500 || /sk-|ghp_|bearer|api[_ -]?key|https?:\/\/|@|비밀번호|인증번호|password|\botp\b|\b\d{6,}\b/i.test(request)) return '';
+  return 'https://www.google.com/search?q=' + encodeURIComponent(request);
+}
+
+export function webToolAllowed(request: string, server: string, tool: string) {
+  if (server !== 'emergent-local') return false;
+  if (tool === 'send_to_phone') return /(?:폰|휴대폰|스완|phone|kant)/i.test(request) &&
+    /보내|전송|공유|send|share/i.test(request);
+  return tool === 'save_note' && /메모|노트|note/i.test(request) && /저장|작성|save|write/i.test(request);
 }

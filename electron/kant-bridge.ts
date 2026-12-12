@@ -2,7 +2,7 @@ import { silenceAgent } from './media';
 // KANT 연동: 아이폰의 KANT가 맡긴 일을 이 맥에서 받아 실행한다. KANT 서버(relay)를 길게 기다리며 묻고(long-poll), 결과를 돌려준다.
 //  - research: swann 리서치 엔진(research.py)으로 출처 대조 보고서
 //  - browser:  백그라운드 웹 에이전트(사용자 로그인 상태 그대로). 민감한 단계는 평소처럼 이 맥의 권한 창에서 멈춘다.
-//  리서치 엔진의 웹 검색은 이 브라우저가 한다(browserSearch): 숨은 창에서 사용자 쿠키 그대로, 한 번에 하나씩 연다.
+//  리서치 엔진의 웹 검색은 이 브라우저가 한다(browserSearch): 분리된 메모리 세션에서, 한 번에 하나씩 연다.
 //  사람 확인(캡차)이 뜨면 풀지 않고 창을 보여 사용자에게 맡긴다.
 // 연결: 메뉴 Swann Browser → "KANT 연결"이 QR을 띄우고, 아이폰 카메라로 찍어 KANT에서 '연결'을 누르면 끝(pairWithQR).
 import fs from 'node:fs';
@@ -1111,12 +1111,12 @@ const pace = async (name: string) => {
 };
 
 /** 사람 확인이 뜬 엔진은 창을 보여 사용자가 한 번 풀게 한다(기다리지 않음: 그동안 다른 엔진으로 검색한다).
- *  풀면 그 쿠키가 기본 세션에 남아 이후 검색이 다시 통과한다. 자동으로 풀지는 않는다. */
+ *  풀면 그 쿠키가 검색 세션에 남아 이후 검색이 다시 통과한다. 자동으로 풀지는 않는다. */
 let checking = false;
 async function askHuman(url: string, engine: string) {
   if (checking) return;
   checking = true;
-  const win = new BrowserWindow({ width: 1000, height: 800, title: 'Swann Browser · 웹 조사: 사람 확인을 한 번 풀어 주세요' });
+  const win = new BrowserWindow({ webPreferences:{partition:'swann-public-search',sandbox:true,contextIsolation:true}, width: 1000, height: 800, title: 'Swann Browser · 웹 조사: 사람 확인을 한 번 풀어 주세요' });
   try {
     await win.loadURL(url).catch(() => {});
     const end = Date.now() + 10 * 60_000;
@@ -1131,9 +1131,12 @@ async function askHuman(url: string, engine: string) {
 /** 구글 → 네이버 순으로 연다. 사람 확인이 뜬 엔진은 30분 쉬거나, 사용자가 풀면 바로 돌아온다. */
 async function searchOnce(q: string): Promise<Hit[]> {
   if (!q) return [];
-  // 기본 세션: 사용자가 이 브라우저에서 쓰는 쿠키·로그인 그대로
-  const win = new BrowserWindow({ show: false, width: 1200, height: 900, webPreferences: { sandbox: true, contextIsolation: true, backgroundThrottling: false } });
+  // 일반 브라우징의 로그인 쿠키는 검색에 사용하지 않는다.
+  const win = new BrowserWindow({ show: false, width: 1200, height: 900, webPreferences: { partition:'swann-public-search', sandbox: true, contextIsolation: true, backgroundThrottling: false } });
   silenceAgent(win.webContents);
+  win.webContents.setWindowOpenHandler(() => ({action:'deny'}));
+  win.webContents.session.setPermissionRequestHandler((_wc,_perm,reply)=>reply(false));
+  win.webContents.session.setPermissionCheckHandler(()=>false);
   try {
     const live = ENGINES.filter((e) => (skipUntil[e.name] || 0) < Date.now());
     for (const e of live.length ? live : ENGINES) {

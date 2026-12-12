@@ -79,6 +79,26 @@ module.exports = async ({ win, run, click, wait, restored }) => {
     assert.ok(out.ok, out.error);
     return out.result;
   }
+  // Approve only local fixture calls from the disposable test shell. The
+  // negative tests below remove these listeners and exercise the real dialog.
+  const consent = () => run(`{
+    window.stopFixtureConsent = window.emergent.permissions.onRequest(req => {
+      if (!req.scopeKey.startsWith('cli:')) throw Error('unexpected request');
+      const allow = () => {
+        const modal = document.querySelector('.vibe-modal[role=dialog]');
+        if (modal?.getAttribute('aria-label') === req.title) modal.querySelectorAll('.pill-btn')[1].click();
+        else setTimeout(allow,10);
+      };
+      setTimeout(allow,10);
+    });
+    window.stopFixtureJobs = window.emergent.web.onBackgroundJobsUpdate(jobs=>{
+      for(const j of jobs) if (j.pendingApproval && j.goal.includes('Count 버튼') &&
+        j.pendingApproval.details.includes('Count 0'))
+        window.emergent.web.approveSession(j.id,true,j.pendingApproval.id);
+    });
+    true;
+  }`);
+  await consent();
   const images = [];
   let rounds = 0,
     first,
@@ -106,7 +126,7 @@ module.exports = async ({ win, run, click, wait, restored }) => {
       '<button hidden>Case-1841</button><button onclick="this.textContent=\'Found\'">Case-1841</button>');
     if (req.url === '/fill') return res.writeHead(200, {'Content-Type':'text/html; charset=utf-8'}).end(`<!doctype html><meta charset=utf-8>
       <input placeholder="Title" oninput="document.querySelector('output').textContent=this.value">
-      <textarea readonly>Original</textarea><input placeholder="Rejected" oninput="this.value=''"><output></output>`);
+      <textarea readonly aria-label="Read only">Original</textarea><input value="private-default-value"><input placeholder="Rejected" oninput="this.value=''"><output></output>`);
     if (req.url === '/hash') return res.end('<a href="#target">Jump</a>');
     if (req.url === '/remove')
       return res.end(
@@ -188,7 +208,7 @@ module.exports = async ({ win, run, click, wait, restored }) => {
     console.log('job IPC', { full, updates });
     if (process.env.SWANN_PERF !== 'baseline') {
       assert.ok(updates >= 10);
-      assert.equal(full, 20);
+      assert.equal(full, 40); // start, approval, resolution, completion
     }
     stats('first model request', firstCalls);
     stats('two step agent', tasks);
@@ -234,7 +254,8 @@ module.exports = async ({ win, run, click, wait, restored }) => {
       };
       await command('type', await field('Title'));
       assert.match(await command('text'), /한강의 봄/);
-      await assert.rejects(command('type', await field('Original')), /읽기 전용/);
+      assert.doesNotMatch(await command('snapshot'),/private-default-value/);
+      await assert.rejects(command('type', await field('Read only')), /읽기 전용/);
       await assert.rejects(command('type', await field('Rejected')), /반영되지/);
       console.log('PASS Korean input, readonly and rejected values');
       await command('open', { url: url + '/deep', here: true });
@@ -247,6 +268,7 @@ module.exports = async ({ win, run, click, wait, restored }) => {
         await assert.rejects(command('exec',{goal:'test', maxSteps}), /1~40/);
       console.log('PASS deep lookup and step budget');
       const sendButton = await target('/confirm-action');
+      await run('window.stopFixtureConsent();window.stopFixtureJobs();true');
       for (const [cmd,args] of [['click',sendButton], ['press',{key:'Enter'}], ['send-to-phone',{note:'fixture'}]]) {
         const denied = assert.rejects(command(cmd,args), /거부|승인하지/);
         await wait('.vibe-modal[role=dialog] .pill-btn.danger');
@@ -255,6 +277,7 @@ module.exports = async ({ win, run, click, wait, restored }) => {
         await denied;
       }
       assert.match(await command('text'), /Send/);
+      await consent();
       await assert.rejects(command('open',{url:url+'/verification',here:true}),/민감/);
       for (const cmd of ['text','snapshot','screenshot']) await assert.rejects(command(cmd), /민감/);
       await command('open',{url,here:true});

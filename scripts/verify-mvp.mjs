@@ -914,6 +914,7 @@ console.log('✓ 22. Model lookup coalescing, routing, failed calls and cancella
   const events = [];
   wc.sendInputEvent = ({type}) => events.push(type);
   let response;
+  wc.executeJavaScriptInIsolatedWorld = async (_,scripts) => wc.executeJavaScript(scripts[0].code);
   wc.executeJavaScript = async script => {
     if (script === 'window.__swannClick') return response();
     if (script.includes('elementFromPoint')) return { ok:true, x:30, y:24, label:'Next' };

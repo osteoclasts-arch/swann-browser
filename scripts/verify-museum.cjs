@@ -111,7 +111,7 @@ if (!process.versions.electron) {
   assert.equal(path.join(os.homedir(), 'profile'), process.env.EMERGENT_HOME);
   assert.ok(path.basename(os.homedir()).startsWith('swann-museum-'));
   // Mock subscription tokens belong to the disposable profile. Never prompt for the user's Keychain.
-  if (process.env.SWANN_TEST_PHASE === 'initial') {
+  if (process.env.SWANN_TEST_PHASE === 'initial' || process.env.SWANN_CODEX_TEST) {
     require('electron').safeStorage.isEncryptionAvailable = () => false;
   }
   const restored = [];

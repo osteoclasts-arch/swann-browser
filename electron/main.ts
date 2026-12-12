@@ -1,4 +1,4 @@
-import { AUTH_FIELDS } from './execution';
+import { AUTH_FIELDS, originalRequest, publicSearch, requestedUrl } from './execution';
 import { prepareSheet, recoverSheet, runSheet, scanText } from './work-sheet';
 import type { WorkSheet, SheetAction } from '../shared/types';
 import { readResearchTab, type ResearchTab } from './research-tabs';
@@ -3544,6 +3544,32 @@ function registerIpcHandlers() {
     return map.find(([k]) => compact.includes(k))?.[1] || null;
   };
 
+  // Separate, non-persistent profile for public documents. Only the main
+  // process can initiate a document load. Never execute the document's code.
+  const publicPartition = () => {
+    const partition = 'research-' + crypto.randomUUID();
+    const isolated = session.fromPartition(partition, {cache:false});
+    isolated.setPermissionRequestHandler((_wc, _perm, reply) => reply(false));
+    isolated.setPermissionCheckHandler(() => false);
+    isolated.on('will-download', event => event.preventDefault());
+    isolated.webRequest.onBeforeRequest((r, reply) => {
+      reply({cancel:r.resourceType !== 'mainFrame' || r.method !== 'GET' ||
+        !isHttpOrHttpsUrl(r.url) || isSensitiveDomain(r.url,getBlockedDomains())});
+    });
+    isolated.webRequest.onBeforeSendHeaders((r, reply) => {
+      const headers = r.requestHeaders;
+      for (const key of Object.keys(headers)) if (/^(cookie|authorization|referer)$/i.test(key)) delete headers[key];
+      reply({requestHeaders:headers});
+    });
+    isolated.webRequest.onHeadersReceived((r, reply) => {
+      const headers = r.responseHeaders || {};
+      for (const key of Object.keys(headers)) if (/^(set-cookie|refresh|content-security-policy)$/i.test(key)) delete headers[key];
+      headers['Content-Security-Policy'] = ["default-src 'none'; style-src 'unsafe-inline'; form-action 'none'; object-src 'none'"];
+      reply({responseHeaders:headers});
+    });
+    return partition;
+  };
+
   const createAgentView = (partition?:string) => {
     if (!agentHostWin || agentHostWin.isDestroyed()) {
       agentHostWin = new BrowserWindow({ show: false, width: 1280, height: 800, skipTaskbar: true });
@@ -3560,6 +3586,11 @@ function registerIpcHandlers() {
       },
     });
     silenceAgent(bgView.webContents);
+    if (partition) {
+      bgView.webContents.setWindowOpenHandler(() => ({action:'deny'}));
+      bgView.webContents.on('will-navigate', e => e.preventDefault());
+      bgView.webContents.on('will-redirect', e => e.preventDefault());
+    }
     bgView.webContents.on('will-navigate', (event, navUrl) => {
       if (navUrl !== 'about:blank' && !isHttpOrHttpsUrl(navUrl)) {
         event.preventDefault();
@@ -3589,8 +3620,12 @@ function registerIpcHandlers() {
     const active = tabs.get(activeTabId);
     const currentVideo = !isMacControl && !startUrl && !/https?:\/\//i.test(goal.split('\n\n[')[0]) &&
       active?.info.url && videoSummary(goal, active.info.url) && /^https?:/.test(active.info.url);
-    const inferredStart = isMacControl ? null : currentVideo ? active.info.url : inferStartUrlFromGoal(goal);
-    const resolvedStart = isMacControl
+    const research = goal.startsWith('[검색 모드]');
+    const request = originalRequest(goal);
+    const inferredStart = isMacControl ? null : !research && currentVideo ? active.info.url : inferStartUrlFromGoal(request);
+    const resolvedStart = research
+      ? (inferredStart && requestedUrl(request,inferredStart) ? inferredStart : publicSearch(request))
+      : isMacControl
       ? 'about:blank'
       : startUrl?.trim() ||
         inferredStart ||
@@ -3607,7 +3642,7 @@ function registerIpcHandlers() {
         .trim() || goal;
     const jobUrl = (url = '') => isSensitiveDomain(url, getBlockedDomains()) ? '' : url;
     const selected = sources?.length ? sources : undefined;
-    const video = !selected && !isMacControl && videoSummary(goal, resolvedStart);
+    const video = !research && !selected && !isMacControl && videoSummary(goal, resolvedStart);
     const initStep: WebAgentStep = {
       step: 0,
       thought: selected ? '선택한 탭의 본문을 함께 읽는 중' : video ? '재생을 건드리지 않고 자막 확인 중' : isMacControl ? '맥 화면·앱 상태를 확인하는 중...' : '백그라운드 페이지 불러오는 중...',
@@ -3646,7 +3681,9 @@ function registerIpcHandlers() {
     };
     const loadPage = async (url: string) => {
       if (entry.cancelled) throw Error('작업이 중단됐습니다.');
-      entry.view ??= createAgentView();
+      if (!isHttpOrHttpsUrl(url) || isSensitiveDomain(url,getBlockedDomains()))
+        throw Error('보호된 주소 또는 잘못된 작업 주소입니다.');
+      entry.view ??= createAgentView(research ? publicPartition() : undefined);
       const wc = entry.view.webContents;
       const timer = setTimeout(() => { if (!wc.isDestroyed()) wc.stop(); }, 20000);
       try {
@@ -3658,6 +3695,8 @@ function registerIpcHandlers() {
 
     const done = (async (): Promise<WebAgentResult> => {
       const executeLoop = async (): Promise<WebAgentResult> => {
+        if (research && !selected && !resolvedStart)
+          throw Error('공개 검색어 또는 직접 조회할 주소를 지정하세요.');
         const source = active?.view?.webContents;
         if (video && isSensitiveDomain(resolvedStart, getBlockedDomains())) throw new Error('보호된 페이지의 자막은 읽지 않습니다.');
         const pages = selected && await Promise.all(selected.map(async ({id, url}) => {
@@ -3846,13 +3885,7 @@ function registerIpcHandlers() {
       if (sheet.mode === 'work' && sheet.model === undefined) throw Error('작업실에서 ChatGPT를 선택하세요.');
       const run: { id: string; stop: boolean; job?: string } = { id: sheet.id, stop: false };
       batch = run;
-      const partition = 'audit-' + crypto.randomUUID();
-      if (sheet.mode === 'scan') {
-        const isolated = session.fromPartition(partition, { cache: false });
-        isolated.setPermissionRequestHandler((_wc, _perm, callback) => callback(false));
-        isolated.setPermissionCheckHandler(() => false);
-        isolated.on('will-download', (event) => event.preventDefault());
-      }
+      const partition = sheet.mode === 'scan' ? publicPartition() : undefined;
       let lastWrite = 0;
       const save = () => {
         // Read-only rows are safe to fetch again. Persist every Work dispatch before it runs.
@@ -3970,14 +4003,14 @@ function registerIpcHandlers() {
     if (activePanelSessionId) cancelBackgroundJob(activePanelSessionId);
   });
 
-  ipcMain.handle('web:replySession', (_e, jobId: string, reply: string) => {
+  handleTrusted('web:replySession', (_e, jobId: string, reply: string) => {
     const entry = backgroundJobs.get(jobId);
     const clean = typeof reply === 'string' ? reply.trim().slice(0, 1200) : '';
     if (!entry || !clean) return { ok: false, error: '세션을 찾을 수 없습니다.' };
     return deliverSessionInput(entry, clean);
   });
 
-  ipcMain.handle('web:listBackgroundAgents', () =>
+  handleTrusted('web:listBackgroundAgents', () =>
     Array.from(backgroundJobs.values())
       .map((e) => e.job)
       .sort((a, b) => b.startedAt.localeCompare(a.startedAt))
@@ -4000,9 +4033,9 @@ function registerIpcHandlers() {
   ipcMain.handle('web:cancelBackgroundAgent', (_e, jobId: string) => cancelBackgroundJob(jobId));
   ipcMain.handle('web:deleteBackgroundAgent', (_e, jobId: string) => deleteBackgroundJob(jobId));
 
-  ipcMain.handle(
+  handleTrusted(
     'web:startBackgroundAgent',
-    async (_e, goal: string, startUrl?: string, maxSteps = 8) => startBackgroundJob(goal, startUrl, maxSteps).job
+    async (_e, goal: string, startUrl?: string, maxSteps: number = 8) => startBackgroundJob(goal, startUrl, maxSteps).job
   );
 
   // KANT(아이폰)가 맡긴 일: 웹 작업은 위의 백그라운드 에이전트로, 조사는 리서치 엔진으로 (kant-bridge.ts)
