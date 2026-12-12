@@ -67,7 +67,7 @@ module.exports = async function ({ click, wait, run }) {
               estimate: '1단계',
               risks: '',
             }
-          : { action: 'done', thought: 'ok', summary: 'Codex 작업 확인' };
+          : params.input[0].text.includes('source-one') ? {summary:'verified',quotes:['source-one','made-up']} : { action: 'done', thought: 'ok', summary: 'Codex 작업 확인' };
         if (!blocked)
           setImmediate(() => {
             emit({
@@ -142,6 +142,86 @@ module.exports = async function ({ click, wait, run }) {
     const auto = await run("window.emergent.web.runAgentBackground('자료 정리',1,'',{model:''})");
     assert.equal(auto.ok, true);
     assert.equal(models.at(-1), undefined);
+    await click('.site-agent-modes [aria-label="에이전트 모드"] button:first-child');
+    await wait('.work-model select:enabled');
+    assert.equal(await run("document.querySelector('.work-model select').value"), 'second');
+    await click('.work-step-limit input');
+    assert.match(await run("document.querySelector('.work-step-limit').innerText"), /심층 조사/);
+    const {app, webContents} = require('electron');
+    let loads = 0;
+    const muteChecks = [];
+    const observe = (_, wc) => wc.on('did-start-navigation', () => muteChecks.push(wc.isAudioMuted()));
+    const server = require('node:http').createServer((req,res)=>{
+      if (req.url === '/watch') loads++;
+      res.setHeader('Content-Type','text/html');
+      if (req.url === '/empty') return res.end('<video autoplay></video>');
+      if (req.url === '/two') {
+        res.write('<main>');
+        return setTimeout(() => res.end('source-two</main>'), 850);
+      }
+      res.end(`<main>source-one</main><video></video><script>
+        const t = document.querySelector('video').addTextTrack('captions');
+        t.mode = 'hidden';
+        t.addCue(new VTTCue(0,10,'swann-caption'));
+      </script>`);
+    });
+    await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+    try {
+      const url = 'http://127.0.0.1:'+server.address().port+'/watch';
+      await run(`window.emergent.tabs.create('${url}')`);
+      const current = () => webContents.getAllWebContents().find(w=>w.getURL()===url);
+      for(let i=0;i<100 && (!current() || current().isLoading());i++) await new Promise(r=>setTimeout(r,50));
+      const wc = current();
+      assert.equal(wc.isAudioMuted(),false);
+      app.on('web-contents-created',observe);
+      const summarize = () => run("window.emergent.web.runAgentBackground('이 영상 요약', 15, '', {model:'second'})");
+      const before = turns;
+      const first = await summarize();
+      assert.ok(first.ok, JSON.stringify(first));
+      assert.equal(loads,1);
+      assert.equal(turns,before+1);
+      await wc.executeJavaScript("document.querySelector('video').textTracks[0].mode='disabled'");
+      const second = await summarize();
+      assert.ok(second.ok, JSON.stringify(second));
+      assert.equal(loads,2);
+      assert.ok(muteChecks.length && muteChecks.every(Boolean),JSON.stringify(muteChecks));
+      assert.equal(wc.isAudioMuted(),false);
+      assert.equal(await wc.executeJavaScript("document.querySelector('video').textTracks[0].mode"),'disabled');
+      assert.equal(turns,before+2);
+      const other = url.replace('watch','two');
+      await run(`window.emergent.tabs.create('${other}')`);
+      await click('.research-tabs summary');
+      await wait('.research-tabs label:nth-of-type(2) input');
+      await click(`.research-tabs label[title="${url}"] input`);
+      await click(`.research-tabs label[title="${other}"] input`);
+      await run(`{
+        const input=document.querySelector('.site-agent-form textarea');
+        Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,'두 출처 비교');
+        input.dispatchEvent(new Event('input',{bubbles:true}));
+      }`);
+      await click('.site-submit-btn:enabled');
+      await wait('.site-agent-summary:not(.plan-draft)');
+      for (let i=0; i<100 && !await run("document.querySelector('.site-agent-log').innerText.includes('원문 대조')"); i++)
+        await new Promise(r=>setTimeout(r,50));
+      const log = await run("document.querySelector('.site-agent-log').innerText");
+      assert.match(log,/source-one/);
+      assert.match(log,/일치하는 인용 없음/);
+      assert.doesNotMatch(log,/made-up/);
+      assert.equal(loads,2);
+      assert.equal(turns,before+3);
+      const empty = url.replace('watch','empty');
+      const noCaptions = await run(`Promise.all([1,2,3].map(()=>window.emergent.web.runAgentBackground('영상 요약 ${empty}',15,'',{model:'second'})))`);
+      assert.ok(noCaptions.every(r=>!r.ok && /자막/.test(r.error)),JSON.stringify(noCaptions));
+      assert.ok(muteChecks.slice(-3).length === 3 && muteChecks.slice(-3).every(Boolean));
+      assert.equal(turns,before+3);
+      assert.equal(wc.isAudioMuted(),false);
+      console.log('PASS 3 concurrent hidden sessions muted, no captions, no model calls');
+      console.log('PASS two chosen tabs in one turn, invalid quote excluded, no reload');
+      console.log('PASS captions, no duplicate load, silent fallback before navigation, original unaffected, research model');
+    } finally {
+      app.removeListener('web-contents-created',observe);
+      server.close();
+    }
     const result = await run("window.emergent.codex.account('logout')");
     assert.equal(result.state, 'out');
     console.log(

@@ -1,3 +1,4 @@
+import { videoSummary } from '../shared/video';
 import {CodexWork} from './CodexWork';
 import { mergeJobProgress } from './jobProgress';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -252,6 +253,46 @@ const BrowserTab = React.memo(function BrowserTab({
     </div>
   );
 });
+
+function AgentSidebar({ locale, children }: React.PropsWithChildren<{ locale: Locale }>) {
+  const [width, setWidth] = useState(() => Number(localStorage.getItem('swann.agentWidth')) || undefined);
+  const dragStart = useRef(0);
+
+  function resize(next: number) {
+    setWidth(Math.round(Math.max(320, Math.min(next, window.innerWidth * 0.6))));
+  }
+
+  useEffect(() => {
+    if (width) localStorage.setItem('swann.agentWidth', String(width));
+  }, [width]);
+
+  return (
+    <aside className="site-agent" style={{ width }}>
+      <div
+        className="agent-resizer"
+        role="separator"
+        aria-orientation="vertical"
+        aria-label={locale === 'ko' ? '작업실 너비 조절' : 'Resize Agent Studio'}
+        tabIndex={0}
+        onPointerDown={(e) => {
+          if (!e.isPrimary || e.button !== 0) return;
+          e.preventDefault();
+          dragStart.current = e.currentTarget.parentElement!.offsetWidth + e.clientX;
+          e.currentTarget.setPointerCapture(e.pointerId);
+        }}
+        onPointerMove={(e) => {
+          if (e.currentTarget.hasPointerCapture(e.pointerId)) resize(dragStart.current - e.clientX);
+        }}
+        onKeyDown={(e) => {
+          if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+          e.preventDefault();
+          resize(e.currentTarget.parentElement!.offsetWidth + (e.key === 'ArrowLeft' ? 16 : -16));
+        }}
+      />
+      {children}
+    </aside>
+  );
+}
 
 export const App: React.FC = () => {
   const [locale, setLocale] = useState<Locale>(getInitialLocale);
@@ -592,6 +633,7 @@ export const App: React.FC = () => {
     setWorkFiles((p) => [...p, ...done].slice(0, 5));
     setAttachBusy(false);
   };
+  const [researchTabs, setResearchTabs] = useState<{id:string;url:string}[]>([]);
   const [longTask, setLongTask] = useState(false);
   const [autoPlan, setAutoPlan] = useState(() => localStorage.getItem('swann.autoPlan') !== '0');
   const [pastTurns, setPastTurns] = useState<Array<{ goal: string; summary: string; idea?: AskResult }>>([]);
@@ -1661,7 +1703,13 @@ export const App: React.FC = () => {
       return;
     }
     if (attachBusy) return;
-    const codex = sideMode === 'work' && useCodex;
+    if (sideMode === 'search' && researchTabs.length && (activeTab?.incognito || researchTabs.some(r => !tabs.some(t => t.id === r.id && t.url === r.url)))) {
+      setResearchTabs([]);
+      showToast('탭이 변경되었습니다. 자료를 다시 선택하세요.');
+      return;
+    }
+    const codex = sideMode !== 'ask' && useCodex;
+    const video = sideMode !== 'ask' && !workFiles.length && videoSummary(goal, activeTab?.url || '');
     if(codex && !codexReady){showToast('ChatGPT 연결 상태와 남은 한도를 확인하세요.');return;}
     const runId = ++siteRun.current;
     archiveTurn();
@@ -1675,7 +1723,7 @@ export const App: React.FC = () => {
     // "스완 앱 연결해줘"는 에이전트를 돌리지 않고 QR 창을 띄워 바로 연결한다
     // 아이폰 연결 = 스완 앱 연결. 블루투스·에어드롭·USB로 연결하라는 말이면 제외
     if (
-      /(kant|칸트|swann\s*(?:앱|app)|스완\s*앱|아이폰|iphone|폰)/i.test(goal) &&
+      sideMode !== 'search' && /(kant|칸트|swann\s*(?:앱|app)|스완\s*앱|아이폰|iphone|폰)/i.test(goal) &&
       /(연결|붙여|페어링|\blink\b)/i.test(goal) &&
       !/(보내|전송|전달|공유|send|share|블루투스|bluetooth|에어드롭|airdrop|usb|케이블|미러링)/i.test(goal)
     ) {
@@ -1693,7 +1741,7 @@ export const App: React.FC = () => {
     const fixed = goal.match(/^(?:고친\s*(?:거|글|본)?|수정본|최종본?|이렇게\s*보냈(?:어)?)\s*[:：]\s*([\s\S]+)/);
     const memo = goal.match(/^(?:기억해(?:\s*둬)?|내\s*클론에\s*(?:넣어|기억해))\s*[:：]\s*([\s\S]+)/);
     const draftAsk = /(내\s*말투|초안|답장|문자|카톡)/.test(goal) && /(써|쓰|작성|만들|적어)/.test(goal);
-    if (!codex && ((fixed && lastDraftRef.current) || memo || draftAsk)) {
+    if (sideMode !== 'search' && !codex && ((fixed && lastDraftRef.current) || memo || draftAsk)) {
       setSideAsked(goal);
       setSiteAgentGoal('');
       setAgentSteps([]);
@@ -1732,7 +1780,7 @@ export const App: React.FC = () => {
       );
       return;
     }
-    if (opts?.files === undefined) setWorkFiles([]);
+    if (sideMode === 'work' && opts?.files === undefined) setWorkFiles([]);
     setSteerSent([]);
     setSideSuggest([]);
     setAgentRunning(true);
@@ -1744,7 +1792,7 @@ export const App: React.FC = () => {
     setSideAsked(fileNames ? `${goal}\n📎 ${fileNames}` : goal);
     setSiteAgentGoal('');
     setSideStatus(sideMode === 'search' ? '검색하는 중' : sideMode === 'ask' ? '' : '요청을 파악하는 중');
-    const assessment = codex ? (opts?.plan === undefined ? {ok:true as const,complex:true,evolve:false,reason:'Codex 계획을 검토한 뒤 실행하세요.'} : null) : sideMode === 'work' && opts?.plan === undefined
+    const assessment = sideMode !== 'work' || (video && !forcePlan) ? null : codex ? (opts?.plan === undefined ? {ok:true as const,complex:true,evolve:false,reason:'Codex 계획을 검토한 뒤 실행하세요.'} : null) : opts?.plan === undefined
       ? await window.emergent.plan.assess(autoPlan && !forcePlan ? goalForPlan : goal,
           autoPlan && !forcePlan ? buildHistory() : '')
       : null;
@@ -1806,19 +1854,19 @@ export const App: React.FC = () => {
       setSideStatus('에이전트가 작업하는 중');
     }
     // 자동: 지금 보는 페이지를 가리키는 말이 있으면 이 페이지에서, 아니면 화면을 건드리지 않게 뒤에서
-    const here =
-      runWhere === 'here' ||
-      (runWhere === 'auto' && /(이\s*페이지|이\s*화면|여기|지금\s*(보는|화면|페이지)|현재\s*(페이지|화면)|이\s*(글|사이트|탭)|this page|current page|here)/i.test(goal));
+    const selected = kind === 'search' && researchTabs.length ? researchTabs : undefined;
+    const here = !selected && (runWhere === 'here' ||
+      (runWhere === 'auto' && !video && /(이\s*페이지|이\s*화면|여기|지금\s*(보는|화면|페이지)|현재\s*(페이지|화면)|이\s*(글|사이트|탭)|this page|current page|here)/i.test(goal)));
     setBgResultUrl('');
-    setSideStatus(here ? '이 페이지에서 작업하는 중' : '뒤에서 작업하는 중 · 화면은 그대로');
+    setSideStatus(selected ? '선택한 탭 읽는 중' : here ? '이 페이지에서 작업하는 중' : '뒤에서 작업하는 중 · 화면은 그대로');
     const goalWithFiles = filesBlock ? `${goal}\n\n[사용자가 첨부한 파일 내용 — 글자로 바꾼 것]\n${filesBlock}` : goal;
     const task =
       kind === 'search'
-        ? `[검색 모드] 현재 페이지가 질문과 무관하면 관련 사이트나 웹 검색으로 직접 이동(navigate)해서 정보를 찾아 답하세요. 결제·제출·삭제 같은 변경은 하지 마세요.\n요청: ${goal}`
+        ? `[검색 모드] ${longTask ? '심층 조사. 질문을 나누고 독립적인 원문 3곳 이상을 찾아 날짜와 조건을 교차 검증하세요. 충돌과 미확인 사항을 구분하세요.' : '질문과 관련된 공식 원문을 우선 확인하세요.'} 필요하면 직접 웹을 검색하고 각 페이지를 떠나기 전 핵심 문장을 quote에 기록하세요. 주장별로 근거 링크와 기준일을 표시하세요. 결제·제출·삭제 등 변경 금지.\n요청: ${goal}`
         : opts?.plan
           ? `${goalWithFiles}\n\n[사용자가 확정한 작업 계획: 이 순서와 방식을 따르되, 막히면 조정하고 바꾼 이유를 요약에 남기세요]\n${opts.plan}`
           : goalWithFiles;
-    const steps = kind === 'search' ? 8 : longTask ? 40 : opts?.plan ? 22 : 15;
+    const steps = longTask ? 40 : kind === 'search' ? 15 : opts?.plan ? 22 : 15;
     setLongTask(false);
     const history = buildHistory();
     let res;
@@ -1827,7 +1875,8 @@ export const App: React.FC = () => {
       if (here) {
         res = await window.emergent.web.runAgent(task, steps, history || undefined,codex?{model:codexModel}:undefined);
       } else {
-        res = await window.emergent.web.runAgentBackground(task, steps, history || undefined,codex?{model:codexModel}:undefined);
+        res = await window.emergent.web.runAgentBackground(task, steps, history || undefined,codex?{model:codexModel}:undefined, selected);
+        if (selected && res.ok && runId === siteRun.current) setResearchTabs([]);
         if (runId === siteRun.current && res.finalUrl && /^https?:/i.test(res.finalUrl)) setBgResultUrl(res.finalUrl);
       }
     } finally {
@@ -3497,7 +3546,7 @@ export const App: React.FC = () => {
         )}
 
         {siteAgentOpen && (
-          <aside className="site-agent">
+          <AgentSidebar locale={locale}>
             <div className="site-agent-head">
               <strong>{locale==='ko'?'작업실':'Agent Studio'}</strong>
               <button
@@ -3550,6 +3599,8 @@ export const App: React.FC = () => {
                     title={tip}
                     onClick={() => {
                       setSideMode(m);
+                      setLongTask(false);
+                      setResearchTabs([]);
                       localStorage.setItem('swann.sideMode', m);
                     }}
                   >
@@ -3579,7 +3630,7 @@ export const App: React.FC = () => {
               </span>
               </div>
             </div>
-            {sideMode==='work' && !sessionsViewOpen && <CodexWork model={codexModel} choose={model=>{setCodexModel(model);localStorage.setItem('swann.work.model',model);}} onReady={setCodexReady} enabled={useCodex} busy={agentRunning||attachBusy||!!planDraft} select={v=>{setUseCodex(v);localStorage.setItem('swann.work.codex',v?'1':'0');}}/>}
+            {sideMode!=='ask' && !sessionsViewOpen && <CodexWork model={codexModel} choose={model=>{setCodexModel(model);localStorage.setItem('swann.work.model',model);}} onReady={setCodexReady} enabled={useCodex} busy={agentRunning||attachBusy||!!planDraft} select={v=>{setUseCodex(v);localStorage.setItem('swann.work.codex',v?'1':'0');}}/>}
             <div className="site-agent-log" ref={siteLogRef}>
               {sessionsViewOpen ? (
                 <div className="session-list">
@@ -4035,6 +4086,24 @@ export const App: React.FC = () => {
                 runSiteAgent();
               }}
             >
+              {sideMode === 'search' && !agentRunning && !activeTab?.incognito && (
+                <details className="research-tabs">
+                  <summary>{researchTabs.length ? `선택한 탭 ${researchTabs.length}개만 조사 · 웹 검색 끔` : '열린 탭에서 자료 선택'}</summary>
+                  <small>최대 6개 탭의 본문 앞 5,000자씩을 선택한 모델로 보냅니다.</small>
+                  {researchTabs.length > 0 && <button type="button" onClick={() => setResearchTabs([])}>선택 해제</button>}
+                  {tabs.filter(t => !t.incognito && /^https?:/.test(t.url)).map(t => {
+                    const checked = researchTabs.some(r => r.id === t.id && r.url === t.url);
+                    return <label key={t.id} title={t.url}>
+                      <input type="checkbox" checked={checked} disabled={!checked && researchTabs.length >= 6}
+                        onChange={() => {
+                          setLongTask(false);
+                          setResearchTabs(prev => [...prev.filter(r => r.id !== t.id), ...(checked ? [] : [{id:t.id,url:t.url}])]);
+                        }}/>
+                      {t.title || t.url}
+                    </label>;
+                  })}
+                </details>
+              )}
               {sideMode === 'work' && (workFiles.length > 0 || attachBusy) && (
                 <div className="attach-chips">
                   {workFiles.map((f, i) => (
@@ -4101,18 +4170,18 @@ export const App: React.FC = () => {
                     📎 첨부
                   </button>
                 )}
-                {sideMode === 'work' && !agentRunning && (
+                {sideMode !== 'ask' && !agentRunning && !researchTabs.length && (
                   <label className="work-step-limit" title="이번 작업에만 최대 40단계 허용 · 모델 사용량이 늘 수 있습니다">
-                    <input type="checkbox" checked={longTask} onChange={e=>setLongTask(e.target.checked)} /> 최대 40단계
+                    <input type="checkbox" checked={longTask} onChange={e=>setLongTask(e.target.checked)} /> {sideMode === 'search' ? '심층 조사 · 최대 40단계' : '최대 40단계'}
                   </label>
                 )}
-                <button type="submit" className="btn site-submit-btn" disabled={attachBusy || !siteAgentGoal.trim() || (sideMode==='work' && useCodex && !codexReady && !agentRunning)}>
+                <button type="submit" className="btn site-submit-btn" disabled={attachBusy || !siteAgentGoal.trim() || (sideMode!=='ask' && useCodex && !codexReady && !agentRunning)}>
                   {activePanelJob?.status === 'waiting_input' ? '답장 보내기' : agentRunning ? '추가 지시' : '실행'}
                 </button>
               </div>
             </form>
             )}
-          </aside>
+          </AgentSidebar>
         )}
 
         {rightGenes.length > 0 && !isRightRailZero && (

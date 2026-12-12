@@ -1,3 +1,6 @@
+import { readResearchTab, type ResearchTab } from './research-tabs';
+import { silenceAgent, readCaptions } from './media';
+import { videoSummary } from '../shared/video';
 import type {CodexChoice} from '../shared/types';
 import {codexWork} from './codex-work';
 import fs from 'node:fs';
@@ -1837,7 +1840,7 @@ function ensureTabView(tab: ManagedTab): WebContentsView {
 function createTab(
   rawUrl = 'emergent://newtab',
   presetTitle?: string,
-  opts?: { restoring?: boolean; activate?: boolean; incognito?: boolean; afterTabId?: string }
+  opts?: { restoring?: boolean; activate?: boolean; incognito?: boolean; muted?: boolean; afterTabId?: string }
 ): TabInfo {
   const id = `tab-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
   const url = normalizeUrl(rawUrl);
@@ -1861,6 +1864,7 @@ function createTab(
       canGoBack: false,
       canGoForward: false,
       ...(isIncognito ? { incognito: true } : {}),
+      ...(opts?.muted ? { muted: true } : {}),
     },
     view: null,
     loadedUrl: '',
@@ -3453,7 +3457,7 @@ function registerIpcHandlers() {
           navigateActive: async (url: string) => {
             if (activeTabId) navigateTab(activeTabId, url);
           },
-          createTab: async (url: string) => createTab(url),
+          createTab: async (url: string) => createTab(url, undefined, { muted: true }),
           activateTab: async (tid: string) => activateTab(tid),
           requestPermission: makeSessionRequestPermission(id),
         },
@@ -3559,14 +3563,17 @@ function registerIpcHandlers() {
     steer?: () => string[],
     isPanel?: boolean,
     threadId?: string,
-    codex?:CodexChoice
+    codex?:CodexChoice,
+    sources?: ResearchTab[]
   ): { job: BackgroundAgentJob; done: Promise<WebAgentResult> } => {
     const id = `bg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
     const capturedPhoneCtx = jobContext.getStore();
     const isSwannBrowserTarget = /^\[맥 (?:컨트롤|앱)[^\n]*['"]?(?:Swann Browser|Swann|스완 브라우저)['"]?/i.test(goal);
     const isMacControl = /^\[맥 (?:컨트롤|앱|파일)/.test(goal) && !isSwannBrowserTarget;
     const active = tabs.get(activeTabId);
-    const inferredStart = isMacControl ? null : inferStartUrlFromGoal(goal);
+    const currentVideo = !isMacControl && !startUrl && !/https?:\/\//i.test(goal.split('\n\n[')[0]) &&
+      active?.info.url && videoSummary(goal, active.info.url) && /^https?:/.test(active.info.url);
+    const inferredStart = isMacControl ? null : currentVideo ? active.info.url : inferStartUrlFromGoal(goal);
     const resolvedStart = isMacControl
       ? 'about:blank'
       : startUrl?.trim() ||
@@ -3585,9 +3592,10 @@ function registerIpcHandlers() {
         backgroundThrottling: false,
         spellcheck: false,
         offscreen: true,
+        autoplayPolicy: 'user-gesture-required',
       },
     });
-    bgView.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    silenceAgent(bgView.webContents);
     bgView.webContents.on('will-navigate', (event, navUrl) => {
       if (navUrl !== 'about:blank' && !isHttpOrHttpsUrl(navUrl)) {
         event.preventDefault();
@@ -3603,11 +3611,13 @@ function registerIpcHandlers() {
         .replace(/^\[맥 (?:앱 실행|파일 찾기|폴더 목록|파일 보내기|파일 읽기)\]\s*/i, '')
         .replace(/\n\n\[(?:사용자가 확정한 작업 계획|암호화 보관함 로그인 정보|로그인·인증·선택 진행 규칙|범용 맥 컨트롤 규칙|아이폰 첨부 파일 다운로드 완료)[\s\S]*$/i, '')
         .trim() || goal;
+    const selected = sources?.length ? sources : undefined;
+    const video = !selected && !isMacControl && videoSummary(goal, resolvedStart);
     const initStep: WebAgentStep = {
       step: 0,
-      thought: isMacControl ? '맥 화면·앱 상태를 확인하는 중...' : '백그라운드 페이지 불러오는 중...',
+      thought: selected ? '선택한 탭의 본문을 함께 읽는 중' : video ? '재생을 건드리지 않고 자막 확인 중' : isMacControl ? '맥 화면·앱 상태를 확인하는 중...' : '백그라운드 페이지 불러오는 중...',
       action: isMacControl ? 'inspect' : 'navigate',
-      detail: isMacControl ? displayGoal : resolvedStart,
+      detail: selected ? selected.length + '개 탭' : isMacControl ? displayGoal : resolvedStart,
       status: 'running',
     };
     const job: BackgroundAgentJob = {
@@ -3639,7 +3649,17 @@ function registerIpcHandlers() {
 
     const done = (async (): Promise<WebAgentResult> => {
       const executeLoop = async (): Promise<WebAgentResult> => {
-        if (!isMacControl) {
+        const source = active?.view?.webContents;
+        if (video && isSensitiveDomain(resolvedStart, getBlockedDomains())) throw new Error('보호된 페이지의 자막은 읽지 않습니다.');
+        const pages = selected && await Promise.all(selected.map(async ({id, url}) => {
+          const tab = tabs.get(id);
+          if (!tab?.view || tab.info.incognito || !/^https?:/.test(url) || isSensitiveDomain(url, getBlockedDomains())) return null;
+          return readResearchTab(tab.view.webContents, url);
+        }));
+        const captions = video && source && !source.isDestroyed() && source.getURL() === resolvedStart
+          ? await readCaptions(source, false) : '';
+        if (entry.cancelled || !wcAlive()) return { ok: false, summary: '작업이 중단됐습니다.', steps: [] };
+        if (!selected && !isMacControl && !captions) {
           await bgView.webContents.loadURL(normalizeUrl(resolvedStart)).catch(() => {});
           if (entry.cancelled || !wcAlive()) return { ok: false, summary: '작업이 중단됐습니다.', steps: [] };
         }
@@ -3672,7 +3692,7 @@ function registerIpcHandlers() {
             requestPermission: makeSessionRequestPermission(id, capturedPhoneCtx),
             showHumanCheck: async (url: string) => {
               const prevActive = activeTabId;
-              const helper = createTab(url);
+              const helper = createTab(url, undefined, { muted: true });
               const view = tabs.get(helper.id)?.view;
               if (!view) return null;
               return {
@@ -3691,13 +3711,15 @@ function registerIpcHandlers() {
             },
           },
           (step) => {
-            if (wcAlive()) job.currentUrl = bgView.webContents.getURL();
+            if (wcAlive() && bgView.webContents.getURL()) job.currentUrl = bgView.webContents.getURL();
             job.steps = [...job.steps.filter((s) => s.step !== 0 && s.step !== step.step), step];
             onStep?.(step);
             mainWindow?.webContents.send('web:jobProgress', { id, currentUrl: job.currentUrl, step });
           },
           {
             shouldAbort: () => entry.cancelled,
+            pages,
+            videoSource: video ? { captions, url: resolvedStart } : undefined,
             history,
             takeSteer: () => {
               const fromGlobal = steer ? steer() : [];
@@ -3715,7 +3737,7 @@ function registerIpcHandlers() {
           ? await jobContext.run(capturedPhoneCtx, executeLoop)
           : await executeLoop();
 
-        if (wcAlive()) job.currentUrl = bgView.webContents.getURL();
+        if (wcAlive() && bgView.webContents.getURL()) job.currentUrl = bgView.webContents.getURL();
         if (!entry.cancelled) {
           job.status = res.ok ? 'done' : 'error';
           job.summary = res.summary || res.error;
@@ -3755,7 +3777,9 @@ function registerIpcHandlers() {
   };
 
   // 사이트 채팅 패널의 백그라운드 실행: 결과를 기다려 돌려주고, 단계는 현재 페이지 모드와 같은 채널로 보낸다
-  handleTrusted('web:runAgentBackground', async (_e, goal: string, maxSteps: number = 8, history?: string,codex?:CodexChoice) => {
+  handleTrusted('web:runAgentBackground', async (_e, goal: string, maxSteps: number = 8, history?: string,codex?:CodexChoice, sources?: ResearchTab[]) => {
+    if (sources && (!Array.isArray(sources) || sources.length > 6 || !goal.startsWith('[검색 모드]')))
+      return { ok: false, summary: '리서치에서 최대 6개 탭을 선택하세요.', steps: [] };
     steerQueue.length = 0;
     const { job, done } = startBackgroundJob(
       goal,
@@ -3764,12 +3788,12 @@ function registerIpcHandlers() {
       (step) => mainWindow?.webContents.send('web:agentStep', step),
       history,
       takeSteer,
-      true, undefined, codex
+      true, undefined, codex, sources
     );
     panelBgJobId = job.id;
     const res = await done;
     if (panelBgJobId === job.id) panelBgJobId = null;
-    return { ...res, jobId: job.id, finalUrl: job.currentUrl };
+    return { ...res, jobId: job.id, finalUrl: sources?.length ? undefined : job.currentUrl };
   });
 
   ipcMain.handle('web:stopAgent', () => {

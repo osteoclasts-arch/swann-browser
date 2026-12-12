@@ -53,9 +53,9 @@ export function CodexWork({
     return () => clearTimeout(timer);
   }, [enabled, status, loading]);
   return (
-    <section className="work-account" aria-label="Work 모델">
+    <section className="work-account" aria-label="작업·리서치 모델">
       <div>
-        <span>Work 모델</span>
+        <span>작업·리서치 모델</span>
         <button
           disabled={busy || loading || status?.state === 'waiting'}
           aria-pressed={!enabled}
@@ -148,7 +148,7 @@ export function CodexWork({
             ))}
           {(details || status?.state !== 'in') && (
             <p>
-              Work에서만 ChatGPT의 Codex 한도를 사용합니다. 페이지 내용과 선택한 자료가 Codex로 전송됩니다.
+              Work와 리서치에서 ChatGPT의 Codex 한도를 사용합니다. 페이지 내용과 선택한 자료가 Codex로 전송됩니다.
               API로 자동 전환하지 않습니다. 추가 크레딧 사용과 자동 충전은 계정 설정을 확인하세요.
             </p>
           )}

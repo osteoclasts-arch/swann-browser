@@ -1,3 +1,4 @@
+import { silenceAgent } from './media';
 // KANT 연동: 아이폰의 KANT가 맡긴 일을 이 맥에서 받아 실행한다. KANT 서버(relay)를 길게 기다리며 묻고(long-poll), 결과를 돌려준다.
 //  - research: swann 리서치 엔진(research.py)으로 출처 대조 보고서
 //  - browser:  백그라운드 웹 에이전트(사용자 로그인 상태 그대로). 민감한 단계는 평소처럼 이 맥의 권한 창에서 멈춘다.
@@ -1132,6 +1133,7 @@ async function searchOnce(q: string): Promise<Hit[]> {
   if (!q) return [];
   // 기본 세션: 사용자가 이 브라우저에서 쓰는 쿠키·로그인 그대로
   const win = new BrowserWindow({ show: false, width: 1200, height: 900, webPreferences: { sandbox: true, contextIsolation: true, backgroundThrottling: false } });
+  silenceAgent(win.webContents);
   try {
     const live = ENGINES.filter((e) => (skipUntil[e.name] || 0) < Date.now());
     for (const e of live.length ? live : ENGINES) {

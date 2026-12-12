@@ -311,7 +311,21 @@
   border-radius: 0;
   box-shadow: none;
 }
+.agent-resizer {
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 7px;
+  cursor: col-resize;
+  touch-action: none;
+  z-index: 1;
+}
+.agent-resizer:is(:hover, :active, :focus-visible) {
+  box-shadow: inset 2px 0 var(--text);
+}
 .wall .site-agent {
+  position: relative;
+  min-width: 320px;
+  max-width: 60vw;
   width: clamp(348px, 29vw, 415px);
   border-radius: 0;
   border: 0;
@@ -1295,3 +1309,9 @@
 .wall .sw-layout select {
   max-width: 230px;
 }
+
+.research-tabs { max-height: 180px; overflow: auto; font-size: 12px; }
+.research-tabs summary, .research-tabs label { cursor: pointer; padding: 5px 0; }
+.research-tabs label { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.research-tabs input { accent-color: currentColor; vertical-align: middle; margin-right: 8px; }
+.research-tabs button { background: none; border: 0; color: inherit; text-decoration: underline; cursor: pointer; }

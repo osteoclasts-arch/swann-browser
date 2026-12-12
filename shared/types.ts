@@ -726,7 +726,7 @@ export interface EmergentBridge {
     findInPage: (text: string, forward?: boolean) => Promise<void>;
     stopFindInPage: () => Promise<void>;
     runAgent: (goal: string, maxSteps?: number, history?: string, codex?: CodexChoice) => Promise<WebAgentResult>;
-    runAgentBackground: (goal: string, maxSteps?: number, history?: string, codex?: CodexChoice) => Promise<WebAgentResult & { jobId?: string; finalUrl?: string }>;
+    runAgentBackground: (goal: string, maxSteps?: number, history?: string, codex?: CodexChoice, sources?: {id:string;url:string}[]) => Promise<WebAgentResult & { jobId?: string; finalUrl?: string }>;
     steerAgent: (text: string) => Promise<{ ok: boolean; mode?: 'answered' | 'steered' | 'followup'; error?: string }>;
     stopAgent: () => Promise<void>;
     startBackgroundAgent: (goal: string, startUrl?: string, maxSteps?: number) => Promise<BackgroundAgentJob>;
