@@ -478,6 +478,7 @@ export interface PageElementRef {
 }
 
 export interface PageSnapshot {
+  requiresHuman?: boolean;
   tabId: string;
   url: string;
   title: string;
@@ -542,6 +543,7 @@ export interface McpServerStatus {
 // --- Phase 2: Risk-Tiered Permission Gate ---
 
 export interface PermissionRequest {
+  oneTime?: boolean;
   id: string;
   riskLevel: 1 | 2;
   category: 'mcp' | 'web-action' | 'gene-import' | 'local-file';
@@ -584,7 +586,7 @@ export interface EmergentBridge {
     sources: () => Promise<import('./maker').SourceTab[]>;
     list: () => Promise<import('./maker').Project[]>;
     save: (draft: import('./maker').Draft, id: string | null, revision: number) => Promise<import('./maker').Project>;
-    generate: (prompt: string, html: string, provider: LLMProvider) => Promise<string>;
+    generate: (prompt: string, html: string, provider: LLMProvider, codexModel?:string) => Promise<string>;
     test: (draft: import('./maker').Draft) => Promise<void>;
     export: (draft: import('./maker').Draft) => Promise<boolean>;
   };
@@ -725,6 +727,7 @@ export interface EmergentBridge {
     cancelPickElement: () => Promise<void>;
     findInPage: (text: string, forward?: boolean) => Promise<void>;
     stopFindInPage: () => Promise<void>;
+    sheet: (action:SheetAction)=>Promise<WorkSheet[]>;
     runAgent: (goal: string, maxSteps?: number, history?: string, codex?: CodexChoice) => Promise<WebAgentResult>;
     runAgentBackground: (goal: string, maxSteps?: number, history?: string, codex?: CodexChoice, sources?: {id:string;url:string}[]) => Promise<WebAgentResult & { jobId?: string; finalUrl?: string }>;
     steerAgent: (text: string) => Promise<{ ok: boolean; mode?: 'answered' | 'steered' | 'followup'; error?: string }>;
@@ -822,3 +825,30 @@ declare global {
     emergent: EmergentBridge;
   }
 }
+
+export interface WorkSheetInput {
+  name: string;
+  mode: 'scan' | 'work';
+  instruction: string;
+  urls: string[];
+  model?: string;
+  calls: number;
+}
+export interface WorkRow {
+  url: string;
+  status: 'pending' | 'running' | 'found' | 'absent' | 'blocked' | 'review' | 'answered' | 'verified';
+  note: string;
+  updated?: string;
+}
+export interface WorkSheet extends Omit<WorkSheetInput, 'urls'> {
+  id: string;
+  rows: WorkRow[];
+  used: number;
+  reason: string;
+  running: boolean;
+}
+export type SheetAction =
+  | { op: 'list' }
+  | { op: 'prepare'; input: WorkSheetInput }
+  | { op: 'start' | 'pause' | 'remove' | 'extend'; id: string }
+  | { op: 'verify'; id: string; index: number };

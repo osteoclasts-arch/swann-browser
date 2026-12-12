@@ -36,6 +36,9 @@ const built = await esbuild.build({
     path.resolve('electron/web-agent.ts'),
     path.resolve('electron/site-tools.ts'),
     path.resolve('electron/work-guides.ts'),
+    path.resolve('electron/work-sheet.ts'),
+    path.resolve('electron/execution.ts'),
+    path.resolve('electron/research-tabs.ts'),
     path.resolve('electron/plan-engine.ts'),
     path.resolve('electron/observer.ts'),
   ],
@@ -957,6 +960,7 @@ console.log('✓ 23. Click cancellation, one dispatch, navigation, overlap and c
 }
 console.log('✓ 24. Session progress replaces one step and preserves other jobs');
 
+await (await import('./verify-batches.mjs')).default({tmpHome,require});
 await (await import('./verify-workbench.mjs')).default({store,webAgent,tmpHome,require});
 await (await import("./verify-engine.mjs")).default({store,webAgent});
 console.log('ALL EMERGENT v0.3.0 LAUNCH CHECKS PASSED!');

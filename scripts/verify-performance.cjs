@@ -91,6 +91,10 @@ module.exports = async ({ win, run, click, wait, restored }) => {
       setTimeout(() => res.end('<main>Destination ready</main>'), 220);
       return;
     }
+    if (req.url === '/verification')
+      return res.writeHead(200, {'Content-Type':'text/html'}).end('<input autocomplete="one-time-code" value="123456">');
+    if (req.url === '/confirm-action')
+      return res.end(`<button onclick="this.textContent='Wrong'">Send</button>`);
     if (req.url === '/busy')
       return res.end(`<button onclick="this.ariaBusy='true';this.textContent='Pending';setTimeout(()=>{this.textContent='Ready';this.ariaBusy='false'},230)">Start</button>`);
     if (req.url === '/blocked')
@@ -242,6 +246,19 @@ module.exports = async ({ win, run, click, wait, restored }) => {
       for (const maxSteps of [0, 41, 1.5, '10'])
         await assert.rejects(command('exec',{goal:'test', maxSteps}), /1~40/);
       console.log('PASS deep lookup and step budget');
+      const sendButton = await target('/confirm-action');
+      for (const [cmd,args] of [['click',sendButton], ['press',{key:'Enter'}], ['send-to-phone',{note:'fixture'}]]) {
+        const denied = assert.rejects(command(cmd,args), /거부|승인하지/);
+        await wait('.vibe-modal[role=dialog] .pill-btn.danger');
+        assert.equal(await run("document.querySelectorAll('.vibe-modal[role=dialog] .pill-btn').length"),2);
+        await click('.vibe-modal[role=dialog] .pill-btn.danger');
+        await denied;
+      }
+      assert.match(await command('text'), /Send/);
+      await assert.rejects(command('open',{url:url+'/verification',here:true}),/민감/);
+      for (const cmd of ['text','snapshot','screenshot']) await assert.rejects(command(cmd), /민감/);
+      await command('open',{url,here:true});
+      console.log('PASS one-time CLI gates and protected OTP page');
       const description = await win.webContents.executeJavaScript(`(async()=>{
          const canvas=document.createElement('canvas');
          canvas.width=1600;canvas.height=480;

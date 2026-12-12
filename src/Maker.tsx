@@ -18,8 +18,8 @@ function staticView(html: string) {
   return previewDocument(template.innerHTML);
 }
 
-export function Maker({ config, openSettings, request, onRequest }: {
-  config: LLMConfig; openSettings: () => void; request: string; onRequest: (value: string) => void;
+export function Maker({ codexModel, config, openSettings, request, onRequest }: {
+  codexModel?: string; config: LLMConfig; openSettings: () => void; request: string; onRequest: (value: string) => void;
 }) {
   const api = window.emergent.maker;
   const [library, setLibrary] = useState<Project[]>([]);
@@ -143,10 +143,10 @@ export function Maker({ config, openSettings, request, onRequest }: {
         <p>새로 만들거나 현재 코드를 함께 보내서 수정할 수 있습니다.</p>
         <textarea value={prompt} maxLength={4000} onChange={e => setPrompt(e.target.value)} placeholder="예) 수업용 타이머를 만들어 줘. 숫자를 크게 하고 시작과 초기화만 남겨 줘." aria-label="AI 요청" />
         <label className="maker-source"><input type="checkbox" checked={includeCode} onChange={e => setIncludeCode(e.target.checked)} />현재 코드 전체 포함</label>
-        {config.provider === 'demo' || !config.hasApiKey ? <button onClick={openSettings}>모델 연결 설정 열기</button> : <>
-          <p>{config.provider}에 {includeCode ? '요청과 코드 전체(탭 정보 포함 가능)를' : '요청만'} 보냅니다. 비밀 키와 개인정보를 확인하세요.</p>
+        {codexModel===undefined && (config.provider === 'demo' || !config.hasApiKey) ? <button onClick={openSettings}>모델 연결 설정 열기</button> : <>
+          <p>{codexModel===undefined?config.provider:("작업실 ChatGPT · "+(codexModel||"기본 모델"))}에 {includeCode ? '요청과 코드 전체(탭 정보 포함 가능)를' : '요청만'} 보냅니다. 비밀 키와 개인정보를 확인하세요.</p>
           <button className="primary" disabled={!prompt.trim()} onClick={() => void perform(async () => {
-            const html = await api.generate(prompt.trim(), includeCode ? draft.html : '', config.provider);
+            const html = await api.generate(prompt.trim(), includeCode ? draft.html : '', config.provider, codexModel);
             show({ name: draft.name.trim() || '새 앱', html });
             setBeforeAI(draft); setDirty(true); setIncludeCode(false); setNotice('생성한 초안입니다. 실행 결과를 확인한 뒤 저장하세요.');
           })}>{busy ? '만드는 중…' : includeCode ? '수정안 만들기' : '새 코드 생성'}</button>

@@ -1,3 +1,4 @@
+import { WorkSheets } from './WorkSheets';
 import { videoSummary } from '../shared/video';
 import {CodexWork} from './CodexWork';
 import { mergeJobProgress } from './jobProgress';
@@ -3353,7 +3354,7 @@ export const App: React.FC = () => {
           {makerTab && (
             <div hidden={!isMaker || activeTab?.incognito} style={{ position: 'absolute', inset: 0 }}>
               <React.Suspense fallback={<p>만들기 준비 중…</p>}>
-                <Maker config={llmConfig} openSettings={openKeyConnect} request={makerPrompt} onRequest={setMakerPrompt} />
+                <Maker codexModel={useCodex?codexModel:undefined} config={llmConfig} openSettings={openKeyConnect} request={makerPrompt} onRequest={setMakerPrompt} />
               </React.Suspense>
             </div>
           )}
@@ -3649,6 +3650,7 @@ export const App: React.FC = () => {
                       + 새 작업
                     </button>
                   </div>
+                  {!activeTab?.incognito && <WorkSheets model={useCodex?codexModel:undefined} urls={tabs.filter(t=>!t.incognito&&/^https?:/.test(t.url)).map(t=>t.url)}/>}
                   {bgJobs.length === 0 ? (
                     <p className="site-agent-empty">시작한 작업이 여기에 모입니다. 작업을 선택하면 이어서 요청할 수 있습니다.</p>
                   ) : (
@@ -3894,7 +3896,7 @@ export const App: React.FC = () => {
                     ? '찾을 내용을 입력하세요. 열어 둔 페이지와 웹에서 관련 자료를 찾습니다.'
                     : sideMode === 'ask'
                       ? '궁금한 점을 물어보세요. 예를 들어 “이 글에서 근거가 약한 부분은 어디야?”'
-                      : '맡길 일을 적어 주세요. 예를 들어 “열어 둔 전시 페이지에서 일정과 입장료를 비교해 줘.”'}
+                      : '자료 수집부터 비교·재계산까지 맡겨 보세요. “회의실 세 곳의 요금과 출처를 표로 정리하고, 추가 비용을 포함해 3시간 총액을 계산해 줘.”'}
                 </p>
               )}
               {sideIdeaBusy && <div className="site-chat-status"><span className="site-chat-dots" />{askProgress?.message ?? 'Swann Engine이 최적의 워크플로우를 탐색하는 중'}…</div>}
@@ -4091,7 +4093,7 @@ export const App: React.FC = () => {
               {sideMode === 'search' && !agentRunning && !activeTab?.incognito && (
                 <details className="research-tabs">
                   <summary>{researchTabs.length ? `선택한 탭 ${researchTabs.length}개만 조사 · 웹 검색 끔` : '열린 탭에서 자료 선택'}</summary>
-                  <small>최대 6개 탭의 본문 앞 5,000자씩을 선택한 모델로 보냅니다.</small>
+                  <small>최대 6개 탭에서 본문을 약 9,000자씩 보냅니다. 긴 글은 앞뒤와 질문 관련 구간을 발췌합니다.</small>
                   {researchTabs.length > 0 && <button type="button" onClick={() => setResearchTabs([])}>선택 해제</button>}
                   {tabs.filter(t => !t.incognito && /^https?:/.test(t.url)).map(t => {
                     const checked = researchTabs.some(r => r.id === t.id && r.url === t.url);
@@ -4106,6 +4108,12 @@ export const App: React.FC = () => {
                   })}
                 </details>
               )}
+              {sideMode === 'work' && !agentRunning && !activeTab?.incognito && !workFiles.length &&
+                /(?:앱|웹사이트|사이트|웹페이지|app|website).{0,36}(?:만들|제작|개발)|(?:build|create).{0,24}(?:app|website)/i.test(siteAgentGoal) && (
+                  <button type="button" className="gene-mini-btn" onClick={()=>{
+                    setMakerPrompt(siteAgentGoal.trim()); openMaker();
+                  }}>만들기에서 코드와 미리보기 열기</button>
+                )}
               {sideMode === 'work' && (workFiles.length > 0 || attachBusy) && (
                 <div className="attach-chips">
                   {workFiles.map((f, i) => (
@@ -5385,12 +5393,12 @@ export const App: React.FC = () => {
               >
                 {t(locale, 'permAllowOnce')}
               </button>
-              <button
+              {!permissionReq.oneTime && <button
                 className="pill-btn primary"
                 onClick={() => handlePermissionDecision('allow-always')}
               >
                 {t(locale, 'permAllowAlways')}
-              </button>
+              </button>}
             </div>
           </div>
         </div>

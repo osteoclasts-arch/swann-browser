@@ -1315,3 +1315,56 @@
 .research-tabs label { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 .research-tabs input { accent-color: currentColor; vertical-align: middle; margin-right: 8px; }
 .research-tabs button { background: none; border: 0; color: inherit; text-decoration: underline; cursor: pointer; }
+
+.work-sheets {
+  font-size: 12px;
+  line-height: 1.55;
+  border-block: 1px solid color-mix(in srgb, currentColor 18%, transparent);
+  padding: 8px 0;
+  overflow-wrap: anywhere;
+}
+.work-sheets summary {
+  cursor: pointer;
+  font-weight: 550;
+  padding: 5px 0;
+}
+.work-sheets details {
+  border-bottom: 1px solid color-mix(in srgb, currentColor 15%, transparent);
+  padding-bottom: 6px;
+}
+.work-sheets p {
+  margin: 5px 0;
+  white-space: pre-wrap;
+}
+.work-sheets ol {
+  max-height: 230px;
+  padding-left: 32px;
+  overflow: auto;
+}
+.work-sheets li {
+  padding: 5px 0;
+}
+.work-sheets :is(input, select, textarea, button) {
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  border-radius: 2px;
+  padding: 5px;
+  margin: 4px 0;
+  box-sizing: border-box;
+  width: 100%;
+}
+.work-sheets :is(button, input[type='number']) {
+  width: auto;
+  margin-right: 6px;
+}
+.work-sheets button:enabled {
+  cursor: pointer;
+}
+.work-sheets button:enabled:hover {
+  background: color-mix(in srgb, currentColor 8%, transparent);
+}
+.work-sheets button:disabled {
+  opacity: 0.5;
+}

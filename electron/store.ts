@@ -570,7 +570,7 @@ function getOrCreateVaultKey(): Buffer {
   return key;
 }
 
-function encryptVaultSecret(plain: string): string {
+export function encryptVaultSecret(plain: string): string {
   if (safeStorage.isEncryptionAvailable()) {
     return `safe:${safeStorage.encryptString(plain).toString('base64')}`;
   }
@@ -582,7 +582,7 @@ function encryptVaultSecret(plain: string): string {
   return Buffer.concat([iv, tag, enc]).toString('base64');
 }
 
-function decryptVaultSecret(encoded: string): string {
+export function decryptVaultSecret(encoded: string): string {
   try {
     if (encoded.startsWith('safe:')) {
       if (!safeStorage.isEncryptionAvailable()) return '';

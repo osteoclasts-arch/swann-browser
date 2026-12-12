@@ -1,9 +1,12 @@
 # Swann Browser (스완 브라우저)
 
-**Powered by Swann Engine — Self-evolving macOS agent browser connected seamlessly with Swann for iPhone.**
+**자료를 수집하고, 출처를 대조하고, 조건이 바뀌면 다시 계산하는 실무용 브라우저입니다.**
 
-> **스완 브라우저 (Swann Browser)** — 말 한마디로 브라우저 UI와 웹사이트 화면을 즉시 진화시키고, 백그라운드 자율 웹 에이전트·맥 앱 제어·아이폰 스완 원격 연동까지 물리 샌드박스와 Git 타임머신 위에서 안전하게 실행하는 로컬 우선(Local-First) 오픈소스 브라우저입니다.
-> 내부에서는 **Swann Engine**이 매 요청에 맞는 최적의 워크플로우를 탐색합니다.
+Work에서 회의실 세 곳의 요금표를 열고 이렇게 요청해 보세요.
+
+> 시간당 요금과 필수 추가 비용을 출처별로 정리해 줘. 7명이 3시간 쓸 때 총액을 계산하고, 4시간으로 늘려도 6만 원 안에 드는 곳을 표시해 줘. 수용 인원이 확인되지 않은 곳은 따로 분류해 줘.
+
+민감한 클릭과 제출, 휴대폰 전송은 건별로 승인합니다. 로그인이나 CAPTCHA 화면이 감지되면 사용자가 직접 확인하고 작업 사이트로 돌아올 때까지 최대 3분 기다립니다. 인증번호는 대화창에 입력하지 마세요. 백그라운드 이동이 실패하면 직전 방문 기록이 확인되는 경우 해당 페이지로 돌아갑니다. 이미 제출된 주문이나 전송은 되돌리지 않습니다.
 
 - Website: [swann.kr/browser](https://swann.kr/browser) · Ecosystem: [swann.kr](https://swann.kr)
 
@@ -14,8 +17,7 @@
 
 ---
 
-Every modern "AI browser" ships a fixed sidebar chatbot bolted onto Chrome.
-**Swann Browser** treats the browser itself as living, evolvable software:
+**Swann Browser** combines source comparison and cost calculations with a customizable macOS workspace.
 
 - Ask for a **project-clustered vertical tab bar** → it writes, compiles, sandboxes, and hot-mounts a live React **UI Gene** in seconds.
 - Click any distracting element on a website → it spawns a persistent **Web Gene** that rewrites that site's CSS/DOM live across visits.
@@ -25,9 +27,15 @@ Every modern "AI browser" ships a fixed sidebar chatbot bolted onto Chrome.
 
 ---
 
+## 여러 주소를 한 번에 확인하기
+
+작업실의 **세션 → 묶음 작업**에서 이름과 지시, 주소를 입력하고 **목록 미리보기**를 누릅니다. 목록을 확인한 뒤 **미시작 항목 실행**을 누릅니다. 공개 본문 찾기는 로그인 없이 화면에 나타난 문구를 찾습니다. Work는 ChatGPT 연결을 사용하며 세션별 승인과 질문을 확인해야 합니다. 호출 한도는 금액이나 토큰 수를 제한하지 않습니다.
+
+[실제 ChatGPT 비교 측정 및 시험 범위](docs/work-benchmark-2026-12-13.md)
+
 ## Work에서 ChatGPT 연결
 
-작업실의 **work → Work 모델 → ChatGPT → ChatGPT 로그인**에서 브라우저 인증을 완료하세요. ChatGPT 데스크톱 앱에 포함된 Codex CLI 또는 별도 Codex CLI가 필요합니다. 이 연결은 Work에만 적용됩니다. 기본 모델로 돌아가려면 **기본 설정**을 선택하고 Swann 전용 세션을 지우려면 **한도와 계정 → 로그아웃**을 선택하세요.
+작업실의 **work → Work 모델 → ChatGPT → ChatGPT 로그인**에서 브라우저 인증을 완료하세요. ChatGPT 데스크톱 앱에 포함된 Codex CLI 또는 별도 Codex CLI가 필요합니다. 선택한 ChatGPT 모델은 Work, 리서치, 만들기의 AI 코드 생성에도 적용됩니다. 기본 모델로 돌아가려면 **기본 설정**을 선택하고 Swann 전용 세션을 지우려면 **한도와 계정 → 로그아웃**을 선택하세요.
 
 - [Codex App Server](https://developers.openai.com/codex/app-server/)가 별도 프로필에서 인증을 관리합니다. 인증 파일이 들어 있는 `~/.emergent-browser/codex-work`를 공유하지 마세요.
 - 로그인 후 **모델**에서 Codex 기본 모델을 따르는 **자동** 또는 목록의 특정 모델을 고릅니다. 선택은 이 기기에 저장되고 계획·실행·사진 분석에 적용됩니다. 사용 중인 모델이 목록에서 빠지면 새 모델을 선택해야 합니다.
@@ -119,7 +127,7 @@ AI-generated UI and community-shared `.gene.json` bundles are treated as **untru
    ```
    All outbound network calls (`fetch`, `XMLHttpRequest`, `WebSocket`, `sendBeacon`, external images/scripts) are hard-blocked (`connect-src 'none'`).
 3. **Explicit Permission-Enforced RPC:** Sandboxed Genes talk to the browser exclusively over a structured `postMessage` RPC bridge (`src/GeneHost.tsx`), where every method (`tabs:*`, `web:*`, `ai:*`, `system:metrics`, `mcp:call`, `agent:run`) is verified against the Gene's declared `manifest.permissions`.
-4. **Level 2 Risk-Tiered Approval Gate:** High-impact operations—calling MCP tools, mutating hardware/local files, executing sensitive web-agent clicks, or importing risky Genes—pause and prompt the user with **Deny / Allow Once / Allow Always** (with revocable scope keys).
+4. **One-time approvals.** Sensitive agent clicks, form submissions, phone transfers and non-read-only MCP calls require a fresh decision. The gate checks recognized controls and tool calls. It cannot infer every side effect of arbitrary site JavaScript.
 5. **Tier 2 CSS Exfiltration Sanitizer:** Core shell theme mutations strip remote `url(...)`, `@import`, and external resource references before applying custom CSS, preventing CSS-based data leaks.
 6. **Static Security Audit + 3-Second Git Auto-Rollback:** Every imported `.gene.json` bundle passes through `auditGeneBundle` (scanning for cookie/storage access, network exfiltration, `eval`/`Function`, high-risk permissions, and URL injection patterns). Every mutation is committed to Git Time Machine—if a renderer crash occurs shortly after a mutation, the Tier 0 Watchdog automatically rolls back to the last stable snapshot (with Safe Mode always available).
 

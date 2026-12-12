@@ -90,7 +90,7 @@ module.exports = async function ({ click, wait, run }) {
             () => {
               emit({
                 method: 'item/completed',
-                params: { threadId, item: { type: 'agentMessage', text: JSON.stringify(answer) } },
+                params: { threadId, item: { type: 'agentMessage', text: text.includes('make-test-page')?'<html><body>test-page</body></html>':JSON.stringify(answer) } },
               });
               emit({ method: 'turn/completed', params: { threadId, turn: { status: 'completed' } } });
             },
@@ -175,6 +175,7 @@ module.exports = async function ({ click, wait, run }) {
     const server = require('node:http').createServer((req, res) => {
       if (req.url === '/watch') loads++;
       res.setHeader('Content-Type', 'text/html;charset=utf-8');
+      if (req.url === '/missing') {res.statusCode=404;return res.end('not found');}
       if (req.url === '/success')
         return res.end(
           `<main>예약 정보</main><button onclick="document.querySelector('main').textContent='예약번호 ABC123'">예약하기</button>`,
@@ -328,6 +329,44 @@ module.exports = async function ({ click, wait, run }) {
         assert.equal(outcome.ok, expected, JSON.stringify(outcome).slice(0, 350));
         assert.match(outcome.summary, expected ? /ABC123/ : /확인 문구/);
       }
+      const sheet = (action) => run('window.emergent.web.sheet('+JSON.stringify(action)+')');
+      const prepare = async(input) => (await sheet({op:'prepare',input}))[0];
+      const execute = async id => {
+        await sheet({op:'start',id});
+        for (let i=0;i<150;i++){
+          const row=(await sheet({op:'list'})).find(s=>s.id===id);
+          if(!row.running)return row;
+          await new Promise(resolve=>setTimeout(resolve,100));
+        }
+        throw Error('Sheet timeout');
+      };
+      const startTurns=turns;
+      const input={name:'private-test-name',instruction:'source-one',mode:'scan',urls:[url,url,other,url.replace('watch','missing')],calls:1};
+      const prepared=await prepare(input);
+      assert.equal(prepared.rows.length,3);
+      assert.ok(prepared.rows.every(r=>r.status==='pending'));
+      await click('[title="작업 세션 목록 보기"]');
+      await wait('.work-sheets details');
+      await click('.work-sheets > summary');
+      await click('.work-sheets details > summary');
+      assert.match(await run("document.querySelector('.work-sheets').innerText"),/미시작 항목 실행/);
+      await click('[title="작업 세션 목록 보기"]');
+      const scan=await execute(prepared.id);
+      assert.deepEqual(scan.rows.map(r=>r.status),['found','absent','blocked'],JSON.stringify(scan));
+      assert.equal(turns,startTurns);
+      const work=await prepare({...input,model:'second',instruction:'isolation-test 확인',mode:'work',urls:[url,other]});
+      const capped=await execute(work.id);
+      assert.equal(capped.used,1);
+      assert.deepEqual(capped.rows.map(r=>r.status),['answered','pending'],JSON.stringify(capped));
+      assert.equal(turns,startTurns+1);
+      const encrypted=require('node:fs').readFileSync(require('node:path').join(process.env.EMERGENT_HOME,'work-sheets.enc'),'utf8');
+      assert.ok(!encrypted.includes(input.name)&&!encrypted.includes(url));
+      for(const {id} of [prepared,work])await sheet({op:'remove',id});
+      assert.equal((await sheet({op:'list'})).length,0);
+      const maker=await run("window.emergent.maker.generate('make-test-page','','demo','second')");
+      assert.match(maker,/test-page/);
+      assert.equal(models.at(-1),'second');
+      console.log('PASS Work sheets, preview, public lookup, quota, saved ciphertext, deletion, Maker via ChatGPT');
       console.log('PASS positive receipt and refusal of unsupported receipt');
       console.log('PASS parallel source review, per-session stop, stale approval and changed booking');
 

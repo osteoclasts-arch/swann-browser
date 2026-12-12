@@ -18,7 +18,7 @@ export default async function verifyEngine({ webAgent, store }) {
   const find = { action: 'find', text: '가격' };
   const bad = { action: 'siteTool', toolName: 'nonexistent' };
   let calls, visits, prompts;
-  const run = async (plans, options = {}, overrides = {}, goal = '자료 확인') => {
+  const run = async (plans, options = {}, overrides = {}, goal = '자료 확인', limit = 10) => {
     calls = visits = 0;
     prompts = [];
     globalThis.fetch = async (url, init) => {
@@ -30,7 +30,7 @@ export default async function verifyEngine({ webAgent, store }) {
     };
     return webAgent.runWebAgentLoop(
       goal,
-      10,
+      limit,
       {
         listTabs: () => [],
         getActiveTab: () => null,
@@ -47,6 +47,133 @@ export default async function verifyEngine({ webAgent, store }) {
     );
   };
   try {
+    const page = (initial = 'https://fixture.invalid/work') => {
+      let url = initial;
+      const wc = {
+        isDestroyed: () => false, isLoadingMainFrame: () => false,
+        getURL: () => url, getTitle: () => 'work',
+        executeJavaScript: async () => ({ url, title:'work', textExcerpt:'자료', elements:[] }),
+        executeJavaScriptInIsolatedWorld: async (_,scripts) => scripts[0].code.includes('MAX_ELS') ? wc.executeJavaScript() : '자료',
+      };
+      return {
+        wc,
+        getActiveTab: () => ({info:{id:'test', url}, wc}),
+        navigateActive: async next => { url = next; },
+      };
+    };
+    await check('low risk cannot suppress approval', async () => {
+      for (const plan of [
+        {action:'pressKey',key:'Enter'}, {action:'pressKey',key:'Space'},
+        {action:'navigate',url:'https://fixture.invalid/checkout'},
+        {action:'mcpTool',serverId:'emergent-local',toolName:'send_to_phone',args:{note:'test'}},
+      ]) {
+        let asked = 0;
+        const r = await run([{ ...plan, risk:'low' }], {}, {
+          requestPermission: async () => { asked++; return 'deny'; },
+        });
+        assert.equal(asked,1);
+        assert.equal(visits,0);
+        assert.equal(r.ok,false);
+      }
+    });
+    await check('phone denies ambiguous consent and displays real arguments', async () => {
+      let prompt = '';
+      const r = await run([{action:'mcpTool',serverId:'emergent-computer',toolName:'computer_messages',
+        args:{action:'send',text:'fixture-message'}}], {phoneCtx:{ask:async req => {
+          prompt = req.prompt;
+          return '허용하지 않음';
+        }}});
+      assert.match(prompt,/fixture-message/);
+      assert.match(r.summary,/거부/);
+    });
+    await check('no secret request or hidden batch activation', async () => {
+      const r = await run([{action:'ask',question:'인증번호를 보내 주세요'}],{askUser:async()=>assert.fail()});
+      assert.match(r.summary,/직접 인증/);
+      await run([{action:'batch',steps:[{action:'pressKey',key:'Space'}]}]);
+      assert.equal(calls,3);
+      assert.doesNotMatch(webAgent.maskSensitiveText('OTP: 123456'),/123456/);
+      assert.ok(webAgent.requiresClickApproval({text:'전\u200b송'}));
+      assert.ok(webAgent.requiresClickApproval({text:'Continue',href:'https://fixture.invalid/pay'}));
+    });
+    await check('approval cannot carry over to a changed page', async () => {
+      const active = page();
+      let label = '결제';
+      active.wc.executeJavaScript = async () => ({
+        url:active.wc.getURL(), title:'work', textExcerpt:'자료',
+        elements:[{ref:'e1',role:'button',text:label}],
+      });
+      const r = await run([{action:'click',ref:'e1',risk:'low'}],{},{
+        ...active, requestPermission:async()=> { label = '전송'; return 'allow-once'; },
+      });
+      assert.match(r.summary,/승인 후/);
+      assert.equal(calls,1);
+    });
+    await check('cancelled CAPTCHA cleans up without model call or navigation', async () => {
+      const active = page('https://fixture.invalid/captcha');
+      let stopped = false, cleaned = 0;
+      const r = await run([done],{shouldAbort:()=>stopped},{
+        ...active, showHumanCheck:async()=> {
+          stopped = true;
+          return {wc:active.wc,done:async()=>{cleaned++; return 'https://fixture.invalid/ready';}};
+        },
+      });
+      assert.equal(r.ok,false);
+      assert.equal(cleaned,1);
+      assert.equal(calls,0);
+      assert.ok(active.wc.getURL().endsWith('/captcha'));
+    });
+    await check('auth and protected sites never reach the model', async () => {
+      for (const url of ['https://mail.google.com/', 'https://accounts.google.com/signin',
+        'https://fixture.invalid/callback?code=test&state=test']) {
+        const r = await run([done],{}, {...page(url),showHumanCheck:async()=>null});
+        assert.equal(r.ok,false);
+        assert.equal(calls,0);
+      }
+    });
+    await check('expired session hands off and resumes only on working page', async () => {
+      const active = page();
+      const helper = page('https://fixture.invalid/ready');
+      const inspect = active.wc.executeJavaScript;
+      active.wc.executeJavaScript = async () => active.wc.getURL().endsWith('/work')
+        ? {...await inspect(), textExcerpt:'Session expired SECRET'} : inspect();
+      let cleaned = 0;
+      const r = await run([done],{}, {...active,showHumanCheck: async () => ({
+        wc:helper.wc,done:async()=> { cleaned++; return helper.wc.getURL(); },
+      })});
+      assert.equal(cleaned,1);
+      assert.ok(r.ok);
+      assert.equal(calls,1);
+      assert.doesNotMatch(prompts[0],/SECRET/);
+      assert.match(prompts[0],/fixture.invalid\/ready/);
+    });
+    await check('restore the previous entry on failed background navigation', async () => {
+      const active = page();
+      let index = 0;
+      const original = active.wc.getURL();
+      active.wc.navigationHistory = {
+        getActiveIndex:()=>index, getEntryAtIndex:()=>({url:original}),
+        goToIndex:i=> { index = i; active.navigateActive(original); },
+      };
+      await run([nav, find, done],{}, {...active,navigateActive:async url=>{
+        index++;
+        await active.navigateActive(url);
+        throw Error('load failed');
+      }});
+      assert.equal(index,0);
+      assert.match(prompts[1],/이전 페이지/);
+    });
+    await check('40-step run keeps all repeated refs in compact prompts', async () => {
+      const active = page();
+      const inspect = active.wc.executeJavaScript;
+      const elements = Array.from({length:150},(_,i)=>({ref:'e'+(i+1),role:'button',text:'자료 열기'}));
+      active.wc.executeJavaScript = async () => ({...await inspect(),elements});
+      const plans = Array.from({length:39},(_,i)=>({...find,text:'자료'+i}));
+      const r = await run([...plans,done],{},active,'자료 확인',40);
+      assert.ok(r.ok);
+      assert.equal(calls,40);
+      assert.match(prompts[0],/e149,e150 button "자료 열기"/);
+      assert.equal(prompts[0].split('button "자료 열기"').length,2);
+    });
     await check('late steering invalidates action', async () => {
       const notes = [];
       const result = await run(
@@ -136,6 +263,19 @@ export default async function verifyEngine({ webAgent, store }) {
       assert.ok(r.ok);
       assert.equal(calls, 2);
       assert.match(r.summary, /real/);
+    });
+    await check('no fabricated execution from a single decision', async () => {
+      for(const summary of ['발송을 완료했습니다.', '예약했어요', 'I sent the invite.', '완료']){
+        const result=await run([{action:'done',summary}],{}, {}, '회의 예약 후 초대장 발송');
+        assert.equal(result.ok,false);
+        assert.equal(calls,1);
+      }
+    });
+    await check('a call budget also covers parser repair',async()=>{
+      let remaining=1;
+      const result=await run([{action:'bad'},done],{beforeModel(){if(!remaining--)throw Error('budget');}});
+      assert.equal(calls,1);
+      assert.equal(result.ok,false);
     });
     await check('normal completion uses one call', async () => {
       assert.ok((await run([done])).ok);

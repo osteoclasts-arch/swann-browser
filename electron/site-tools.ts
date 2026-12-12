@@ -68,7 +68,11 @@ export async function mergeReviewed(a: Record<string,unknown>, run=gh){
     throw Error('커밋 또는 병합 상태가 달라졌습니다. 재검토와 새 승인이 필요합니다.');
  await run(['pr','checks',number,'--repo',repo]);
  await run(['pr','merge',number,'--repo',repo,'--'+method,'--match-head-commit',head]);
- return await run(view);
+ const result=await run(view);
+ const after=JSON.parse(result);
+ if(after.state!=='MERGED'||after.headRefOid!==head)
+    throw Error('병합 요청 이후 동일 커밋의 병합 완료를 확인하지 못했습니다. 다시 실행하지 마세요.');
+ return result;
 }
 
 export const SITE_TOOLS: SiteTool[] = [

@@ -1,3 +1,6 @@
+import { AUTH_FIELDS } from './execution';
+import { prepareSheet, recoverSheet, runSheet, scanText } from './work-sheet';
+import type { WorkSheet, SheetAction } from '../shared/types';
 import { readResearchTab, type ResearchTab } from './research-tabs';
 import { silenceAgent, readCaptions } from './media';
 import { videoSummary } from '../shared/video';
@@ -18,6 +21,7 @@ import {
   commitSnapshot,
   detectEmergentHabits,
   dismissHabitSuggestion,
+  encryptVaultSecret, decryptVaultSecret,
   EMERGENT_HOME,
   ensureStorageInitialized,
   evaluateWatchdogCrash,
@@ -74,7 +78,7 @@ import {
   startKantBridge,
   stopPowerAssertions,
 } from './kant-bridge';
-import { startAgentApi, getCliPermissionLevel, setCliPermissionLevel } from './agent-api';
+import { startAgentApi } from './agent-api';
 import { draftAsMe, teach, editLine, personaStatus } from './persona';
 import {
   captureDesktopPreviewBase64,
@@ -120,6 +124,7 @@ import {
   detectGoogleAuthNotice,
   inspectWebContents,
   isSensitiveDomain,
+  isHumanCheckPage,
   maskSensitiveText,
   pickDomElementOnWebContents,
   resolveGoogleCompatRetryUrl,
@@ -839,13 +844,14 @@ function requestUserPermission(
   const id = `perm-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
   return new Promise((resolve) => {
     pendingPermissions.set(id, (decision) => {
-      if (decision === 'allow-always' && !opts?.oneTime) {
+      if (decision !== 'allow-once' && (opts?.oneTime || decision !== 'allow-always')) return resolve('deny');
+      if (decision === 'allow-always') {
         alwaysAllowedScopes.add(req.scopeKey);
         savePersistedPermissions();
       }
       resolve(decision);
     });
-    mainWindow?.webContents.send('permission:request', { ...req, id } satisfies PermissionRequest);
+    mainWindow?.webContents.send('permission:request', { ...req, id, oneTime: opts?.oneTime } satisfies PermissionRequest);
   });
 }
 
@@ -2121,13 +2127,6 @@ function installApplicationMenu() {
                   });
                 },
               },
-              {
-                label: '터미널 에이전트(swann CLI) 권한',
-                submenu: [
-                  { label: '민감한 동작마다 묻기', type: 'radio' as const, checked: getCliPermissionLevel() === 'ask', click: () => setCliPermissionLevel('ask') },
-                  { label: '모두 허용 (벤치마크용, 앱을 끄면 꺼짐)', type: 'radio' as const, checked: getCliPermissionLevel() === 'allow-all', click: () => setCliPermissionLevel('allow-all') },
-                ],
-              },
               { type: 'separator' as const },
               { role: 'hide' as const },
               { role: 'hideOthers' as const },
@@ -2808,7 +2807,7 @@ function registerIpcHandlers() {
   });
   handleTrusted('maker:list', () => listProjects());
   handleTrusted('maker:save', (_e, draft: Draft, id: string | null, revision: number) => saveProject(draft, id, revision));
-  handleTrusted('maker:generate', (_e, prompt: string, html: string, provider: string) => generatePage(prompt, html, provider));
+  handleTrusted('maker:generate', (_e, prompt: string, html: string, provider: string, codexModel?:string) => generatePage(prompt, html, provider, codexModel));
   handleTrusted('maker:test', (_e, draft: Draft) => testPage(mainWindow!, draft));
   handleTrusted('maker:export', (_e, draft: Draft) => exportPage(mainWindow!, draft));
 
@@ -3325,7 +3324,7 @@ function registerIpcHandlers() {
           options: ['허용', '거부'],
           ttlSeconds: 180,
         });
-        return ans.includes('허용') ? 'allow-once' : 'deny';
+        return ans.trim() === '허용' ? 'allow-once' : 'deny';
       } catch {
         return 'deny';
       }
@@ -3346,7 +3345,9 @@ function registerIpcHandlers() {
     });
   };
 
+  let publicChecks=0;
   const releaseHostIfIdle = () => {
+    if(publicChecks)return;
     // 숨은 창이 남아 있으면 window-all-closed가 안 불려 앱이 안 끝나므로, 돌고 있는 작업이 없으면 닫는다
     if ([...backgroundJobs.values()].some((e) => e.view)) return;
     if (agentHostWin && !agentHostWin.isDestroyed()) agentHostWin.destroy();
@@ -3543,7 +3544,7 @@ function registerIpcHandlers() {
     return map.find(([k]) => compact.includes(k))?.[1] || null;
   };
 
-  const createAgentView = () => {
+  const createAgentView = (partition?:string) => {
     if (!agentHostWin || agentHostWin.isDestroyed()) {
       agentHostWin = new BrowserWindow({ show: false, width: 1280, height: 800, skipTaskbar: true });
     }
@@ -3553,6 +3554,7 @@ function registerIpcHandlers() {
         contextIsolation: true,
         backgroundThrottling: false,
         spellcheck: false,
+        ...(partition ? {partition} : {}),
         offscreen: true,
         autoplayPolicy: 'user-gesture-required',
       },
@@ -3577,7 +3579,8 @@ function registerIpcHandlers() {
     isPanel?: boolean,
     threadId?: string,
     codex?:CodexChoice,
-    sources?: ResearchTab[]
+    sources?: ResearchTab[],
+    beforeModel?:()=>void
   ): { job: BackgroundAgentJob; done: Promise<WebAgentResult> } => {
     const id = `bg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
     const capturedPhoneCtx = jobContext.getStore();
@@ -3602,21 +3605,22 @@ function registerIpcHandlers() {
         .replace(/^\[맥 (?:앱 실행|파일 찾기|폴더 목록|파일 보내기|파일 읽기)\]\s*/i, '')
         .replace(/\n\n\[(?:사용자가 확정한 작업 계획|암호화 보관함 로그인 정보|로그인·인증·선택 진행 규칙|범용 맥 컨트롤 규칙|아이폰 첨부 파일 다운로드 완료)[\s\S]*$/i, '')
         .trim() || goal;
+    const jobUrl = (url = '') => isSensitiveDomain(url, getBlockedDomains()) ? '' : url;
     const selected = sources?.length ? sources : undefined;
     const video = !selected && !isMacControl && videoSummary(goal, resolvedStart);
     const initStep: WebAgentStep = {
       step: 0,
       thought: selected ? '선택한 탭의 본문을 함께 읽는 중' : video ? '재생을 건드리지 않고 자막 확인 중' : isMacControl ? '맥 화면·앱 상태를 확인하는 중...' : '백그라운드 페이지 불러오는 중...',
       action: isMacControl || selected || video ? 'inspect' : 'navigate',
-      detail: selected ? selected.length + '개 탭' : isMacControl ? displayGoal : resolvedStart,
+      detail: selected ? selected.length + '개 탭' : isMacControl ? displayGoal : jobUrl(resolvedStart),
       status: 'running',
     };
     const job: BackgroundAgentJob = {
       id,
       ...(threadId ? { threadId } : {}),
       goal: displayGoal,
-      startUrl: selected?.[0].url || resolvedStart,
-      currentUrl: selected?.[0].url || resolvedStart,
+      startUrl: jobUrl(selected?.[0].url || resolvedStart),
+      currentUrl: jobUrl(selected?.[0].url || resolvedStart),
       mode: 'background',
       isPanel: Boolean(isPanel),
       status: 'running',
@@ -3659,7 +3663,7 @@ function registerIpcHandlers() {
         const pages = selected && await Promise.all(selected.map(async ({id, url}) => {
           const tab = tabs.get(id);
           if (!tab?.view || tab.info.incognito || !/^https?:/.test(url) || isSensitiveDomain(url, getBlockedDomains())) return null;
-          return readResearchTab(tab.view.webContents, url);
+          return readResearchTab(tab.view.webContents, url, goal.split('요청: ').at(-1));
         }));
         const captions = video && source && !source.isDestroyed() && source.getURL() === resolvedStart
           ? await readCaptions(source, false) : '';
@@ -3704,8 +3708,9 @@ function registerIpcHandlers() {
                 wc: view.webContents,
                 done: async () => {
                   const solvedUrl = view.webContents.isDestroyed() ? '' : view.webContents.getURL();
-                  closeTab(helper.id);
-                  if (tabs.has(prevActive)) {
+                  const restore = activeTabId === helper.id;
+                  if (tabs.has(helper.id)) closeTab(helper.id);
+                  if (restore && tabs.has(prevActive)) {
                     activeTabId = prevActive;
                     syncActiveView();
                     scheduleBroadcastTabs(true);
@@ -3717,14 +3722,17 @@ function registerIpcHandlers() {
           },
           (step) => {
             if (entry.cancelled) return;
-            job.currentUrl = liveContents()?.getURL() || job.currentUrl;
+            job.currentUrl = jobUrl(liveContents()?.getURL() || job.currentUrl);
             job.steps = [...job.steps.filter((s) => s.step !== 0 && s.step !== step.step), step];
             if (!isPanel || activePanelSessionId === id) onStep?.(step);
             mainWindow?.webContents.send('web:jobProgress', { id, currentUrl: job.currentUrl, step });
           },
           {
             shouldAbort: () => entry.cancelled,
+            workOrigin: /^https?:\/\//i.test(resolvedStart) && !isSensitiveDomain(resolvedStart,getBlockedDomains())
+              ? new URL(resolvedStart).origin : undefined,
             pages,
+            beforeModel,
             videoSource: video ? { captions, url: resolvedStart } : undefined,
             history,
             takeSteer: () => entry.steerQueue.splice(0),
@@ -3739,7 +3747,7 @@ function registerIpcHandlers() {
           ? await jobContext.run(capturedPhoneCtx, executeLoop)
           : await executeLoop();
 
-        job.currentUrl = liveContents()?.getURL() || job.currentUrl;
+        job.currentUrl = jobUrl(liveContents()?.getURL() || job.currentUrl);
         if (!entry.cancelled) {
           job.status = res.ok ? 'done' : 'error';
           job.summary = res.summary || res.error;
@@ -3778,7 +3786,169 @@ function registerIpcHandlers() {
     return { job, done };
   };
 
-  // 사이트 채팅 패널의 백그라운드 실행: 결과를 기다려 돌려주고, 단계는 현재 페이지 모드와 같은 채널로 보낸다
+  // Only explicitly prepared sheets persist. Never archive ordinary sessions or screenshots here.
+  const sheetFile = path.join(EMERGENT_HOME, 'work-sheets.enc');
+  let sheets: WorkSheet[] | undefined;
+  let batch: { id: string; stop: boolean; job?: string } | undefined;
+  const persistSheets = () => {
+    if (sheets) writeFileAtomic(sheetFile, encryptVaultSecret(JSON.stringify(sheets)), 0o600);
+  };
+  handleTrusted('web:sheet', (_e, action: SheetAction) => {
+    if (tabs.get(activeTabId)?.info.incognito) throw Error('일반 창에서 사용하세요.');
+    if (!sheets) {
+      const plain = fs.existsSync(sheetFile) ? decryptVaultSecret(fs.readFileSync(sheetFile, 'utf8')) : '[]';
+      if (!plain) throw Error('작업 기록을 열 수 없습니다. 기존 파일을 유지했습니다.');
+      sheets = JSON.parse(plain) as WorkSheet[];
+      sheets.forEach(recoverSheet);
+    }
+    if (action.op === 'list') return sheets;
+    if (action.op === 'prepare') {
+      if (sheets.length >= 10) throw Error('저장한 묶음이 10개입니다. 사용하지 않는 묶음을 지워주세요.');
+      const sheet = prepareSheet(action.input);
+      if (sheet.rows.some((row) => isSensitiveDomain(row.url, getBlockedDomains())))
+        throw Error('보호된 주소를 제외하세요.');
+      sheets.unshift(sheet);
+      try {
+        persistSheets();
+      } catch (e) {
+        sheets.shift();
+        throw e;
+      }
+      return sheets;
+    }
+    const sheet = sheets.find((s) => s.id === action.id);
+    if (!sheet) throw Error('작업을 찾지 못했습니다.');
+    if (action.op === 'pause') {
+      if (batch?.id === sheet.id) {
+        batch.stop = true;
+        if (batch.job) cancelBackgroundJob(batch.job);
+      }
+      return sheets;
+    }
+    if (sheet.running) throw Error('진행 중인 작업입니다.');
+    if (action.op === 'remove') {
+      sheets = sheets.filter((s) => s !== sheet);
+      persistSheets();
+    } else if (action.op === 'extend') {
+      if (sheet.mode !== 'work' || sheet.used < sheet.calls || !sheet.rows.some((r) => r.status === 'pending'))
+        throw Error('한도를 소진한 묶음에서만 추가하세요.');
+      sheet.calls += 15;
+      persistSheets();
+    } else if (action.op === 'verify') {
+      const row = sheet.rows[action.index];
+      if (!Number.isInteger(action.index) || !row || !['review', 'answered', 'blocked'].includes(row.status))
+        throw Error('확인할 항목이 없습니다.');
+      row.status = 'verified';
+      row.updated = new Date().toISOString();
+      persistSheets();
+    } else if (action.op === 'start') {
+      if (batch) throw Error('다른 묶음이 진행 중입니다.');
+      if (sheet.mode === 'work' && sheet.model === undefined) throw Error('작업실에서 ChatGPT를 선택하세요.');
+      const run: { id: string; stop: boolean; job?: string } = { id: sheet.id, stop: false };
+      batch = run;
+      const partition = 'audit-' + crypto.randomUUID();
+      if (sheet.mode === 'scan') {
+        const isolated = session.fromPartition(partition, { cache: false });
+        isolated.setPermissionRequestHandler((_wc, _perm, callback) => callback(false));
+        isolated.setPermissionCheckHandler(() => false);
+        isolated.on('will-download', (event) => event.preventDefault());
+      }
+      let lastWrite = 0;
+      const save = () => {
+        // Read-only rows are safe to fetch again. Persist every Work dispatch before it runs.
+        if (sheet.mode === 'scan' && sheet.running && Date.now() - lastWrite < 1000) return;
+        lastWrite = Date.now();
+        try {
+          persistSheets();
+        } catch (e) {
+          run.stop = true;
+          throw e;
+        }
+      };
+      void runSheet(
+        sheet,
+        save,
+        async (url, beforeModel) => {
+          if (isSensitiveDomain(url, getBlockedDomains())) return { status: 'blocked', note: '보호된 주소' };
+          if (sheet.mode === 'work') {
+            const task = startBackgroundJob(
+              sheet.instruction,
+              url,
+              15,
+              undefined,
+              undefined,
+              false,
+              undefined,
+              { model: sheet.model! },
+              undefined,
+              beforeModel,
+            );
+            run.job = task.job.id;
+            const result = await task.done;
+            run.job = undefined;
+            return {
+              status: result.ok ? 'answered' : 'review',
+              note: maskSensitiveText(result.summary || result.error || '세션을 확인하세요.'),
+            };
+          }
+          // Public checks have no account cookies and never run an agent or submit a form.
+          const view = createAgentView(partition);
+          publicChecks++;
+          const wc = view.webContents;
+          const timer = setTimeout(() => {
+            if (!wc.isDestroyed()) wc.close();
+          }, 15000);
+          try {
+            const origin = new URL(url).origin;
+            wc.on('will-redirect', (event, dest) => {
+              if (new URL(dest).origin !== origin) event.preventDefault();
+            });
+            let status = 0;
+            wc.on('did-navigate', (_e, _url, code) => {
+              status = code;
+            });
+            await wc.loadURL(url);
+            if (
+              !status ||
+              status >= 400 ||
+              new URL(wc.getURL()).origin !== origin ||
+              isSensitiveDomain(wc.getURL(), getBlockedDomains())
+            )
+              return { status: 'blocked', note: '접근 또는 이동 제한 · HTTP ' + status };
+            const text = await wc.executeJavaScriptInIsolatedWorld(322, [
+              { code: `(${AUTH_FIELDS}) ? null : document.body.innerText.slice(0, 1000001)` },
+            ]);
+            if (typeof text !== 'string') return { status: 'blocked', note: '인증이 필요한 페이지' };
+            if (
+              wc.isDestroyed() ||
+              wc.getURL() !== url ||
+              isHumanCheckPage(url, wc.getTitle(), text) ||
+              /로그인(이 필요|해 주세요)|sign in to continue/i.test(text) ||
+              text.length > 1000000
+            )
+              return { status: 'blocked', note: '주소 변경, 로그인, 사람 확인 또는 본문 길이 제한' };
+            const result = scanText(text, sheet.instruction);
+            return { ...result, note: maskSensitiveText(result.note) };
+          } catch {
+            return { status: 'blocked', note: '페이지 읽기 실패 또는 15초 초과' };
+          } finally {
+            clearTimeout(timer);
+            if (!wc.isDestroyed()) wc.close();
+            publicChecks--;
+            releaseHostIfIdle();
+          }
+        },
+        () => run.stop,
+      )
+        .catch(() => {
+          sheet.reason = '저장 실패 · 실행을 중지했습니다.';
+        })
+        .finally(() => {
+          batch = undefined;
+        });
+    }
+    return sheets;
+  });
   handleTrusted('web:runAgentBackground', async (_e, goal: string, maxSteps: number = 8, history?: string,codex?:CodexChoice, sources?: ResearchTab[]) => {
     if (sources && (!Array.isArray(sources) || sources.length > 6 || !goal.startsWith('[검색 모드]')))
       return { ok: false, summary: '리서치에서 최대 6개 탭을 선택하세요.', steps: [] };
@@ -4085,7 +4255,7 @@ function registerIpcHandlers() {
           description: `${serverId} 서버의 "${toolName}" 도구를 실행하려 합니다.`,
           details: JSON.stringify(args, null, 2),
           scopeKey: `mcp:${serverId}:${toolName}:${argsHash}`,
-        });
+        }, {oneTime:true});
         if (decision === 'deny') {
           return { ok: false, error: '사용자가 MCP 도구 실행을 거부했습니다.' };
         }
@@ -4095,7 +4265,7 @@ function registerIpcHandlers() {
   );
 
   // --- Phase 2 + Sprint A: Permission Gate Response & Revoke ---
-  ipcMain.handle('permission:respond', (_e, id: string, decision: PermissionDecision) => {
+  handleTrusted('permission:respond', (_e, id: string, decision: PermissionDecision) => {
     const resolver = pendingPermissions.get(id);
     if (resolver) {
       pendingPermissions.delete(id);

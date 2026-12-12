@@ -393,6 +393,24 @@ async function check(win, restored) {
   await click('.wallNote .wayRow:nth-of-type(2)');
   await wait('.site-agent');
   await shot('Work');
+  const panelWidth = () => run("document.querySelector('.site-agent').offsetWidth");
+  const initialWidth = await panelWidth();
+  const { x, y } = await run(`(() => {
+    const rect = document.querySelector('.agent-resizer').getBoundingClientRect();
+    return { x: Math.round(rect.left + 3), y: Math.round(rect.top + 50) };
+  })()`);
+  win.webContents.sendInputEvent({ type: 'mouseDown', x, y, button: 'left', clickCount: 1 });
+  win.webContents.sendInputEvent({ type: 'mouseMove', x: x - 80, y, modifiers: ['leftButtonDown'] });
+  await delay(100);
+  win.webContents.sendInputEvent({ type: 'mouseUp', x: x - 80, y, button: 'left', clickCount: 1 });
+  assert.equal(await panelWidth(), initialWidth + 80);
+  await click('.sw-task');
+  await click('.sw-task');
+  assert.equal(await panelWidth(), initialWidth + 80);
+  await run(`document.querySelector('.agent-resizer').dispatchEvent(new KeyboardEvent('keydown', {key:'ArrowRight', bubbles:true}))`);
+  await delay(80);
+  assert.equal(await panelWidth(), initialWidth + 64);
+  console.log('PASS Agent Studio drag, reopen and keyboard resize');
   await click('.sw-task');
   await click('.wallTone');
   await click('.guideLink');

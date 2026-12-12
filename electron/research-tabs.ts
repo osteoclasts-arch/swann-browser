@@ -1,9 +1,30 @@
+import { AUTH_FIELDS, authPage } from './execution';
 import type { WebContents } from 'electron';
 
 export type ResearchTab = { id: string; url: string };
-type Source = { url: string; text: string };
+type Source = { url: string; text: string; excerpt?: boolean };
 
-export async function readResearchTab(wc: WebContents, url: string): Promise<Source | null> {
+export function selectPassages(text: string, request: string) {
+  if (text.length <= 9000) return text;
+  const terms = [...new Set(request.toLowerCase().match(/[a-z0-9가-힣]{2,}/g))].slice(0, 24);
+  const blocks = Array.from({ length: Math.ceil(text.length / 1500) }, (_, i) => {
+    const part = text.slice(i * 1500, i * 1500 + 1500).toLowerCase();
+    return { i, score: terms.filter((t) => part.includes(t)).length };
+  });
+  const middle = blocks
+    .slice(1, -1)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 4);
+  const indices = [0, ...middle.map((b) => b.i).sort((a, b) => a - b), blocks.length - 1];
+  return indices
+    .map(
+      (i, n) =>
+        (n && indices[n - 1] + 1 !== i ? '\n[…발췌 간격…]\n' : '') + text.slice(i * 1500, (i + 1) * 1500),
+    )
+    .join('');
+}
+
+export async function readResearchTab(wc: WebContents, url: string, request = ''): Promise<Source | null> {
   for (let i = 0; i < 40 && !wc.isDestroyed() && wc.isLoadingMainFrame(); i++) {
     await new Promise((resolve) => setTimeout(resolve, 50));
   }
@@ -13,7 +34,11 @@ export async function readResearchTab(wc: WebContents, url: string): Promise<Sou
     const text = await Promise.race([
       wc.executeJavaScriptInIsolatedWorld(322, [
         {
-          code: "(document.querySelector('article, main, [role=main]') || document.body).innerText.trim().slice(0, 5000)",
+          code: `(() => {
+            if (${AUTH_FIELDS}) return null;
+            const t=(document.querySelector('article, main, [role=main]') || document.body).innerText.trim();
+            return t.length <= 240000 ? t : t.slice(0,120000)+'\\n[…발췌 간격…]\\n'+t.slice(-120000);
+          })()`,
         },
       ]),
       new Promise<null>((resolve) => {
@@ -21,7 +46,9 @@ export async function readResearchTab(wc: WebContents, url: string): Promise<Sou
       }),
     ]);
     const { origin, pathname } = new URL(url);
-    return text && !wc.isDestroyed() && wc.getURL() === url ? { url: origin + pathname, text } : null;
+    return text && !authPage(url, text) && !wc.isDestroyed() && wc.getURL() === url
+      ? { url: origin + pathname, text: selectPassages(text, request), excerpt: text.length > 9000 }
+      : null;
   } catch {
     return null;
   } finally {
@@ -34,7 +61,13 @@ function parse(raw: string) {
 }
 
 function literal(text: string, quote: unknown): quote is string {
-  return typeof quote === 'string' && Boolean(quote.trim()) && quote.length <= 240 && text.includes(quote);
+  return (
+    typeof quote === 'string' &&
+    Boolean(quote.trim()) &&
+    quote.length <= 240 &&
+    !quote.includes('…발췌 간격…') &&
+    text.split('\n[…발췌 간격…]\n').some((part) => part.includes(quote))
+  );
 }
 
 function checkedReport(answer: string, sources: Source[]) {
@@ -53,7 +86,11 @@ function checkedReport(answer: string, sources: Source[]) {
       throw Error(`[${i + 1}] 원문과 일치하는 인용 또는 본문의 출처 번호가 없습니다.`);
     return `[${i + 1}] ${url}\n“${quote}”`;
   });
-  return data.summary + '\n\n원문 대조\n' + notes.join('\n');
+  const limited = sources.flatMap((s, i) => (s.excerpt ? ['[' + (i + 1) + ']'] : []));
+  const note = limited.length
+    ? '\n\n' + limited.join(' ') + ' 긴 자료는 앞뒤와 질문 관련 구간을 발췌했습니다.'
+    : '';
+  return data.summary + note + '\n\n원문 대조\n' + notes.join('\n');
 }
 
 export async function researchTabs(
@@ -121,4 +158,51 @@ export async function researchTabs(
     }
   }
   throw Error('원문 대조 미완료 · ' + correction);
+}
+
+// Inert HTML only. Never send cookies or follow redirects to fetch related pages.
+async function fetchDocument(url: string) {
+  try {
+    const response = await fetch(url, {
+      credentials: 'omit',
+      redirect: 'error',
+      mode: 'same-origin',
+      referrerPolicy: 'no-referrer',
+      signal: AbortSignal.timeout(6000),
+    });
+    if (!response.ok || !response.headers.get('content-type')?.includes('text/html') || !response.body)
+      return '';
+    const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+    let html = '';
+    while (true) {
+      const next = await reader.read();
+      if (next.done) break;
+      html += next.value;
+      if (html.length > 1000000) {
+        await reader.cancel();
+        return '';
+      }
+    }
+    const template = document.createElement('template');
+    template.innerHTML = html;
+    const root = template.content;
+    root
+      .querySelectorAll('script,style,template,noscript,head,title,iframe,[hidden]')
+      .forEach((el) => el.remove());
+    root.querySelectorAll('br,td,th,p,li,div,tr,section,h1,h2,h3').forEach((el) => el.after('\n'));
+    return (root.querySelector('article,main,[role=main]') || root).textContent?.trim().slice(0, 60000) || '';
+  } catch {
+    return '';
+  }
+}
+
+export async function linkedPages(wc: WebContents, urls: string[], request: string) {
+  const start = wc.getURL();
+  const pages = (await wc.executeJavaScriptInIsolatedWorld(323, [
+    {
+      code: 'Promise.all(' + JSON.stringify(urls) + '.map(' + fetchDocument.toString() + '))',
+    },
+  ])) as string[];
+  if (wc.isDestroyed() || wc.getURL() !== start) throw Error('원래 탭이 변경되었습니다.');
+  return pages.map((t, i) => ({ url: urls[i], text: selectPassages(t, request), excerpt: t.length > 9000 }));
 }
