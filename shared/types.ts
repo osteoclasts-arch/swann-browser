@@ -734,7 +734,7 @@ export interface EmergentBridge {
     cancelBackgroundAgent: (jobId: string) => Promise<void>;
     deleteBackgroundAgent: (jobId: string) => Promise<void>;
     replySession: (jobId: string, reply: string) => Promise<{ ok: boolean; mode?: 'answered' | 'steered' | 'followup'; error?: string }>;
-    approveSession: (jobId: string, approved: boolean) => Promise<{ ok: boolean }>;
+    approveSession: (jobId: string, approved: boolean, approvalId: string) => Promise<{ ok: boolean }>;
     getSelection: () => Promise<PageSelectionEvent | null>;
     querySelectorText: (selector: string) => Promise<string[]>;
     highlightText: (text: string) => Promise<number>;

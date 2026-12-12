@@ -958,6 +958,7 @@ console.log('✓ 23. Click cancellation, one dispatch, navigation, overlap and c
 console.log('✓ 24. Session progress replaces one step and preserves other jobs');
 
 await (await import('./verify-workbench.mjs')).default({store,webAgent,tmpHome,require});
+await (await import("./verify-engine.mjs")).default({store,webAgent});
 console.log('ALL EMERGENT v0.3.0 LAUNCH CHECKS PASSED!');
 } finally {
   fs.rmSync(tmpHome, { recursive: true, force: true });

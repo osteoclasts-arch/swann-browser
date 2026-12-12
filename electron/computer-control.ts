@@ -93,16 +93,17 @@ export function setComputerMode(on: boolean): void {
 export type ScreenRegion = { x: number; y: number; width: number; height: number };
 export type ScreenShot = { base64: string; width: number; height: number; region: ScreenRegion };
 let globalScreenOverride: ScreenShot | null = null;
+export const agentScreen = new AsyncLocalStorage<object>();
 const jobScreens = new WeakMap<object, ScreenShot | null>();
 let lastScreenBase64: string | null = null;
 
 function getScreenOverride(): ScreenShot | null {
-  const ctx = jobContext.getStore();
+  const ctx = agentScreen.getStore() ?? jobContext.getStore();
   return ctx ? (jobScreens.get(ctx) ?? null) : globalScreenOverride;
 }
 
 function setScreenOverride(shot: ScreenShot | null): void {
-  const ctx = jobContext.getStore();
+  const ctx = agentScreen.getStore() ?? jobContext.getStore();
   if (ctx) jobScreens.set(ctx, shot);
   else globalScreenOverride = shot;
 }

@@ -431,7 +431,7 @@ export const App: React.FC = () => {
             type="button"
             className="btn ghost"
             style={{ height: 28, padding: '0 12px', fontSize: 12 }}
-            onClick={() => window.emergent.web.approveSession(job.id, false)}
+            onClick={() => window.emergent.web.approveSession(job.id, false, job.pendingApproval!.id)}
           >
             취소
           </button>
@@ -439,7 +439,7 @@ export const App: React.FC = () => {
             type="button"
             className="btn"
             style={{ height: 28, padding: '0 14px', fontSize: 12 }}
-            onClick={() => window.emergent.web.approveSession(job.id, true)}
+            onClick={() => window.emergent.web.approveSession(job.id, true, job.pendingApproval!.id)}
           >
             확인 ⌘↵
           </button>
@@ -1696,7 +1696,8 @@ export const App: React.FC = () => {
     if (!goal) return;
     if (agentRunning) {
       const res = await window.emergent.web.steerAgent(goal);
-      if (res?.mode !== 'answered') {
+      if (!res?.ok) { showToast('실행 준비 중입니다. 지시를 다시 보내 주세요.'); return; }
+      if (res.mode !== 'answered') {
         setSteerSent((p) => [...p, goal]);
       }
       setSiteAgentGoal('');
@@ -1898,7 +1899,8 @@ export const App: React.FC = () => {
     ++siteRun.current;
     if (activeAgentSourceRef.current === 'site') {
       activeAgentSourceRef.current = null;
-      void window.emergent.web.stopAgent();
+      if (activePanelJob) void window.emergent.web.cancelBackgroundAgent(activePanelJob.id);
+      else void window.emergent.web.stopAgent();
     }
     setAgentRunning(false);
     setSideIdeaBusy(false);
@@ -4170,9 +4172,9 @@ export const App: React.FC = () => {
                     📎 첨부
                   </button>
                 )}
-                {sideMode !== 'ask' && !agentRunning && !researchTabs.length && (
+                {sideMode !== 'ask' && !agentRunning && researchTabs.length !== 1 && (
                   <label className="work-step-limit" title="이번 작업에만 최대 40단계 허용 · 모델 사용량이 늘 수 있습니다">
-                    <input type="checkbox" checked={longTask} onChange={e=>setLongTask(e.target.checked)} /> {sideMode === 'search' ? '심층 조사 · 최대 40단계' : '최대 40단계'}
+                    <input type="checkbox" checked={longTask} onChange={e=>setLongTask(e.target.checked)} /> {researchTabs.length > 1 ? '자료별 병렬 조사 · 모델 사용량 증가' : sideMode === 'search' ? '심층 조사 · 최대 40단계' : '최대 40단계'}
                   </label>
                 )}
                 <button type="submit" className="btn site-submit-btn" disabled={attachBusy || !siteAgentGoal.trim() || (sideMode!=='ask' && useCodex && !codexReady && !agentRunning)}>
@@ -4900,7 +4902,7 @@ export const App: React.FC = () => {
                     className="pill-btn danger"
                     onClick={() => {
                       if (activeVibeJob) void window.emergent.web.cancelBackgroundAgent(activeVibeJob.id);
-                      void window.emergent.web.stopAgent();
+                      else void window.emergent.web.stopAgent();
                     }}
                   >
                     {t(locale, 'stop')}

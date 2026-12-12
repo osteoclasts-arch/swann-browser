@@ -124,7 +124,6 @@ import {
   pickDomElementOnWebContents,
   resolveGoogleCompatRetryUrl,
   runWebAgentLoop,
-  stopWebAgent,
   trackGoogleAuthEntry,
   trackGoogleSiteUrl,
   urlMatchesPatterns,
@@ -3096,9 +3095,6 @@ function registerIpcHandlers() {
     if (wc && !wc.isDestroyed()) wc.stopFindInPage('clearSelection');
   });
 
-  // 현재 페이지 대행: 사용자가 보는 탭을 직접 조작한다(조작 위치 표시, 사용자가 직접 입력하면 중단)
-  const steerQueue: string[] = [];
-  const takeSteer = () => steerQueue.splice(0);
   ipcMain.handle('kant:link', () => pairWithQR());
   ipcMain.handle('kant:getPower', async () => ({
     preventSleep: isPreventSleep(),
@@ -3206,7 +3202,6 @@ function registerIpcHandlers() {
     }
   >();
   let agentHostWin: BrowserWindow | null = null;
-  let panelBgJobId: string | null = null;
   let activePanelSessionId: string | null = null;
 
   const pruneBackgroundJobs = () => {
@@ -3291,16 +3286,14 @@ function registerIpcHandlers() {
   ipcMain.handle('web:steer', (_e, text: string) => {
     const clean = typeof text === 'string' ? text.trim().slice(0, 1200) : '';
     if (!clean) return { ok: false };
-    const activeId = activePanelSessionId || panelBgJobId;
-    const entry = activeId ? backgroundJobs.get(activeId) : undefined;
+    const entry = activePanelSessionId ? backgroundJobs.get(activePanelSessionId) : undefined;
     if (entry) return deliverSessionInput(entry, clean);
-    steerQueue.push(clean.slice(0, 800));
-    return { ok: true, mode: 'steered' as const };
+    return { ok: false };
   });
 
   const makeSessionAskUser = (jobId: string) => (question: string): Promise<string> => {
     const entry = backgroundJobs.get(jobId);
-    if (!entry) return Promise.reject(new Error('세션을 찾을 수 없습니다.'));
+    if (!entry || entry.cancelled) return Promise.reject(new Error('세션을 찾을 수 없습니다.'));
     entry.job.status = 'waiting_input';
     entry.job.pendingQuestion = question;
     entry.job.messages = [
@@ -3338,10 +3331,10 @@ function registerIpcHandlers() {
       }
     }
     const entry = backgroundJobs.get(jobId);
-    if (!entry) return requestUserPermission(req,{oneTime:req.category === "web-action"});
+    if (!entry || entry.cancelled) return 'deny';
     entry.job.status = 'waiting_approval';
     entry.job.pendingApproval = {
-      id: `apr-${Date.now().toString(36)}`,
+      id: crypto.randomUUID(),
       title: req.title,
       description: req.description,
       screenshot: req.screenshot,
@@ -3409,7 +3402,6 @@ function registerIpcHandlers() {
   };
 
   handleTrusted('web:runAgent', async (_e, goal: string, maxSteps: number = 8, history?: string,codex?:CodexChoice) => {
-    steerQueue.length = 0;
     const id = `fg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
     const active = tabs.get(activeTabId);
     const startUrl = active?.info.url || 'emergent://newtab';
@@ -3462,10 +3454,11 @@ function registerIpcHandlers() {
           requestPermission: makeSessionRequestPermission(id),
         },
         (step) => {
+          if (entry.cancelled) return;
           const cur = tabs.get(activeTabId);
           if (cur) job.currentUrl = cur.info.url;
           job.steps = [...job.steps.filter((s) => s.step !== step.step), step];
-          mainWindow?.webContents.send('web:agentStep', step);
+          if (activePanelSessionId === id) mainWindow?.webContents.send('web:agentStep', step);
           mainWindow?.webContents.send('web:jobProgress', { id, currentUrl: job.currentUrl, step });
         },
         {
@@ -3473,11 +3466,7 @@ function registerIpcHandlers() {
           codex,
           shouldAbort: () => entry.cancelled,
           history,
-          takeSteer: () => {
-            const fromGlobal = takeSteer();
-            const fromEntry = entry.steerQueue.splice(0, entry.steerQueue.length);
-            return [...fromGlobal, ...fromEntry];
-          },
+          takeSteer: () => entry.steerQueue.splice(0),
           askUser: makeSessionAskUser(id),
         }
       );
@@ -3554,34 +3543,7 @@ function registerIpcHandlers() {
     return map.find(([k]) => compact.includes(k))?.[1] || null;
   };
 
-  const startBackgroundJob = (
-    goal: string,
-    startUrl: string | undefined,
-    maxSteps: number,
-    onStep?: (step: WebAgentStep) => void,
-    history?: string,
-    steer?: () => string[],
-    isPanel?: boolean,
-    threadId?: string,
-    codex?:CodexChoice,
-    sources?: ResearchTab[]
-  ): { job: BackgroundAgentJob; done: Promise<WebAgentResult> } => {
-    const id = `bg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
-    const capturedPhoneCtx = jobContext.getStore();
-    const isSwannBrowserTarget = /^\[맥 (?:컨트롤|앱)[^\n]*['"]?(?:Swann Browser|Swann|스완 브라우저)['"]?/i.test(goal);
-    const isMacControl = /^\[맥 (?:컨트롤|앱|파일)/.test(goal) && !isSwannBrowserTarget;
-    const active = tabs.get(activeTabId);
-    const currentVideo = !isMacControl && !startUrl && !/https?:\/\//i.test(goal.split('\n\n[')[0]) &&
-      active?.info.url && videoSummary(goal, active.info.url) && /^https?:/.test(active.info.url);
-    const inferredStart = isMacControl ? null : currentVideo ? active.info.url : inferStartUrlFromGoal(goal);
-    const resolvedStart = isMacControl
-      ? 'about:blank'
-      : startUrl?.trim() ||
-        inferredStart ||
-        (active?.info.url && /^https?:\/\//i.test(active.info.url)
-          ? active.info.url
-          : 'https://www.google.com');
-
+  const createAgentView = () => {
     if (!agentHostWin || agentHostWin.isDestroyed()) {
       agentHostWin = new BrowserWindow({ show: false, width: 1280, height: 800, skipTaskbar: true });
     }
@@ -3603,6 +3565,35 @@ function registerIpcHandlers() {
     });
     agentHostWin.contentView.addChildView(bgView);
     bgView.setBounds({ x: 0, y: 0, width: 1280, height: 800 });
+    return bgView;
+  };
+
+  const startBackgroundJob = (
+    goal: string,
+    startUrl: string | undefined,
+    maxSteps: number,
+    onStep?: (step: WebAgentStep) => void,
+    history?: string,
+    isPanel?: boolean,
+    threadId?: string,
+    codex?:CodexChoice,
+    sources?: ResearchTab[]
+  ): { job: BackgroundAgentJob; done: Promise<WebAgentResult> } => {
+    const id = `bg-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 5)}`;
+    const capturedPhoneCtx = jobContext.getStore();
+    const isSwannBrowserTarget = /^\[맥 (?:컨트롤|앱)[^\n]*['"]?(?:Swann Browser|Swann|스완 브라우저)['"]?/i.test(goal);
+    const isMacControl = /^\[맥 (?:컨트롤|앱|파일)/.test(goal) && !isSwannBrowserTarget;
+    const active = tabs.get(activeTabId);
+    const currentVideo = !isMacControl && !startUrl && !/https?:\/\//i.test(goal.split('\n\n[')[0]) &&
+      active?.info.url && videoSummary(goal, active.info.url) && /^https?:/.test(active.info.url);
+    const inferredStart = isMacControl ? null : currentVideo ? active.info.url : inferStartUrlFromGoal(goal);
+    const resolvedStart = isMacControl
+      ? 'about:blank'
+      : startUrl?.trim() ||
+        inferredStart ||
+        (active?.info.url && /^https?:\/\//i.test(active.info.url)
+          ? active.info.url
+          : 'https://www.google.com');
 
     const displayGoal =
       goal
@@ -3616,7 +3607,7 @@ function registerIpcHandlers() {
     const initStep: WebAgentStep = {
       step: 0,
       thought: selected ? '선택한 탭의 본문을 함께 읽는 중' : video ? '재생을 건드리지 않고 자막 확인 중' : isMacControl ? '맥 화면·앱 상태를 확인하는 중...' : '백그라운드 페이지 불러오는 중...',
-      action: isMacControl ? 'inspect' : 'navigate',
+      action: isMacControl || selected || video ? 'inspect' : 'navigate',
       detail: selected ? selected.length + '개 탭' : isMacControl ? displayGoal : resolvedStart,
       status: 'running',
     };
@@ -3624,8 +3615,8 @@ function registerIpcHandlers() {
       id,
       ...(threadId ? { threadId } : {}),
       goal: displayGoal,
-      startUrl: resolvedStart,
-      currentUrl: resolvedStart,
+      startUrl: selected?.[0].url || resolvedStart,
+      currentUrl: selected?.[0].url || resolvedStart,
       mode: 'background',
       isPanel: Boolean(isPanel),
       status: 'running',
@@ -3635,7 +3626,7 @@ function registerIpcHandlers() {
     };
     const entry = {
       job,
-      view: bgView as WebContentsView | null,
+      view: null as WebContentsView | null,
       cancelled: false,
       steerQueue: [] as string[],
       pendingAskResolve: null as ((ans: string) => void) | null,
@@ -3645,7 +3636,21 @@ function registerIpcHandlers() {
     backgroundJobs.set(id, entry);
     onStep?.(initStep);
     broadcastBackgroundJobs();
-    const wcAlive = () => !bgView.webContents.isDestroyed();
+    const liveContents = () => {
+      const wc = entry.view?.webContents;
+      return wc && !wc.isDestroyed() ? wc : null;
+    };
+    const loadPage = async (url: string) => {
+      if (entry.cancelled) throw Error('작업이 중단됐습니다.');
+      entry.view ??= createAgentView();
+      const wc = entry.view.webContents;
+      const timer = setTimeout(() => { if (!wc.isDestroyed()) wc.stop(); }, 20000);
+      try {
+        await wc.loadURL(normalizeUrl(url));
+      } finally {
+        clearTimeout(timer);
+      }
+    };
 
     const done = (async (): Promise<WebAgentResult> => {
       const executeLoop = async (): Promise<WebAgentResult> => {
@@ -3658,10 +3663,10 @@ function registerIpcHandlers() {
         }));
         const captions = video && source && !source.isDestroyed() && source.getURL() === resolvedStart
           ? await readCaptions(source, false) : '';
-        if (entry.cancelled || !wcAlive()) return { ok: false, summary: '작업이 중단됐습니다.', steps: [] };
+        if (entry.cancelled) return { ok: false, summary: '작업이 중단됐습니다.', steps: [] };
         if (!selected && !isMacControl && !captions) {
-          await bgView.webContents.loadURL(normalizeUrl(resolvedStart)).catch(() => {});
-          if (entry.cancelled || !wcAlive()) return { ok: false, summary: '작업이 중단됐습니다.', steps: [] };
+          await loadPage(resolvedStart);
+          if (entry.cancelled || !liveContents()) return { ok: false, summary: '작업이 중단됐습니다.', steps: [] };
         }
 
         return await runWebAgentLoop(
@@ -3671,24 +3676,24 @@ function registerIpcHandlers() {
             getActiveTab: () => ({
               info: {
                 id,
-                url: wcAlive() ? bgView.webContents.getURL() : resolvedStart,
-                title: wcAlive() ? bgView.webContents.getTitle() : 'Background Agent',
+                url: liveContents()?.getURL() || resolvedStart,
+                title: liveContents()?.getTitle() || 'Background Agent',
                 loading: false,
                 canGoBack: false,
                 canGoForward: false,
               },
-              wc: wcAlive() ? bgView.webContents : null,
+              wc: liveContents(),
             }),
             listTabs: () => tabOrder.map((tid) => tabs.get(tid)!.info),
             navigateActive: async (url: string) => {
-              if (wcAlive()) await bgView.webContents.loadURL(normalizeUrl(url)).catch(() => {});
+              await loadPage(url);
             },
             // 새 탭도 사용자 탭을 늘리지 않고 같은 숨은 뷰에서 연다
             createTab: async (url: string) => {
-              if (wcAlive()) await bgView.webContents.loadURL(normalizeUrl(url)).catch(() => {});
+              await loadPage(url);
               return { id, url: normalizeUrl(url), title: url, loading: false, canGoBack: false, canGoForward: false };
             },
-            activateTab: async () => {},
+            activateTab: async () => { throw Error('숨은 창에서는 탭을 전환할 수 없습니다. URL로 이동하세요.'); },
             requestPermission: makeSessionRequestPermission(id, capturedPhoneCtx),
             showHumanCheck: async (url: string) => {
               const prevActive = activeTabId;
@@ -3711,9 +3716,10 @@ function registerIpcHandlers() {
             },
           },
           (step) => {
-            if (wcAlive() && bgView.webContents.getURL()) job.currentUrl = bgView.webContents.getURL();
+            if (entry.cancelled) return;
+            job.currentUrl = liveContents()?.getURL() || job.currentUrl;
             job.steps = [...job.steps.filter((s) => s.step !== 0 && s.step !== step.step), step];
-            onStep?.(step);
+            if (!isPanel || activePanelSessionId === id) onStep?.(step);
             mainWindow?.webContents.send('web:jobProgress', { id, currentUrl: job.currentUrl, step });
           },
           {
@@ -3721,11 +3727,7 @@ function registerIpcHandlers() {
             pages,
             videoSource: video ? { captions, url: resolvedStart } : undefined,
             history,
-            takeSteer: () => {
-              const fromGlobal = steer ? steer() : [];
-              const fromEntry = entry.steerQueue.splice(0, entry.steerQueue.length);
-              return [...fromGlobal, ...fromEntry];
-            },
+            takeSteer: () => entry.steerQueue.splice(0),
             askUser: makeSessionAskUser(id),
             codex,
             phoneCtx: capturedPhoneCtx,
@@ -3737,7 +3739,7 @@ function registerIpcHandlers() {
           ? await jobContext.run(capturedPhoneCtx, executeLoop)
           : await executeLoop();
 
-        if (wcAlive() && bgView.webContents.getURL()) job.currentUrl = bgView.webContents.getURL();
+        job.currentUrl = liveContents()?.getURL() || job.currentUrl;
         if (!entry.cancelled) {
           job.status = res.ok ? 'done' : 'error';
           job.summary = res.summary || res.error;
@@ -3763,7 +3765,7 @@ function registerIpcHandlers() {
       } finally {
         job.isPanel = false;
         try {
-          if (wcAlive()) bgView.webContents.close();
+          liveContents()?.close();
         } catch {
           // ignore
         }
@@ -3780,25 +3782,21 @@ function registerIpcHandlers() {
   handleTrusted('web:runAgentBackground', async (_e, goal: string, maxSteps: number = 8, history?: string,codex?:CodexChoice, sources?: ResearchTab[]) => {
     if (sources && (!Array.isArray(sources) || sources.length > 6 || !goal.startsWith('[검색 모드]')))
       return { ok: false, summary: '리서치에서 최대 6개 탭을 선택하세요.', steps: [] };
-    steerQueue.length = 0;
     const { job, done } = startBackgroundJob(
       goal,
       undefined,
       maxSteps,
       (step) => mainWindow?.webContents.send('web:agentStep', step),
       history,
-      takeSteer,
       true, undefined, codex, sources
     );
-    panelBgJobId = job.id;
+    activePanelSessionId = job.id;
     const res = await done;
-    if (panelBgJobId === job.id) panelBgJobId = null;
+    if (activePanelSessionId === job.id) activePanelSessionId = null;
     return { ...res, jobId: job.id, finalUrl: sources?.length ? undefined : job.currentUrl };
   });
 
   ipcMain.handle('web:stopAgent', () => {
-    stopWebAgent();
-    if (panelBgJobId) cancelBackgroundJob(panelBgJobId);
     if (activePanelSessionId) cancelBackgroundJob(activePanelSessionId);
   });
 
@@ -3816,9 +3814,10 @@ function registerIpcHandlers() {
       .slice(0, 20)
   );
 
-  ipcMain.handle('web:approveSession', (_e, jobId: string, approved: boolean) => {
+  handleTrusted('web:approveSession', (_e, jobId: string, approved: boolean, approvalId: string) => {
     const entry = backgroundJobs.get(jobId);
-    if (!entry || !entry.pendingApprovalResolve) return { ok: false };
+    if (!entry?.pendingApprovalResolve || entry.cancelled || typeof approved !== 'boolean' ||
+        !approvalId || entry.job.pendingApproval?.id !== approvalId) return { ok: false };
     const resolve = entry.pendingApprovalResolve;
     entry.pendingApprovalResolve = null;
     entry.job.pendingApproval = undefined;
@@ -3852,7 +3851,6 @@ function registerIpcHandlers() {
           const msg = (step.thought || step.detail || '').trim();
           if (msg) onProgress(msg);
         },
-        undefined,
         undefined,
         false,
         threadId
