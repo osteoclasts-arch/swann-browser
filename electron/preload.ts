@@ -190,7 +190,12 @@ const api: EmergentBridge = {
       return () => ipcRenderer.removeListener('kant:openSetupGuide', listener);
     },
   },
-  attach: { describe: (base64: string) => ipcRenderer.invoke('attach:describe', base64), extract: (name: string, base64: string) => ipcRenderer.invoke('attach:extract', name, base64) },
+  codex: {
+    cancelPlan:()=>ipcRenderer.invoke('codex:cancelPlan'),
+    account: (action:'status'|'login'|'logout'|'cancel')=>ipcRenderer.invoke('codex:account',action),
+    plan: (goal:string,history:string)=>ipcRenderer.invoke('codex:plan',goal,history),
+  },
+  attach: { describe: (base64: string,codex?:boolean) => ipcRenderer.invoke('attach:describe', base64,codex), extract: (name: string, base64: string) => ipcRenderer.invoke('attach:extract', name, base64) },
   plan: {
     assess: (goal: string, history: string) => ipcRenderer.invoke('plan:assess', goal, history),
     consensus: (goal: string, history: string) => ipcRenderer.invoke('plan:consensus', goal, history),
@@ -213,8 +218,8 @@ const api: EmergentBridge = {
     cancelPickElement: () => ipcRenderer.invoke('web:cancelPickElement'),
     findInPage: (text: string, forward = true) => ipcRenderer.invoke('web:findInPage', text, forward),
     stopFindInPage: () => ipcRenderer.invoke('web:stopFindInPage'),
-    runAgent: (goal: string, maxSteps?: number, history?: string) => ipcRenderer.invoke('web:runAgent', goal, maxSteps, history),
-    runAgentBackground: (goal: string, maxSteps?: number, history?: string) => ipcRenderer.invoke('web:runAgentBackground', goal, maxSteps, history),
+    runAgent: (goal: string, maxSteps?: number, history?: string, codex?: boolean) => ipcRenderer.invoke('web:runAgent', goal, maxSteps, history,codex),
+    runAgentBackground: (goal: string, maxSteps?: number, history?: string, codex?: boolean) => ipcRenderer.invoke('web:runAgentBackground', goal, maxSteps, history,codex),
     steerAgent: (text: string) => ipcRenderer.invoke('web:steer', text),
     stopAgent: () => ipcRenderer.invoke('web:stopAgent'),
     startBackgroundAgent: (goal: string, startUrl?: string, maxSteps?: number) =>

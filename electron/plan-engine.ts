@@ -62,9 +62,9 @@ export async function assessGoal(goal: string, history: string): Promise<{ evolv
   return { evolve: o.evolve, complex: o.complex, reason: String(o.reason || '').slice(0, 160) };
 }
 
-export async function consensusPlan(goal: string, history: string): Promise<WorkPlan> {
+export async function consensusPlan(goal: string, history: string, generate = callLLM): Promise<WorkPlan> {
   return toPlan(
-    await callLLM('당신은 브라우저 작업 계획을 세우는 도우미입니다. 가장 무난하고 검증된 방식으로 계획하세요.', `${ctx(goal, history)}\n\n${PLAN_FORMAT}`, { operation: 'ask', label: 'plan:consensus' })
+    await generate('당신은 브라우저 작업 계획을 세우는 도우미입니다. 가장 무난하고 검증된 방식으로 계획하세요.', `${ctx(goal, history)}\n\n${PLAN_FORMAT}`, { operation: 'ask', label: 'plan:consensus' })
   );
 }
 

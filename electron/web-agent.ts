@@ -1,3 +1,4 @@
+import {codexWork} from './codex-work';
 import { workGuide } from './work-guides';
 import type { WebContents } from 'electron';
 import fs from 'node:fs';
@@ -1039,7 +1040,7 @@ export async function runWebAgentLoop(
   maxSteps: number,
   controller: WebAgentController,
   onStep: (step: WebAgentStep) => void,
-  opts?: { shouldAbort?: () => boolean; visible?: boolean; history?: string; takeSteer?: () => string[]; askUser?: (question: string) => Promise<string>; phoneCtx?: JobContextValue }
+  opts?: { codex?: boolean; shouldAbort?: () => boolean; visible?: boolean; history?: string; takeSteer?: () => string[]; askUser?: (question: string) => Promise<string>; phoneCtx?: JobContextValue }
 ): Promise<WebAgentResult> {
   if (!opts?.visible) return runLoop(goal, maxSteps, controller, onStep, opts);
   try {
@@ -1057,14 +1058,14 @@ async function runLoop(
   maxSteps: number,
   controller: WebAgentController,
   onStep: (step: WebAgentStep) => void,
-  opts?: { shouldAbort?: () => boolean; visible?: boolean; history?: string; takeSteer?: () => string[]; askUser?: (question: string) => Promise<string>; phoneCtx?: JobContextValue }
+  opts?: { codex?: boolean; shouldAbort?: () => boolean; visible?: boolean; history?: string; takeSteer?: () => string[]; askUser?: (question: string) => Promise<string>; phoneCtx?: JobContextValue }
 ): Promise<WebAgentResult> {
   const startGen = abortGeneration;
   const isAborted = () => abortGeneration !== startGen || Boolean(opts?.shouldAbort?.());
   const cfg = getLLMConfig();
   const steps: WebAgentStep[] = [];
 
-  if (cfg.provider === 'demo' || !cfg.hasApiKey) {
+  if (!opts?.codex && (cfg.provider === 'demo' || !cfg.hasApiKey)) {
     const active = controller.getActiveTab();
     if (active?.wc) {
       const snap = await inspectWebContents(active.info.id, active.wc);
@@ -1111,7 +1112,7 @@ async function runLoop(
         .trim() || goal
     : goal;
   const isMacControlGoal = /^\[맥 (?:컨트롤|앱|파일)/.test(goal) && !isSwannBrowserTarget;
-  const hasFastRelayVision = cfg.provider === 'antigravity' && isKantLinked();
+  const hasFastRelayVision = !opts?.codex && cfg.provider === 'antigravity' && isKantLinked();
   const guide = workGuide(effectiveGoal);
   const macPreflight = isMacControlGoal ? await prepareMacAppContext(effectiveGoal).catch(() => null) : null;
   const executedToolsTrace: string[] = [];
@@ -1197,7 +1198,7 @@ async function runLoop(
       (!filter && !snapshot?.elements.some(el => !el.offscreen && el.text)) ||
       /화면|디자인|시각|색상|사진|그림|이미지|지도|차트|그래프|캔버스|영상|동영상|스크린샷|배치|모양|위치|screen|visual|image|photo|map|chart|canvas|video|layout|color/i.test(effectiveGoal);
     const needViewportVision = Boolean(needsPixels && active?.wc && snapshot && !isMacControlGoal &&
-      (cfg.provider !== 'antigravity' || hasFastRelayVision));
+      (opts?.codex || cfg.provider !== 'antigravity' || hasFastRelayVision));
     const visionCapture = needViewportVision && active?.wc ? await captureViewportJpeg(active.wc) : null;
     const screenShot = takeScreenShot();   // 컴퓨터 제어 도구가 방금 화면을 봤다면 웹뷰 대신 이 화면 전체를 모델에 보여 준다
     onStep({
@@ -1303,7 +1304,8 @@ async function runLoop(
         const chosenModel = hasFastRelayVision
           ? (useOpusForStep || attempt > 0 ? 'claude-opus-5-5' : 'claude-sonnet-5-5')
           : (cfg.stepModel || cfg.roleModels?.agent);
-        const raw = await callLLMVision(
+        const decide = opts?.codex ? (sys:string,msg:string,image?:string)=>codexWork.generate(sys,msg,image,isAborted) : callLLMVision;
+        const raw = await decide(
           WEB_AGENT_SYSTEM_PROMPT,
           attempt === 0
             ? userPrompt

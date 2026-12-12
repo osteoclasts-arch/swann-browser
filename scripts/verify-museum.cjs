@@ -49,7 +49,7 @@ if (!process.versions.electron) {
       path.join(env.EMERGENT_HOME, 'session.json'),
       JSON.stringify({ tabs, activeIndex: tabs.length - 1 }),
     );
-    for (const phase of (env.SWANN_WORKFLOW || env.SWANN_COMPARE) ? ['workflow'] : env.SWANN_PERF ? ['perf'] : env.SWANN_TEST_ISLAND
+    for (const phase of (env.SWANN_WORKFLOW || env.SWANN_COMPARE || env.SWANN_CODEX_TEST) ? ['workflow'] : env.SWANN_PERF ? ['perf'] : env.SWANN_TEST_ISLAND
       ? ['island']
       : env.SWANN_TEST_TAB_GENE
         ? ['extension']
@@ -167,6 +167,7 @@ async function check(win, restored) {
       image.resize({ width: win.getContentSize()[0] }).toPNG(),
     );
   };
+  if (process.env.SWANN_CODEX_TEST) return require('./verify-codex.cjs')({click,wait,run});
   if (process.env.SWANN_COMPARE) return require('./paired/server.cjs')({wait,click});
   if (process.env.SWANN_WORKFLOW) return require('./verify-workflow.cjs')({ win, click, wait });
   if (process.env.SWANN_PERF) return require('./verify-performance.cjs')({ win, run, click, wait, restored });

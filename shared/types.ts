@@ -485,6 +485,12 @@ export interface PageSnapshot {
   elements: PageElementRef[];
 }
 
+export interface CodexStatus {
+  state: 'out'|'waiting'|'in';
+  plan?: string;
+  error?: string;
+  windows: { remaining: number; minutes: number|null; reset: number|null }[];
+}
 export interface WebAgentStep {
   step: number;
   thought: string;
@@ -689,7 +695,12 @@ export interface EmergentBridge {
     relaunch: () => Promise<void>;
     onOpenSetupGuide: (cb: () => void) => () => void;
   };
-  attach: { describe: (base64: string) => Promise<string>; extract: (name: string, base64: string) => Promise<AttachmentInfo> };
+  codex: {
+    cancelPlan:()=>Promise<void>;
+    account: (action:'status'|'login'|'logout'|'cancel')=>Promise<CodexStatus>;
+    plan: (goal:string, history:string)=>Promise<{ok:true;plan:WorkPlan}|{ok:false;error:string}>;
+  };
+  attach: { describe: (base64: string, codex?: boolean) => Promise<string>; extract: (name: string, base64: string) => Promise<AttachmentInfo> };
   plan: {
     assess: (goal: string, history: string) => Promise<{ ok: true; evolve: boolean; complex: boolean; reason: string } | { ok: false; error: string }>;
     consensus: (goal: string, history: string) => Promise<{ ok: true; plan: WorkPlan } | { ok: false; error: string }>;
@@ -712,8 +723,8 @@ export interface EmergentBridge {
     cancelPickElement: () => Promise<void>;
     findInPage: (text: string, forward?: boolean) => Promise<void>;
     stopFindInPage: () => Promise<void>;
-    runAgent: (goal: string, maxSteps?: number, history?: string) => Promise<WebAgentResult>;
-    runAgentBackground: (goal: string, maxSteps?: number, history?: string) => Promise<WebAgentResult & { jobId?: string; finalUrl?: string }>;
+    runAgent: (goal: string, maxSteps?: number, history?: string, codex?: boolean) => Promise<WebAgentResult>;
+    runAgentBackground: (goal: string, maxSteps?: number, history?: string, codex?: boolean) => Promise<WebAgentResult & { jobId?: string; finalUrl?: string }>;
     steerAgent: (text: string) => Promise<{ ok: boolean; mode?: 'answered' | 'steered' | 'followup'; error?: string }>;
     stopAgent: () => Promise<void>;
     startBackgroundAgent: (goal: string, startUrl?: string, maxSteps?: number) => Promise<BackgroundAgentJob>;
