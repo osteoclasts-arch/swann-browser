@@ -30,6 +30,7 @@ Every modern "AI browser" ships a fixed sidebar chatbot bolted onto Chrome.
 작업실의 **work → Work 모델 → ChatGPT → ChatGPT 로그인**에서 브라우저 인증을 완료하세요. ChatGPT 데스크톱 앱에 포함된 Codex CLI 또는 별도 Codex CLI가 필요합니다. 이 연결은 Work에만 적용됩니다. 기본 모델로 돌아가려면 **기본 설정**을 선택하고 Swann 전용 세션을 지우려면 **한도와 계정 → 로그아웃**을 선택하세요.
 
 - [Codex App Server](https://developers.openai.com/codex/app-server/)가 별도 프로필에서 인증을 관리합니다. 인증 파일이 들어 있는 `~/.emergent-browser/codex-work`를 공유하지 마세요.
+- 로그인 후 **모델**에서 Codex 기본 모델을 따르는 **자동** 또는 목록의 특정 모델을 고릅니다. 선택은 이 기기에 저장되고 계획·실행·사진 분석에 적용됩니다. 사용 중인 모델이 목록에서 빠지면 새 모델을 선택해야 합니다.
 - 계획을 켜면 실행 전 검토할 계획 하나를 생성합니다. 작업에 필요한 페이지 내용, 화면과 선택한 첨부 자료가 Codex에 전달될 수 있습니다.
 - 응답 생성 전에 계정과 사용 한도를 확인합니다. 한도를 확인할 수 없거나 소진된 경우 요청을 중지합니다. API 키로 자동 전환하지 않습니다. 이미 시작한 요청의 실제 사용량과 추가 크레딧 적용은 [OpenAI 요금 정책](https://developers.openai.com/codex/pricing/)과 계정 설정에 따릅니다.
 - `npm run build && SWANN_CODEX_TEST=1 node scripts/verify-museum.cjs`로 임시 프로필과 모의 서버를 이용해 Work 연결을 시험할 수 있습니다.

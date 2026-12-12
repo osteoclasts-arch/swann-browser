@@ -44,6 +44,28 @@ export class CodexWork {
   private loginError = '';
   private expires?: NodeJS.Timeout;
   private cwd: string;
+  private catalog: NonNullable<CodexStatus['models']> = [];
+  private async listModels() {
+    const models = new Map<string, NonNullable<CodexStatus['models']>[number]>();
+    let cursor: string | undefined;
+    const seen = new Set<string>();
+    do {
+      const page = await this.rpc('model/list', { includeHidden: false, limit: 100, cursor });
+      for (const m of page.data) {
+        if (!m.hidden && typeof m.model === 'string' && m.model.trim())
+          models.set(m.model, {
+            model: m.model,
+            name: m.displayName || m.model,
+            isDefault: !!m.isDefault,
+            images: !Array.isArray(m.inputModalities) || m.inputModalities.includes('image'),
+          });
+      }
+      cursor = page.nextCursor;
+      if (cursor && seen.has(cursor)) throw fail('모델 목록을 다시 불러오세요.');
+      if (cursor) seen.add(cursor);
+    } while (cursor);
+    return [...models.values()];
+  }
   constructor(
     private home: string,
     private executable = findCLI,
@@ -54,6 +76,7 @@ export class CodexWork {
     this.proc?.stdin.write(JSON.stringify(msg) + '\n');
   }
   close() {
+    this.catalog = [];
     const child = this.proc;
     this.proc = undefined;
     this.ready = undefined;
@@ -199,10 +222,16 @@ export class CodexWork {
     if (this.loginId) return { state: 'waiting', windows: [] };
     const { account } = await this.rpc('account/read', { refreshToken: false });
     if (account?.type !== 'chatgpt') return { state: 'out', windows: [], error: this.loginError };
-    const windows = quota(await this.rpc('account/rateLimits/read').catch(() => ({})));
+    const [limits, models] = await Promise.all([
+      this.rpc('account/rateLimits/read').catch(() => ({})),
+      action === 'check' ? undefined : this.listModels().catch(() => []),
+    ]);
+    if (models) this.catalog = models;
+    const windows = quota(limits);
     return {
       state: 'in',
       plan: account.planType,
+      models,
       windows,
       error: !windows.length
         ? '한도를 확인할 수 없어 실행을 보류했습니다.'
@@ -211,12 +240,20 @@ export class CodexWork {
           : undefined,
     };
   }
-  async generate(system: string, prompt: string, image?: string, aborted = () => false) {
-    const status = await this.control('status', async () => {});
+  async generate(system: string, prompt: string, image?: string, aborted = () => false, model = '') {
+    const status = await this.control('check', async () => {});
     if (status.state !== 'in' || status.error)
       throw fail(status.error || 'Work에서 ChatGPT 로그인을 완료하세요.');
     if (aborted()) throw fail('작업 중지');
+    if (model) {
+      if (!this.catalog.length) this.catalog = await this.listModels();
+      const selected = this.catalog.find((m) => m.model === model);
+      if (!selected) throw fail('선택한 모델을 사용할 수 없습니다. 새로고침 후 다시 선택하세요.');
+      if (image && !selected.images)
+        throw fail('화면이나 사진을 읽으려면 이미지 입력을 지원하는 모델을 선택하세요.');
+    }
     const { thread } = await this.rpc('thread/start', {
+      ...(model ? { model } : {}),
       ephemeral: true,
       cwd: this.cwd,
       sandbox: 'read-only',

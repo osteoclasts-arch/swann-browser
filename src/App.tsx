@@ -528,6 +528,7 @@ export const App: React.FC = () => {
   }, [macSetupOpen, refreshMacPerms]);
   const [siteAgentGoal, setSiteAgentGoal] = useState('');
   const [siteAgentNeedsKey, setSiteAgentNeedsKey] = useState(false);
+  const [codexModel,setCodexModel]=useState(()=>localStorage.getItem('swann.work.model')||'');
   const [codexReady,setCodexReady]=useState(false);
   const [useCodex,setUseCodex]=useState(()=>localStorage.getItem('swann.work.codex')==='1');
   const [sideMode, setSideMode] = useState<'search' | 'ask' | 'work'>(() => (localStorage.getItem('swann.sideMode') as 'search' | 'ask' | 'work') || 'ask');
@@ -561,7 +562,7 @@ export const App: React.FC = () => {
     if (!file.photo || (useCodex && !codexReady) || attachBusy || !window.confirm('사진을 축소해 연결된 모델로 보냅니다. 모델 요금이 발생할 수 있습니다. 분석할까요?')) return;
     setAttachBusy(true);
     try {
-      const description = await window.emergent.attach.describe(file.photo,useCodex);
+      const description = await window.emergent.attach.describe(file.photo,useCodex?{model:codexModel}:undefined);
       setWorkFiles(files => files.map(f => f !== file ? f : {
         name:f.name,kind:f.kind,note:'사진 분석됨', text:'[사진 관찰] '+description+'\n[문자 인식] '+f.text,
       }));
@@ -1794,7 +1795,7 @@ export const App: React.FC = () => {
         setSideStatus('');
         const hist = buildHistory();
         setPlanDraft({ codex, files: filesBlock, goal, reason, consensus: null, emergent: null, emergentBusy: !codex, error: '', picked: 'consensus', text: '' });
-        void (codex ? window.emergent.codex.plan(goalForPlan,hist) : window.emergent.plan.consensus(goalForPlan, hist)).then((r) => {
+        void (codex ? window.emergent.codex.plan(goalForPlan,hist,{model:codexModel}) : window.emergent.plan.consensus(goalForPlan, hist)).then((r) => {
           setPlanDraft((d) => (siteRun.current === runId && d && d.goal === goal ? (r.ok ? { ...d, consensus: r.plan, text: d.text || r.plan.steps.join('\n') } : { ...d, error: r.error }) : d));
         });
         if (!codex) void window.emergent.plan.emergent(goalForPlan, hist).then((r) => {
@@ -1824,9 +1825,9 @@ export const App: React.FC = () => {
     activeAgentSourceRef.current = 'site';
     try {
       if (here) {
-        res = await window.emergent.web.runAgent(task, steps, history || undefined,codex);
+        res = await window.emergent.web.runAgent(task, steps, history || undefined,codex?{model:codexModel}:undefined);
       } else {
-        res = await window.emergent.web.runAgentBackground(task, steps, history || undefined,codex);
+        res = await window.emergent.web.runAgentBackground(task, steps, history || undefined,codex?{model:codexModel}:undefined);
         if (runId === siteRun.current && res.finalUrl && /^https?:/i.test(res.finalUrl)) setBgResultUrl(res.finalUrl);
       }
     } finally {
@@ -3578,7 +3579,7 @@ export const App: React.FC = () => {
               </span>
               </div>
             </div>
-            {sideMode==='work' && !sessionsViewOpen && <CodexWork onReady={setCodexReady} enabled={useCodex} busy={agentRunning||attachBusy||!!planDraft} select={v=>{setUseCodex(v);localStorage.setItem('swann.work.codex',v?'1':'0');}}/>}
+            {sideMode==='work' && !sessionsViewOpen && <CodexWork model={codexModel} choose={model=>{setCodexModel(model);localStorage.setItem('swann.work.model',model);}} onReady={setCodexReady} enabled={useCodex} busy={agentRunning||attachBusy||!!planDraft} select={v=>{setUseCodex(v);localStorage.setItem('swann.work.codex',v?'1':'0');}}/>}
             <div className="site-agent-log" ref={siteLogRef}>
               {sessionsViewOpen ? (
                 <div className="session-list">

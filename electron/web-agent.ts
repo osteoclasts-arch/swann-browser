@@ -1,3 +1,4 @@
+import type {CodexChoice} from '../shared/types';
 import {codexWork} from './codex-work';
 import { workGuide } from './work-guides';
 import type { WebContents } from 'electron';
@@ -1040,7 +1041,7 @@ export async function runWebAgentLoop(
   maxSteps: number,
   controller: WebAgentController,
   onStep: (step: WebAgentStep) => void,
-  opts?: { codex?: boolean; shouldAbort?: () => boolean; visible?: boolean; history?: string; takeSteer?: () => string[]; askUser?: (question: string) => Promise<string>; phoneCtx?: JobContextValue }
+  opts?: { codex?: CodexChoice; shouldAbort?: () => boolean; visible?: boolean; history?: string; takeSteer?: () => string[]; askUser?: (question: string) => Promise<string>; phoneCtx?: JobContextValue }
 ): Promise<WebAgentResult> {
   if (!opts?.visible) return runLoop(goal, maxSteps, controller, onStep, opts);
   try {
@@ -1058,7 +1059,7 @@ async function runLoop(
   maxSteps: number,
   controller: WebAgentController,
   onStep: (step: WebAgentStep) => void,
-  opts?: { codex?: boolean; shouldAbort?: () => boolean; visible?: boolean; history?: string; takeSteer?: () => string[]; askUser?: (question: string) => Promise<string>; phoneCtx?: JobContextValue }
+  opts?: { codex?: CodexChoice; shouldAbort?: () => boolean; visible?: boolean; history?: string; takeSteer?: () => string[]; askUser?: (question: string) => Promise<string>; phoneCtx?: JobContextValue }
 ): Promise<WebAgentResult> {
   const startGen = abortGeneration;
   const isAborted = () => abortGeneration !== startGen || Boolean(opts?.shouldAbort?.());
@@ -1304,7 +1305,7 @@ async function runLoop(
         const chosenModel = hasFastRelayVision
           ? (useOpusForStep || attempt > 0 ? 'claude-opus-5-5' : 'claude-sonnet-5-5')
           : (cfg.stepModel || cfg.roleModels?.agent);
-        const decide = opts?.codex ? (sys:string,msg:string,image?:string)=>codexWork.generate(sys,msg,image,isAborted) : callLLMVision;
+        const decide = opts?.codex ? (sys:string,msg:string,image?:string)=>codexWork.generate(sys,msg,image,isAborted,opts.codex?.model) : callLLMVision;
         const raw = await decide(
           WEB_AGENT_SYSTEM_PROMPT,
           attempt === 0

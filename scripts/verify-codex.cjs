@@ -6,6 +6,7 @@ module.exports = async function ({ click, wait, run }) {
   const cp = require('node:child_process');
   const original = cp.spawn;
   const sent = [];
+  const models = [];
   let used = 30,
     turns = 0,
     mode = 'chatgpt',
@@ -33,7 +34,23 @@ module.exports = async function ({ click, wait, run }) {
         result = {
           rateLimits: { secondary: { usedPercent: used, windowDurationMins: 10080, resetsAt: 1900000000 } },
         };
+      if (method === 'model/list') {
+        assert.equal(params.includeHidden, false);
+        result = params.cursor
+          ? {
+              data: [{ model: 'second', displayName: 'Second', inputModalities: ['text', 'image'] }],
+              nextCursor: null,
+            }
+          : {
+              data: [
+                { model: 'first', displayName: 'First', isDefault: true },
+                { model: 'secret', hidden: true },
+              ],
+              nextCursor: 'next',
+            };
+      }
       if (method === 'thread/start') {
+        models.push(params.model);
         assert.equal(params.sandbox, 'read-only');
         assert.equal(params.ephemeral, true);
         result = { thread: { id: 'test' + ++turns } };
@@ -74,6 +91,16 @@ module.exports = async function ({ click, wait, run }) {
     await click('.work-account button:nth-of-type(2)');
     await wait('.work-account p');
     assert.match(await run("document.querySelector('.work-account').innerText"), /70%/);
+    await wait('.work-model select:enabled');
+    assert.deepEqual(
+      await run("Array.from(document.querySelector('.work-model select').options,o=>o.value)"),
+      ['', 'first', 'second'],
+    );
+    await run(
+      `{const s=document.querySelector('.work-model select');s.value='second';s.dispatchEvent(new Event('change',{bubbles:true}));}`,
+    );
+    await wait('.work-model select:enabled');
+    assert.equal(await run("localStorage.getItem('swann.work.model')"), 'second');
     await run(`{
     const input=document.querySelector('.site-agent-form textarea');
     Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,'이 페이지 내용 확인');
@@ -85,8 +112,13 @@ module.exports = async function ({ click, wait, run }) {
     await wait('.site-agent-summary:not(.plan-draft)');
     assert.match(await run("document.querySelector('.site-agent-log').innerText"), /Codex 작업 확인/);
     assert.equal(turns, 2);
-    const send = () => run("window.emergent.web.runAgentBackground('자료 정리', 1, '', true)");
+    assert.deepEqual(models, ['second', 'second']);
+    const invalid = await run("window.emergent.web.runAgentBackground('자료 정리',1,'',{model:'secret'})");
+    assert.equal(invalid.ok, false);
+    assert.equal(turns, 2);
+    const send = () => run("window.emergent.web.runAgentBackground('자료 정리', 1, '', {model:'second'})");
     assert.equal((await send()).ok, true);
+    assert.equal(models[2], 'second');
     used = 100;
     assert.equal((await send()).ok, false);
     assert.equal(turns, 3);
@@ -101,9 +133,20 @@ module.exports = async function ({ click, wait, run }) {
     await run('window.emergent.web.stopAgent()');
     assert.equal((await running).ok, false);
     assert.ok(sent.includes('turn/interrupt'));
+    blocked = false;
+    await run(
+      `window.emergent.attach.describe(document.createElement('canvas').toDataURL().split(',')[1],{model:'second'})`,
+    );
+    assert.equal(models.at(-1), 'second');
+    assert.equal(turns, 5);
+    const auto = await run("window.emergent.web.runAgentBackground('자료 정리',1,'',{model:''})");
+    assert.equal(auto.ok, true);
+    assert.equal(models.at(-1), undefined);
     const result = await run("window.emergent.codex.account('logout')");
     assert.equal(result.state, 'out');
-    console.log('PASS Work UI, quota, plan, foreground, background, no API fallback, interrupt and logout');
+    console.log(
+      'PASS Work model selection, hidden/unavailable entries, photos, auto, quota, plan, foreground, background, no API fallback, interrupt and logout',
+    );
   } finally {
     cp.spawn = original;
   }
